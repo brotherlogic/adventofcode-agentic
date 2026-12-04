@@ -1,0 +1,19 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: controller
+  namespace: adventofcode-agentic
+  labels:
+    app: controller
+    release: kube-prometheus-stack
+spec:
+  namespaceSelector:
+    matchNames:
+      - adventofcode-agentic
+  selector:
+    matchLabels:
+      app: controller
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
