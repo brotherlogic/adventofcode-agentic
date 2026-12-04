@@ -14,9 +14,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
 	"github.com/brotherlogic/adventofcode-agentic/controller/metrics"
 	"github.com/brotherlogic/adventofcode-agentic/controller/solverclient"
 	"github.com/brotherlogic/adventofcode-agentic/controller/state"
+	"github.com/brotherlogic/adventofcode-agentic/controller/vault"
 	"github.com/brotherlogic/adventofcode-agentic/internal/puzzle"
 	"github.com/brotherlogic/adventofcode-agentic/internal/version"
 	pb "github.com/brotherlogic/adventofcode-agentic/proto"
@@ -25,29 +27,47 @@ import (
 // DefaultSolveTimeout is the default deadline applied to SolvePuzzle RPCs.
 const DefaultSolveTimeout = 60 * time.Second
 
+// Option configures optional Server dependencies.
+type Option func(*Server)
+
+// WithVault attaches an AoC vault Manager to Server for GetPuzzleSpec, SetCookie,
+// and expanded GetStatus RPCs.
+func WithVault(mgr *vault.Manager) Option {
+	return func(s *Server) {
+		s.vault = mgr
+	}
+}
+
 // Server implements pb.ControllerServiceServer backed by an in-memory solver
-// state tracker and a SolverClient.
+// state tracker, a SolverClient, and an optional AoC vault Manager.
 type Server struct {
 	pb.UnimplementedControllerServiceServer
 	tracker      *state.Tracker
 	solver       solverclient.SolverClient
+	vault        *vault.Manager
 	solveTimeout time.Duration
 }
 
 // New constructs a Server with the given tracker, solver client, and per-solve
 // timeout. Non-positive solveTimeout falls back to DefaultSolveTimeout.
-func New(tracker *state.Tracker, solver solverclient.SolverClient, solveTimeout time.Duration) *Server {
+func New(tracker *state.Tracker, solver solverclient.SolverClient, solveTimeout time.Duration, opts ...Option) *Server {
 	if tracker == nil {
 		tracker = state.NewTracker(state.DefaultStalenessThreshold, nil)
 	}
 	if solveTimeout <= 0 {
 		solveTimeout = DefaultSolveTimeout
 	}
-	return &Server{
+	s := &Server{
 		tracker:      tracker,
 		solver:       solver,
 		solveTimeout: solveTimeout,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 // RegisterSolver validates the solver's build version and capabilities,
@@ -73,8 +93,9 @@ func (s *Server) RegisterSolver(_ context.Context, req *pb.RegisterSolverRequest
 	}, nil
 }
 
-// GetStatus returns the Controller's build version and current Super Solver status.
-func (s *Server) GetStatus(_ context.Context, _ *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
+// GetStatus returns the Controller's build version, current Super Solver status,
+// and (when a vault Manager is configured) AoC session, star summary, and next puzzle.
+func (s *Server) GetStatus(ctx context.Context, req *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
 	snap := s.tracker.Status()
 
 	var lastHeartbeatUnix int64
@@ -82,7 +103,7 @@ func (s *Server) GetStatus(_ context.Context, _ *pb.GetStatusRequest) (*pb.GetSt
 		lastHeartbeatUnix = snap.LastSeen.Unix()
 	}
 
-	return &pb.GetStatusResponse{
+	resp := &pb.GetStatusResponse{
 		ControllerBuildVersion: version.Get(),
 		Solver: &pb.SolverStatus{
 			Registered:          snap.Registered,
@@ -92,7 +113,115 @@ func (s *Server) GetStatus(_ context.Context, _ *pb.GetStatusRequest) (*pb.GetSt
 			LastHeartbeatUnix:   lastHeartbeatUnix,
 			HeartbeatAgeSeconds: snap.HeartbeatAge.Seconds(),
 		},
+	}
+
+	if s.vault != nil {
+		vs, err := s.vault.Status(ctx, req.GetForceSync())
+		if err != nil {
+			switch {
+			case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+				return nil, status.FromContextError(err).Err()
+			case errors.Is(err, vault.ErrSessionExpired), errors.Is(err, aoc.ErrAuthExpired):
+				return nil, status.Error(codes.FailedPrecondition, err.Error())
+			default:
+				return nil, status.Errorf(codes.Unavailable, "vault status unavailable: %v", err)
+			}
+		}
+		if vs != nil {
+			resp.Session = vs.Session
+			resp.Stars = vs.Stars
+			resp.NextPuzzle = vs.NextPuzzle
+		}
+	}
+
+	return resp, nil
+}
+
+// GetPuzzleSpec returns clean Markdown-style puzzle prose for the requested
+// AoC puzzle part (never puzzle input).
+func (s *Server) GetPuzzleSpec(ctx context.Context, req *pb.GetPuzzleSpecRequest) (*pb.GetPuzzleSpecResponse, error) {
+	if req == nil || req.GetPuzzle() == nil {
+		return nil, status.Error(codes.InvalidArgument, "puzzle must not be nil")
+	}
+	if s.vault == nil {
+		return nil, status.Error(codes.FailedPrecondition, "vault manager is not configured")
+	}
+
+	p := req.GetPuzzle()
+	prose, fromCache, err := s.vault.GetPuzzleSpec(ctx, p.GetYear(), p.GetDay(), p.GetPart())
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrInvalidPuzzleKey):
+			return nil, status.Errorf(codes.InvalidArgument, "invalid puzzle: %v", err)
+		case errors.Is(err, vault.ErrNotYetEligible),
+			errors.Is(err, vault.ErrPart2Locked),
+			errors.Is(err, vault.ErrSessionUnconfigured),
+			errors.Is(err, vault.ErrSessionExpired):
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		case errors.Is(err, vault.ErrNotFound), errors.Is(err, aoc.ErrNotFound):
+			return nil, status.Error(codes.NotFound, err.Error())
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			return nil, status.FromContextError(err).Err()
+		case errors.Is(err, aoc.ErrParseFailed):
+			return nil, status.Errorf(codes.Internal, "failed to parse puzzle spec: %v", err)
+		default:
+			return nil, status.Errorf(codes.Unavailable, "puzzle spec unavailable: %v", err)
+		}
+	}
+
+	return &pb.GetPuzzleSpecResponse{
+		Puzzle: &pb.PuzzleKey{
+			Year: p.GetYear(),
+			Day:  p.GetDay(),
+			Part: p.GetPart(),
+		},
+		Prose:     prose,
+		FromCache: fromCache,
 	}, nil
+}
+
+// SetCookie validates a raw AoC session cookie, activates or trips the session
+// circuit breaker, auto-closes alert issues on recovery, and syncs star calendars.
+func (s *Server) SetCookie(ctx context.Context, req *pb.SetCookieRequest) (*pb.SetCookieResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetSession()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "session must not be empty")
+	}
+	if s.vault == nil {
+		return nil, status.Error(codes.FailedPrecondition, "vault manager is not configured")
+	}
+
+	rawToken := req.GetSession()
+	outcome, err := s.vault.SetCookie(ctx, rawToken)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrInvalidCookieArg):
+			return nil, status.Error(codes.InvalidArgument, "session must not be empty")
+		case errors.Is(err, vault.ErrSessionExpired), errors.Is(err, aoc.ErrAuthExpired):
+			return nil, status.Error(codes.Unauthenticated, "AoC session cookie is invalid or expired")
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			return nil, status.FromContextError(err).Err()
+		default:
+			return nil, status.Errorf(codes.Unavailable, "failed to validate AoC session cookie: %s", sanitizeSecret(err.Error(), rawToken))
+		}
+	}
+
+	return &pb.SetCookieResponse{
+		Session:            outcome.Session,
+		Stars:              outcome.Stars,
+		ClosedAlertIssueId: outcome.ClosedAlertIssueID,
+		Warning:            sanitizeSecret(outcome.Warning, rawToken),
+	}, nil
+}
+
+func sanitizeSecret(msg, secret string) string {
+	if msg == "" || secret == "" {
+		return msg
+	}
+	out := strings.ReplaceAll(msg, secret, "[REDACTED]")
+	if trimmed := strings.TrimSpace(secret); trimmed != "" {
+		out = strings.ReplaceAll(out, trimmed, "[REDACTED]")
+	}
+	return out
 }
 
 // SolvePuzzle validates the requested puzzle key, checks Super Solver
@@ -151,10 +280,48 @@ func (s *Server) SolvePuzzle(ctx context.Context, req *pb.SolvePuzzleRequest) (*
 	}, nil
 }
 
+type httpConfig struct {
+	aocProvider metrics.AoCMetricsProvider
+}
+
+// HTTPOption configures optional dependencies for NewHTTPHandler.
+type HTTPOption func(*httpConfig)
+
+// WithAoCMetricsProvider wires an AoCMetricsProvider into the HTTP /metrics collector.
+func WithAoCMetricsProvider(p metrics.AoCMetricsProvider) HTTPOption {
+	return func(cfg *httpConfig) {
+		cfg.aocProvider = p
+	}
+}
+
+// WithHTTPVault wires a vault.Manager's Snapshot() into the HTTP /metrics collector.
+func WithHTTPVault(mgr *vault.Manager) HTTPOption {
+	return func(cfg *httpConfig) {
+		if mgr == nil {
+			cfg.aocProvider = nil
+			return
+		}
+		cfg.aocProvider = metrics.AoCMetricsProviderFunc(func() metrics.AoCMetricsSnapshot {
+			snap := mgr.Snapshot()
+			return metrics.AoCMetricsSnapshot{
+				SessionValid: snap.SessionValid,
+				YearStars:    snap.YearStars,
+			}
+		})
+	}
+}
+
 // NewHTTPHandler constructs an HTTP handler serving Prometheus /metrics and /healthz.
-func NewHTTPHandler(tracker *state.Tracker, controllerVersion string) http.Handler {
+func NewHTTPHandler(tracker *state.Tracker, controllerVersion string, opts ...HTTPOption) http.Handler {
+	var cfg httpConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
 	reg := prometheus.NewRegistry()
-	reg.MustRegister(metrics.NewCollector(tracker, controllerVersion))
+	reg.MustRegister(metrics.NewCollector(tracker, controllerVersion, metrics.WithAoCMetricsProvider(cfg.aocProvider)))
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))

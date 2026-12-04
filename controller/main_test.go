@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
+	"github.com/brotherlogic/adventofcode-agentic/controller/github"
 	pb "github.com/brotherlogic/adventofcode-agentic/proto"
 )
 
@@ -36,6 +39,221 @@ func TestParseConfigDefaults(t *testing.T) {
 	}
 	if cfg.maxMsgBytes != 16777216 {
 		t.Fatalf("maxMsgBytes = %d, want 16777216", cfg.maxMsgBytes)
+	}
+	if cfg.aocBaseURL != aoc.DefaultBaseURL {
+		t.Fatalf("aocBaseURL = %q, want %q", cfg.aocBaseURL, aoc.DefaultBaseURL)
+	}
+	if cfg.aocContact != aoc.DefaultContact {
+		t.Fatalf("aocContact = %q, want %q", cfg.aocContact, aoc.DefaultContact)
+	}
+	if cfg.aocMinInterval != aoc.DefaultMinInterval {
+		t.Fatalf("aocMinInterval = %v, want %v", cfg.aocMinInterval, aoc.DefaultMinInterval)
+	}
+	if cfg.githubOwner != "brotherlogic" {
+		t.Fatalf("githubOwner = %q, want brotherlogic", cfg.githubOwner)
+	}
+	if cfg.githubRepo != "adventofcode-agentic" {
+		t.Fatalf("githubRepo = %q, want adventofcode-agentic", cfg.githubRepo)
+	}
+	if cfg.githubCaller != "adventofcode-agentic-controller" {
+		t.Fatalf("githubCaller = %q, want adventofcode-agentic-controller", cfg.githubCaller)
+	}
+}
+
+func TestParseConfigValidation(t *testing.T) {
+	cfg, err := parseConfig([]string{
+		"--aoc-base-url=http://127.0.0.1:8888",
+		"--aoc-contact=ops@example.com",
+		"--aoc-min-interval=2s",
+		"--github-owner=myorg",
+		"--github-repo=myrepo",
+		"--github-caller=mycaller",
+	})
+	if err != nil {
+		t.Fatalf("parseConfig(valid overrides) error = %v", err)
+	}
+	if cfg.aocBaseURL != "http://127.0.0.1:8888" || cfg.aocContact != "ops@example.com" ||
+		cfg.aocMinInterval != 2*time.Second || cfg.githubOwner != "myorg" ||
+		cfg.githubRepo != "myrepo" || cfg.githubCaller != "mycaller" {
+		t.Fatalf("unexpected overridden config: %+v", cfg)
+	}
+
+	badArgs := [][]string{
+		{"--aoc-base-url=   "},
+		{"--aoc-contact="},
+		{"--aoc-min-interval=0s"},
+		{"--aoc-min-interval=-1s"},
+		{"--github-owner="},
+		{"--github-repo=   "},
+		{"--github-caller="},
+	}
+	for _, args := range badArgs {
+		if _, err := parseConfig(args); err == nil {
+			t.Fatalf("parseConfig(%v) succeeded, want validation error", args)
+		}
+	}
+}
+
+type unreachableStore struct {
+	delay time.Duration
+}
+
+func (u unreachableStore) waitAndFail(ctx context.Context) error {
+	if u.delay > 0 {
+		timer := time.NewTimer(u.delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return errors.New("pstore connection refused")
+}
+
+func (u unreachableStore) Read(ctx context.Context, _ string) ([]byte, error) {
+	return nil, u.waitAndFail(ctx)
+}
+
+func (u unreachableStore) Write(context.Context, string, []byte) error {
+	return errors.New("pstore connection refused")
+}
+
+func (u unreachableStore) Delete(context.Context, string) error {
+	return errors.New("pstore connection refused")
+}
+
+func (u unreachableStore) GetKeys(ctx context.Context, _ string) ([]string, error) {
+	return nil, u.waitAndFail(ctx)
+}
+
+func TestRun_ResilientStartupWhenPStoreUnreachable(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		store          unreachableStore
+		hydrateTimeout time.Duration
+	}{
+		{
+			name:           "immediate_pstore_error",
+			store:          unreachableStore{},
+			hydrateTimeout: time.Second,
+		},
+		{
+			name:           "slow_pstore_hits_hydration_timeout",
+			store:          unreachableStore{delay: 120 * time.Millisecond},
+			hydrateTimeout: 40 * time.Millisecond,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseConfig([]string{
+				"--grpc-addr=127.0.0.1:0",
+				"--metrics-addr=127.0.0.1:0",
+				"--solver-addr=127.0.0.1:1",
+			})
+			if err != nil {
+				t.Fatalf("parseConfig() error = %v", err)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			type addrs struct {
+				grpc    string
+				metrics string
+			}
+			readyCh := make(chan addrs, 1)
+			errCh := make(chan error, 1)
+
+			go func() {
+				errCh <- runWithDeps(ctx, cfg, runDeps{
+					store:          tc.store,
+					gh:             github.NewFakeClient(),
+					hydrateTimeout: tc.hydrateTimeout,
+				}, func(grpcAddr, metricsAddr string) {
+					readyCh <- addrs{grpc: grpcAddr, metrics: metricsAddr}
+				})
+			}()
+
+			var bound addrs
+			select {
+			case bound = <-readyCh:
+			case runErr := <-errCh:
+				t.Fatalf("runWithDeps() exited prematurely: %v", runErr)
+			case <-time.After(3 * time.Second):
+				t.Fatalf("timed out waiting for resilient controller startup")
+			}
+
+			httpClient := &http.Client{Timeout: 3 * time.Second}
+			defer httpClient.CloseIdleConnections()
+
+			hResp, err := httpClient.Get("http://" + bound.metrics + "/healthz")
+			if err != nil {
+				t.Fatalf("GET /healthz error = %v", err)
+			}
+			_ = hResp.Body.Close()
+			if hResp.StatusCode != http.StatusOK {
+				t.Fatalf("GET /healthz status = %d, want 200", hResp.StatusCode)
+			}
+
+			mResp, err := httpClient.Get("http://" + bound.metrics + "/metrics")
+			if err != nil {
+				t.Fatalf("GET /metrics error = %v", err)
+			}
+			mBody, _ := io.ReadAll(mResp.Body)
+			_ = mResp.Body.Close()
+			if mResp.StatusCode != http.StatusOK {
+				t.Fatalf("GET /metrics status = %d, want 200", mResp.StatusCode)
+			}
+			if !strings.Contains(string(mBody), "aoc_agentic_session_valid 0") {
+				t.Fatalf("/metrics missing aoc_agentic_session_valid 0:\n%s", string(mBody))
+			}
+
+			conn, err := grpc.NewClient(bound.grpc, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				t.Fatalf("grpc.NewClient() error = %v", err)
+			}
+			client := pb.NewControllerServiceClient(conn)
+			callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer callCancel()
+
+			if _, err := client.RegisterSolver(callCtx, &pb.RegisterSolverRequest{
+				BuildVersion: "v0.1.0",
+				Capabilities: []*pb.PuzzleKey{{Year: 0, Day: 0, Part: 1}},
+			}); err != nil {
+				_ = conn.Close()
+				t.Fatalf("RegisterSolver() error = %v", err)
+			}
+
+			stResp, err := client.GetStatus(callCtx, &pb.GetStatusRequest{})
+			if err != nil {
+				_ = conn.Close()
+				t.Fatalf("GetStatus() error = %v", err)
+			}
+			if !stResp.GetSolver().GetRegistered() {
+				_ = conn.Close()
+				t.Fatalf("expected registered solver even when pstore unreachable")
+			}
+			if stResp.GetSession().GetState() != pb.SessionState_SESSION_STATE_UNCONFIGURED {
+				_ = conn.Close()
+				t.Fatalf("Session.State = %v, want UNCONFIGURED", stResp.GetSession().GetState())
+			}
+			if stResp.GetNextPuzzle().GetReason() != "storage_unavailable" {
+				_ = conn.Close()
+				t.Fatalf("NextPuzzle.Reason = %q, want storage_unavailable", stResp.GetNextPuzzle().GetReason())
+			}
+			_ = conn.Close()
+			httpClient.CloseIdleConnections()
+
+			cancel()
+			select {
+			case runErr := <-errCh:
+				if runErr != nil {
+					t.Fatalf("runWithDeps() returned error on shutdown: %v", runErr)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("timed out waiting for shutdown")
+			}
+		})
 	}
 }
 
