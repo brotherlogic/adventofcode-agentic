@@ -1,0 +1,192 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"sync/atomic"
+	"testing"
+
+	ghbclient "github.com/brotherlogic/githubridge/client"
+	ghbpb "github.com/brotherlogic/githubridge/proto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+type mockGithubridgeClient struct {
+	ghbclient.GithubridgeClient
+	nextID   int64
+	issues   map[int64]*ghbpb.GithubIssue
+	comments map[int64][]string
+}
+
+func newMockGithubridgeClient() *mockGithubridgeClient {
+	return &mockGithubridgeClient{
+		issues:   make(map[int64]*ghbpb.GithubIssue),
+		comments: make(map[int64][]string),
+	}
+}
+
+func (m *mockGithubridgeClient) CreateIssue(_ context.Context, req *ghbpb.CreateIssueRequest) (*ghbpb.CreateIssueResponse, error) {
+	m.nextID++
+	id := m.nextID
+	m.issues[id] = &ghbpb.GithubIssue{
+		Id:    id,
+		User:  req.GetUser(),
+		Repo:  req.GetRepo(),
+		Title: req.GetTitle(),
+		State: ghbpb.IssueState_ISSUE_STATE_OPEN,
+	}
+	return &ghbpb.CreateIssueResponse{IssueId: id}, nil
+}
+
+func (m *mockGithubridgeClient) GetIssue(_ context.Context, req *ghbpb.GetIssueRequest) (*ghbpb.GetIssueResponse, error) {
+	iss, ok := m.issues[int64(req.GetId())]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "issue not found")
+	}
+	labels := append([]string(nil), iss.Labels...)
+	return &ghbpb.GetIssueResponse{
+		State:    iss.State,
+		Comments: int32(len(m.comments[iss.Id])),
+		Labels:   labels,
+		Title:    iss.Title,
+	}, nil
+}
+
+func (m *mockGithubridgeClient) CommentOnIssue(_ context.Context, req *ghbpb.CommentOnIssueRequest) (*ghbpb.CommentOnIssueResponse, error) {
+	id := int64(req.GetId())
+	if _, ok := m.issues[id]; !ok {
+		return nil, status.Error(codes.NotFound, "issue not found")
+	}
+	m.comments[id] = append(m.comments[id], req.GetComment())
+	return &ghbpb.CommentOnIssueResponse{}, nil
+}
+
+func (m *mockGithubridgeClient) AddLabel(_ context.Context, req *ghbpb.AddLabelRequest) (*ghbpb.AddLabelResponse, error) {
+	id := int64(req.GetId())
+	iss, ok := m.issues[id]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "issue not found")
+	}
+	iss.Labels = append(iss.Labels, req.GetLabel())
+	return &ghbpb.AddLabelResponse{}, nil
+}
+
+func (m *mockGithubridgeClient) DeleteLabel(_ context.Context, req *ghbpb.DeleteLabelRequest) (*ghbpb.DeleteLabelResponse, error) {
+	id := int64(req.GetId())
+	iss, ok := m.issues[id]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "issue not found")
+	}
+	filtered := iss.Labels[:0]
+	for _, l := range iss.Labels {
+		if l != req.GetLabel() {
+			filtered = append(filtered, l)
+		}
+	}
+	iss.Labels = filtered
+	return &ghbpb.DeleteLabelResponse{}, nil
+}
+
+func (m *mockGithubridgeClient) CloseIssue(_ context.Context, req *ghbpb.CloseIssueRequest) (*ghbpb.CloseIssueResponse, error) {
+	iss, ok := m.issues[req.GetId()]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "issue not found")
+	}
+	iss.State = ghbpb.IssueState_ISSUE_STATE_CLOSED
+	return &ghbpb.CloseIssueResponse{}, nil
+}
+
+func (m *mockGithubridgeClient) GetIssues(_ context.Context, _ *ghbpb.GetIssuesRequest) (*ghbpb.GetIssuesResponse, error) {
+	var out []*ghbpb.GithubIssue
+	for _, iss := range m.issues {
+		out = append(out, iss)
+	}
+	// Include an issue from a different repo and a closed issue to test filtering.
+	out = append(out, &ghbpb.GithubIssue{
+		Id:    99,
+		User:  "brotherlogic",
+		Repo:  "other-repo",
+		Title: "Unrelated",
+		State: ghbpb.IssueState_ISSUE_STATE_OPEN,
+	})
+	return &ghbpb.GetIssuesResponse{Issues: out}, nil
+}
+
+func TestGithubridgeLazyDialAndMethods(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var dialCount atomic.Int32
+	mock := newMockGithubridgeClient()
+
+	adapter := NewLazyGithubridge(func() (ghbclient.GithubridgeClient, error) {
+		dialCount.Add(1)
+		return mock, nil
+	}, "brotherlogic", "adventofcode-agentic", "aoc-controller")
+
+	// Construction must never dial githubridge.
+	if got := dialCount.Load(); got != 0 {
+		t.Fatalf("dialCount after NewLazyGithubridge = %d, want 0", got)
+	}
+
+	if _, err := adapter.GetIssue(ctx, 404); !errors.Is(err, ErrIssueNotFound) {
+		t.Fatalf("GetIssue(404) = %v, want ErrIssueNotFound", err)
+	}
+	if got := dialCount.Load(); got != 1 {
+		t.Fatalf("dialCount after first RPC = %d, want 1", got)
+	}
+
+	id, err := adapter.CreateIssue(ctx, CreateIssueRequest{
+		Title:  "Solve 2015 Day 1 Part 1",
+		Body:   "Spec",
+		Labels: []string{"seraphine-solver"},
+	})
+	if err != nil {
+		t.Fatalf("CreateIssue failed: %v", err)
+	}
+	if err := adapter.CommentOnIssue(ctx, id, "diagnostic"); err != nil {
+		t.Fatalf("CommentOnIssue failed: %v", err)
+	}
+	if err := adapter.AddLabel(ctx, id, "retry"); err != nil {
+		t.Fatalf("AddLabel failed: %v", err)
+	}
+	if err := adapter.RemoveLabel(ctx, id, "seraphine-solver"); err != nil {
+		t.Fatalf("RemoveLabel failed: %v", err)
+	}
+
+	iss, err := adapter.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatalf("GetIssue failed: %v", err)
+	}
+	if iss.Title != "Solve 2015 Day 1 Part 1" || iss.State != IssueStateOpen {
+		t.Fatalf("unexpected GetIssue result: %+v", iss)
+	}
+	if !reflect.DeepEqual(iss.Labels, []string{"retry"}) {
+		t.Fatalf("Labels = %v, want [retry]", iss.Labels)
+	}
+
+	open, err := adapter.ListOpenIssues(ctx)
+	if err != nil {
+		t.Fatalf("ListOpenIssues failed: %v", err)
+	}
+	if len(open) != 1 || open[0].Number != id {
+		t.Fatalf("ListOpenIssues = %+v, want single issue #%d", open, id)
+	}
+
+	if err := adapter.CloseIssue(ctx, id); err != nil {
+		t.Fatalf("CloseIssue failed: %v", err)
+	}
+	openAfter, err := adapter.ListOpenIssues(ctx)
+	if err != nil {
+		t.Fatalf("ListOpenIssues after close failed: %v", err)
+	}
+	if len(openAfter) != 0 {
+		t.Fatalf("ListOpenIssues after close = %+v, want empty", openAfter)
+	}
+
+	if got := dialCount.Load(); got != 1 {
+		t.Fatalf("dialCount after all RPCs = %d, want 1", got)
+	}
+}
