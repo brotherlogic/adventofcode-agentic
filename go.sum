@@ -1,3 +1,7 @@
+github.com/brotherlogic/githubridge v0.2875.0 h1:biNFCo/tFgOiyW7+jJfqd8STt2/lVBxL6xGOOU3djT4=
+github.com/brotherlogic/githubridge v0.2875.0/go.mod h1:vLArYFdKXKrP6iDFRlFRsi5j5Pe+yGtrfjZOZKYKzsQ=
+github.com/brotherlogic/pstore v0.74.0 h1:wL50eW/VX1NAr0MVfqNV/wlIurIsA4YchL8urOxOlqQ=
+github.com/brotherlogic/pstore v0.74.0/go.mod h1:oFsBRsr/9/GDdFmjJ1oJfR/xB9a5MS83XYixMAUtRG4=
 github.com/golang/protobuf v1.5.4 h1:i7eJL8qZTpSEXOPTxNKhASYpMn+8e5Q6AdndVa1dWek=
 github.com/golang/protobuf v1.5.4/go.mod h1:lnTiLA8Wa4RWRcIUkrtSVa5nRhsEGBg48fD6rSs7xps=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
