@@ -1,0 +1,73 @@
+name: Test
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Validate workflow YAML & enforce ubuntu-latest runners
+        run: |
+          set -euo pipefail
+          pattern='runs-on:[[:space:]]*.*self''-hosted'
+          for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+            [ -e "$f" ] || continue
+            ruby -ryaml -e 'YAML.load_file(ARGV[0])' "$f"
+            if grep -Eiq "$pattern" "$f"; then
+              echo "::error file=$f::self-hosted runners are prohibited in this public repository."
+              exit 1
+            fi
+          done
+          echo "All workflow files are valid YAML and strictly use GitHub-hosted runners."
+
+      - name: Check for accidental AoC session cookies or local auth files
+        run: |
+          set -euo pipefail
+          if git ls-files --error-unmatch .devcontainer/.env.auth >/dev/null 2>&1; then
+            echo "::error::.devcontainer/.env.auth must never be committed to git."
+            exit 1
+          fi
+          if git grep -Eni 'session=[0-9a-f]{64,}' -- ':!.github/workflows/test.yml'; then
+            echo "::error::Potential raw AoC session cookie detected in tracked files."
+            exit 1
+          fi
+          echo "Secret hygiene baseline checks passed."
+
+      - name: Detect Go module
+        id: detect_go
+        run: |
+          if [ -f go.mod ]; then
+            echo "has_go=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_go=false" >> "$GITHUB_OUTPUT"
+            echo "No go.mod present yet (M0 baseline); skipping Go build/test steps."
+          fi
+
+      - name: Setup Go
+        if: steps.detect_go.outputs.has_go == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run Go vet and race tests
+        if: steps.detect_go.outputs.has_go == 'true'
+        run: |
+          go vet ./...
+          go test -race ./...
