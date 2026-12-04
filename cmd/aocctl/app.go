@@ -29,8 +29,14 @@ const (
 	EnvAddr = "AOCCTL_ADDR"
 	// DefaultStatusTimeout is the default RPC timeout for `aocctl status`.
 	DefaultStatusTimeout = 10 * time.Second
+	// DefaultStatusSyncTimeout is the default RPC timeout for `aocctl status --sync`.
+	DefaultStatusSyncTimeout = 120 * time.Second
 	// DefaultSolveTimeout is the default RPC timeout for `aocctl solve`.
 	DefaultSolveTimeout = 65 * time.Second
+	// DefaultSpecTimeout is the default RPC timeout for `aocctl spec`.
+	DefaultSpecTimeout = 30 * time.Second
+	// DefaultCookieTimeout is the default RPC timeout for `aocctl cookie`.
+	DefaultCookieTimeout = 120 * time.Second
 	// DefaultMaxMsgSize is the 16 MiB gRPC send/receive message limit.
 	DefaultMaxMsgSize = 16 << 20
 )
@@ -123,7 +129,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	timeoutSet := visitedFlags(rootFS)["timeout"]
 	rest := rootFS.Args()
 	if len(rest) == 0 {
-		_, _ = fmt.Fprintln(app.Stderr, "error: missing subcommand (expected 'status' or 'solve')")
+		_, _ = fmt.Fprintln(app.Stderr, "error: missing subcommand (expected 'status', 'solve', 'spec', or 'cookie')")
 		printRootUsage(app.Stderr)
 		return 2
 	}
@@ -136,12 +142,22 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		if !timeoutSet {
 			timeout = DefaultStatusTimeout
 		}
-		return app.runStatus(ctx, addr, timeout, subArgs)
+		return app.runStatus(ctx, addr, timeout, timeoutSet, subArgs)
 	case "solve":
 		if !timeoutSet {
 			timeout = DefaultSolveTimeout
 		}
 		return app.runSolve(ctx, addr, timeout, subArgs)
+	case "spec":
+		if !timeoutSet {
+			timeout = DefaultSpecTimeout
+		}
+		return app.runSpec(ctx, addr, timeout, subArgs)
+	case "cookie":
+		if !timeoutSet {
+			timeout = DefaultCookieTimeout
+		}
+		return app.runCookie(ctx, addr, timeout, subArgs)
 	case "help", "-h", "--help":
 		printRootUsage(app.Stdout)
 		return 0
@@ -166,16 +182,21 @@ func visitedFlags(fs *flag.FlagSet) map[string]bool {
 }
 
 func printRootUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: aocctl [--addr <host:port>] [--timeout <duration>] <status|solve> [flags]")
+	_, _ = fmt.Fprintln(w, "Usage: aocctl [--addr <host:port>] [--timeout <duration>] <status|solve|spec|cookie> [flags]")
 	_, _ = fmt.Fprintln(w, "Subcommands:")
-	_, _ = fmt.Fprintln(w, "  status  Inspect Controller and Super Solver registration/health status")
+	_, _ = fmt.Fprintln(w, "  status  Inspect Controller, Super Solver, and AoC session/star status")
 	_, _ = fmt.Fprintln(w, "  solve   Execute an on-demand puzzle solve via Controller")
+	_, _ = fmt.Fprintln(w, "  spec    Fetch clean Markdown puzzle prose without puzzle input")
+	_, _ = fmt.Fprintln(w, "  cookie  Configure and validate the AoC session cookie")
 }
 
-func (a App) runStatus(ctx context.Context, addr string, timeout time.Duration, args []string) int {
+func (a App) runStatus(ctx context.Context, addr string, timeout time.Duration, rootTimeoutSet bool, args []string) int {
 	fs := flag.NewFlagSet("aocctl status", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	registerCommonFlags(fs, &addr, &timeout)
+
+	var syncFlag bool
+	fs.BoolVar(&syncFlag, "sync", false, "Force a live Advent of Code star calendar sync")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -188,10 +209,14 @@ func (a App) runStatus(ctx context.Context, addr string, timeout time.Duration, 
 		return 2
 	}
 
+	if syncFlag && !rootTimeoutSet && !visitedFlags(fs)["timeout"] {
+		timeout = DefaultStatusSyncTimeout
+	}
+
 	var resp *pb.GetStatusResponse
 	if code := a.callController(ctx, "status", addr, timeout, func(callCtx context.Context, client pb.ControllerServiceClient) error {
 		var err error
-		resp, err = client.GetStatus(callCtx, &pb.GetStatusRequest{})
+		resp, err = client.GetStatus(callCtx, &pb.GetStatusRequest{ForceSync: syncFlag})
 		return err
 	}); code != 0 {
 		return code
@@ -227,6 +252,131 @@ func (a App) runStatus(ctx context.Context, addr string, timeout time.Duration, 
 	_, _ = fmt.Fprintf(a.Stdout, "Solver Version: %s\n", solverVer)
 	_, _ = fmt.Fprintf(a.Stdout, "Heartbeat Age: %s\n", heartbeatAge)
 	_, _ = fmt.Fprintf(a.Stdout, "Capabilities: %s\n", capsText)
+
+	sess := resp.GetSession()
+	_, _ = fmt.Fprintf(a.Stdout, "AoC Session: %s\n", formatSessionState(sess.GetState()))
+	if alertID := sess.GetAlertIssueId(); alertID > 0 {
+		_, _ = fmt.Fprintf(a.Stdout, "Alert Issue: #%d\n", alertID)
+	}
+	stars := resp.GetStars()
+	_, _ = fmt.Fprintf(a.Stdout, "Stars: %d (%s)\n", stars.GetTotalStars(), formatStarSummary(stars))
+	_, _ = fmt.Fprintf(a.Stdout, "Next Puzzle: %s\n", formatNextPuzzle(resp.GetNextPuzzle()))
+	return 0
+}
+
+func (a App) runSpec(ctx context.Context, addr string, timeout time.Duration, args []string) int {
+	fs := flag.NewFlagSet("aocctl spec", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	registerCommonFlags(fs, &addr, &timeout)
+
+	var year, day, part int
+	fs.IntVar(&year, "year", 0, "Puzzle year (required)")
+	fs.IntVar(&day, "day", 0, "Puzzle day (required)")
+	fs.IntVar(&part, "part", 0, "Puzzle part (required; 1 or 2)")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(a.Stderr, "error: unexpected arguments for spec: %v\n", fs.Args())
+		return 2
+	}
+
+	seen := visitedFlags(fs)
+	var missing []string
+	for _, reqFlag := range []string{"year", "day", "part"} {
+		if !seen[reqFlag] {
+			missing = append(missing, "--"+reqFlag)
+		}
+	}
+	if len(missing) > 0 {
+		_, _ = fmt.Fprintf(a.Stderr, "error: missing required flags: %s\n", strings.Join(missing, ", "))
+		return 2
+	}
+
+	var resp *pb.GetPuzzleSpecResponse
+	if code := a.callController(ctx, "spec", addr, timeout, func(callCtx context.Context, client pb.ControllerServiceClient) error {
+		var callErr error
+		resp, callErr = client.GetPuzzleSpec(callCtx, &pb.GetPuzzleSpecRequest{
+			Puzzle: &pb.PuzzleKey{
+				Year: int32(year),
+				Day:  int32(day),
+				Part: int32(part),
+			},
+		})
+		return callErr
+	}); code != 0 {
+		return code
+	}
+
+	prose := resp.GetProse()
+	if prose != "" && !strings.HasSuffix(prose, "\n") {
+		prose += "\n"
+	}
+	_, _ = io.WriteString(a.Stdout, prose)
+	return 0
+}
+
+func (a App) runCookie(ctx context.Context, addr string, timeout time.Duration, args []string) int {
+	fs := flag.NewFlagSet("aocctl cookie", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	registerCommonFlags(fs, &addr, &timeout)
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 1 {
+		_, _ = fmt.Fprintln(a.Stderr, "error: cookie requires exactly 1 positional argument (<session> or '-')")
+		return 2
+	}
+
+	arg := fs.Arg(0)
+	var token string
+	if arg == "-" {
+		data, err := io.ReadAll(a.Stdin)
+		if err != nil {
+			_, _ = fmt.Fprintf(a.Stderr, "error: reading session cookie from stdin: %v\n", err)
+			return 1
+		}
+		token = strings.TrimSpace(string(data))
+	} else {
+		token = strings.TrimSpace(arg)
+	}
+	if token == "" {
+		_, _ = fmt.Fprintln(a.Stderr, "error: session cookie must not be empty")
+		return 2
+	}
+
+	var resp *pb.SetCookieResponse
+	if code := a.callController(ctx, "cookie", addr, timeout, func(callCtx context.Context, client pb.ControllerServiceClient) error {
+		var callErr error
+		resp, callErr = client.SetCookie(callCtx, &pb.SetCookieRequest{Session: token})
+		if callErr != nil {
+			return sanitizeStatusError(callErr, token)
+		}
+		return nil
+	}); code != 0 {
+		return code
+	}
+
+	sessionText := "valid"
+	if resp.GetSession() != nil {
+		sessionText = formatSessionState(resp.GetSession().GetState())
+	}
+	_, _ = fmt.Fprintf(a.Stdout, "Session Status: %s\n", sessionText)
+	_, _ = fmt.Fprintf(a.Stdout, "Total Stars: %d\n", resp.GetStars().GetTotalStars())
+	if closedID := resp.GetClosedAlertIssueId(); closedID > 0 {
+		_, _ = fmt.Fprintf(a.Stdout, "Closed Alert Issue: #%d\n", closedID)
+	}
+	if warning := strings.TrimSpace(sanitizeSecret(resp.GetWarning(), token)); warning != "" {
+		_, _ = fmt.Fprintf(a.Stderr, "Warning: %s\n", warning)
+	}
 	return 0
 }
 
@@ -385,11 +535,78 @@ func formatCapabilities(caps []*pb.PuzzleKey) string {
 	return strings.Join(parts, ", ")
 }
 
+func formatSessionState(s pb.SessionState) string {
+	switch s {
+	case pb.SessionState_SESSION_STATE_VALID:
+		return "valid"
+	case pb.SessionState_SESSION_STATE_EXPIRED:
+		return "expired (circuit-broken)"
+	default:
+		return "unconfigured"
+	}
+}
+
+func formatStarSummary(stars *pb.StarSummary) string {
+	if stars == nil || len(stars.GetYears()) == 0 {
+		return "not synced"
+	}
+	years := make([]*pb.YearStars, 0, len(stars.GetYears()))
+	for _, ys := range stars.GetYears() {
+		if ys != nil {
+			years = append(years, ys)
+		}
+	}
+	if len(years) == 0 {
+		return "not synced"
+	}
+	slices.SortFunc(years, func(a, b *pb.YearStars) int {
+		return int(a.GetYear() - b.GetYear())
+	})
+	parts := make([]string, len(years))
+	for i, ys := range years {
+		parts[i] = fmt.Sprintf("%d: %d/%d", ys.GetYear(), ys.GetStars(), ys.GetMaxStars())
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatNextPuzzle(np *pb.NextPuzzleStatus) string {
+	if np != nil && np.GetHasNext() && np.GetPuzzle() != nil {
+		p := np.GetPuzzle()
+		return fmt.Sprintf("%d Day %d Part %d", p.GetYear(), p.GetDay(), p.GetPart())
+	}
+	reason := strings.TrimSpace(np.GetReason())
+	if reason == "" {
+		reason = "unknown"
+	}
+	return fmt.Sprintf("none (%s)", reason)
+}
+
+func sanitizeSecret(msg, secret string) string {
+	if msg == "" || secret == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, secret, "[REDACTED]")
+}
+
+func sanitizeStatusError(err error, secret string) error {
+	if err == nil || secret == "" {
+		return err
+	}
+	if st, ok := status.FromError(err); ok {
+		return status.Error(st.Code(), sanitizeSecret(st.Message(), secret))
+	}
+	return errors.New(sanitizeSecret(err.Error(), secret))
+}
+
 func formatRPCError(op, addr string, err error) string {
 	if st, ok := status.FromError(err); ok {
 		switch st.Code() {
 		case codes.InvalidArgument:
 			return fmt.Sprintf("%s failed (invalid argument): %s", op, st.Message())
+		case codes.FailedPrecondition:
+			return fmt.Sprintf("%s failed (precondition not met): %s", op, st.Message())
+		case codes.Unauthenticated:
+			return fmt.Sprintf("%s failed (authentication failed): %s", op, st.Message())
 		case codes.Unimplemented:
 			return fmt.Sprintf("%s failed (not implemented): %s", op, st.Message())
 		case codes.Unavailable:

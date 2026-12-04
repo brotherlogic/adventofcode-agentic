@@ -20,16 +20,24 @@ import (
 type fakeControllerClient struct {
 	pb.ControllerServiceClient
 
-	getStatusFn   func(ctx context.Context, in *pb.GetStatusRequest) (*pb.GetStatusResponse, error)
-	solvePuzzleFn func(ctx context.Context, in *pb.SolvePuzzleRequest) (*pb.SolvePuzzleResponse, error)
+	getStatusFn     func(ctx context.Context, in *pb.GetStatusRequest) (*pb.GetStatusResponse, error)
+	solvePuzzleFn   func(ctx context.Context, in *pb.SolvePuzzleRequest) (*pb.SolvePuzzleResponse, error)
+	getPuzzleSpecFn func(ctx context.Context, in *pb.GetPuzzleSpecRequest) (*pb.GetPuzzleSpecResponse, error)
+	setCookieFn     func(ctx context.Context, in *pb.SetCookieRequest) (*pb.SetCookieResponse, error)
 
 	lastStatusCtx context.Context
+	lastStatusReq *pb.GetStatusRequest
 	lastSolveCtx  context.Context
 	lastSolveReq  *pb.SolvePuzzleRequest
+	lastSpecCtx   context.Context
+	lastSpecReq   *pb.GetPuzzleSpecRequest
+	lastCookieCtx context.Context
+	lastCookieReq *pb.SetCookieRequest
 }
 
 func (f *fakeControllerClient) GetStatus(ctx context.Context, in *pb.GetStatusRequest, _ ...grpc.CallOption) (*pb.GetStatusResponse, error) {
 	f.lastStatusCtx = ctx
+	f.lastStatusReq = in
 	if f.getStatusFn != nil {
 		return f.getStatusFn(ctx, in)
 	}
@@ -43,6 +51,24 @@ func (f *fakeControllerClient) SolvePuzzle(ctx context.Context, in *pb.SolvePuzz
 		return f.solvePuzzleFn(ctx, in)
 	}
 	return &pb.SolvePuzzleResponse{}, nil
+}
+
+func (f *fakeControllerClient) GetPuzzleSpec(ctx context.Context, in *pb.GetPuzzleSpecRequest, _ ...grpc.CallOption) (*pb.GetPuzzleSpecResponse, error) {
+	f.lastSpecCtx = ctx
+	f.lastSpecReq = in
+	if f.getPuzzleSpecFn != nil {
+		return f.getPuzzleSpecFn(ctx, in)
+	}
+	return &pb.GetPuzzleSpecResponse{}, nil
+}
+
+func (f *fakeControllerClient) SetCookie(ctx context.Context, in *pb.SetCookieRequest, _ ...grpc.CallOption) (*pb.SetCookieResponse, error) {
+	f.lastCookieCtx = ctx
+	f.lastCookieReq = in
+	if f.setCookieFn != nil {
+		return f.setCookieFn(ctx, in)
+	}
+	return &pb.SetCookieResponse{}, nil
 }
 
 func newTestApp(client *fakeControllerClient, dialErr error, env map[string]string, stdin string) (*App, *bytes.Buffer, *bytes.Buffer, *string) {
@@ -181,6 +207,30 @@ func TestApp_GlobalFlagsAndDefaults(t *testing.T) {
 		}
 		if rem := time.Until(dl); rem < 1*time.Second || rem > 4*time.Second {
 			t.Fatalf("custom solve timeout remaining = %v, want ~3s", rem)
+		}
+	})
+
+	t.Run("help output lists all subcommands", func(t *testing.T) {
+		app, stdout, stderr, _ := newTestApp(&fakeControllerClient{}, nil, nil, "")
+		if code := app.Run(context.Background(), []string{"help"}); code != 0 {
+			t.Fatalf("help exit code = %d, stderr = %q", code, stderr.String())
+		}
+		out := stdout.String()
+		for _, sub := range []string{"status", "solve", "spec", "cookie"} {
+			if !strings.Contains(out, sub) {
+				t.Errorf("help output missing %q:\n%s", sub, out)
+			}
+		}
+
+		app, stdout, stderr, _ = newTestApp(&fakeControllerClient{}, nil, nil, "")
+		if code := app.Run(context.Background(), []string{"--help"}); code != 0 {
+			t.Fatalf("--help exit code = %d, stdout = %q", code, stdout.String())
+		}
+		errOut := stderr.String()
+		for _, sub := range []string{"status", "solve", "spec", "cookie"} {
+			if !strings.Contains(errOut, sub) {
+				t.Errorf("--help output missing %q:\n%s", sub, errOut)
+			}
 		}
 	})
 
@@ -474,6 +524,410 @@ func TestApp_Solve(t *testing.T) {
 					t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.want)
 				}
 			})
+		}
+	})
+}
+
+func TestApp_StatusM2FieldsAndSync(t *testing.T) {
+	t.Run("sync flag sets ForceSync and bumps default timeout to 120s unless overridden", func(t *testing.T) {
+		client := &fakeControllerClient{
+			getStatusFn: func(_ context.Context, _ *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
+				return &pb.GetStatusResponse{Solver: &pb.SolverStatus{}}, nil
+			},
+		}
+
+		app, _, stderr, _ := newTestApp(client, nil, nil, "")
+		if code := app.Run(context.Background(), []string{"status"}); code != 0 {
+			t.Fatalf("status exit code = %d, stderr = %q", code, stderr.String())
+		}
+		if client.lastStatusReq.GetForceSync() {
+			t.Fatalf("expected ForceSync=false for plain status")
+		}
+
+		app, _, stderr, _ = newTestApp(client, nil, nil, "")
+		if code := app.Run(context.Background(), []string{"status", "--sync"}); code != 0 {
+			t.Fatalf("status --sync exit code = %d, stderr = %q", code, stderr.String())
+		}
+		if !client.lastStatusReq.GetForceSync() {
+			t.Fatalf("expected ForceSync=true for status --sync")
+		}
+		dl, ok := client.lastStatusCtx.Deadline()
+		if !ok {
+			t.Fatalf("expected deadline on status --sync RPC context")
+		}
+		if rem := time.Until(dl); rem < 118*time.Second || rem > 121*time.Second {
+			t.Fatalf("status --sync timeout remaining = %v, want ~%v", rem, DefaultStatusSyncTimeout)
+		}
+
+		for _, args := range [][]string{
+			{"--timeout", "5s", "status", "--sync"},
+			{"status", "--sync", "--timeout", "5s"},
+		} {
+			app, _, stderr, _ = newTestApp(client, nil, nil, "")
+			if code := app.Run(context.Background(), args); code != 0 {
+				t.Fatalf("args=%v exit code = %d, stderr = %q", args, code, stderr.String())
+			}
+			dl, ok := client.lastStatusCtx.Deadline()
+			if !ok {
+				t.Fatalf("args=%v expected deadline", args)
+			}
+			if rem := time.Until(dl); rem < 3*time.Second || rem > 6*time.Second {
+				t.Fatalf("args=%v timeout remaining = %v, want ~5s", args, rem)
+			}
+		}
+	})
+
+	t.Run("renders unconfigured, valid synced, and expired circuit-broken states", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			resp    *pb.GetStatusResponse
+			wants   []string
+			forbids []string
+		}{
+			{
+				name: "unconfigured and not synced",
+				resp: &pb.GetStatusResponse{
+					ControllerBuildVersion: "v0.9.0",
+					Solver:                 &pb.SolverStatus{},
+					Session:                &pb.SessionStatus{State: pb.SessionState_SESSION_STATE_UNCONFIGURED},
+					Stars:                  &pb.StarSummary{TotalStars: 0},
+					NextPuzzle:             &pb.NextPuzzleStatus{HasNext: false, Reason: "session_unconfigured"},
+				},
+				wants: []string{
+					"Controller Version: v0.9.0",
+					"Solver State: unregistered",
+					"AoC Session: unconfigured",
+					"Stars: 0 (not synced)",
+					"Next Puzzle: none (session_unconfigured)",
+				},
+				forbids: []string{"Alert Issue:"},
+			},
+			{
+				name: "valid synced with next puzzle",
+				resp: &pb.GetStatusResponse{
+					ControllerBuildVersion: "v0.9.0",
+					Solver:                 &pb.SolverStatus{Registered: true, Healthy: true, BuildVersion: "v0.9.0"},
+					Session:                &pb.SessionStatus{State: pb.SessionState_SESSION_STATE_VALID},
+					Stars: &pb.StarSummary{
+						TotalStars: 5,
+						Years: []*pb.YearStars{
+							{Year: 2025, Stars: 2, MaxStars: 24},
+							{Year: 2015, Stars: 3, MaxStars: 50},
+						},
+					},
+					NextPuzzle: &pb.NextPuzzleStatus{
+						HasNext: true,
+						Puzzle:  &pb.PuzzleKey{Year: 2015, Day: 2, Part: 2},
+						Reason:  "eligible",
+					},
+				},
+				wants: []string{
+					"Solver State: registered",
+					"Solver Health: healthy",
+					"AoC Session: valid",
+					"Stars: 5 (2015: 3/50, 2025: 2/24)",
+					"Next Puzzle: 2015 Day 2 Part 2",
+				},
+				forbids: []string{"Alert Issue:"},
+			},
+			{
+				name: "expired circuit-broken with alert issue",
+				resp: &pb.GetStatusResponse{
+					ControllerBuildVersion: "v0.9.0",
+					Solver:                 &pb.SolverStatus{},
+					Session:                &pb.SessionStatus{State: pb.SessionState_SESSION_STATE_EXPIRED, AlertIssueId: 99},
+					Stars:                  &pb.StarSummary{TotalStars: 0},
+					NextPuzzle:             &pb.NextPuzzleStatus{HasNext: false, Reason: "session_expired"},
+				},
+				wants: []string{
+					"AoC Session: expired (circuit-broken)",
+					"Alert Issue: #99",
+					"Stars: 0 (not synced)",
+					"Next Puzzle: none (session_expired)",
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				client := &fakeControllerClient{
+					getStatusFn: func(_ context.Context, _ *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
+						return tc.resp, nil
+					},
+				}
+				app, stdout, stderr, _ := newTestApp(client, nil, nil, "")
+				code := app.Run(context.Background(), []string{"status"})
+				if code != 0 {
+					t.Fatalf("status exit code = %d, stderr = %q", code, stderr.String())
+				}
+				out := stdout.String()
+				for _, w := range tc.wants {
+					if !strings.Contains(out, w) {
+						t.Errorf("stdout missing %q\nfull output:\n%s", w, out)
+					}
+				}
+				for _, f := range tc.forbids {
+					if strings.Contains(out, f) {
+						t.Errorf("stdout unexpectedly contains %q\nfull output:\n%s", f, out)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestApp_Spec(t *testing.T) {
+	t.Run("writes only clean prose with trailing newline and uses 30s default timeout", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			prose     string
+			wantExact string
+		}{
+			{
+				name:      "appends newline when missing",
+				prose:     "## --- Day 1: Not Quite Lisp ---\n\nSanta is trying.",
+				wantExact: "## --- Day 1: Not Quite Lisp ---\n\nSanta is trying.\n",
+			},
+			{
+				name:      "preserves single trailing newline",
+				prose:     "## --- Day 1: Not Quite Lisp ---\n\nSanta is trying.\n",
+				wantExact: "## --- Day 1: Not Quite Lisp ---\n\nSanta is trying.\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				client := &fakeControllerClient{
+					getPuzzleSpecFn: func(_ context.Context, _ *pb.GetPuzzleSpecRequest) (*pb.GetPuzzleSpecResponse, error) {
+						return &pb.GetPuzzleSpecResponse{
+							Puzzle:    &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+							Prose:     tc.prose,
+							FromCache: true,
+						}, nil
+					},
+				}
+				app, stdout, stderr, _ := newTestApp(client, nil, nil, "")
+				code := app.Run(context.Background(), []string{"spec", "--year", "2015", "--day", "1", "--part", "1"})
+				if code != 0 {
+					t.Fatalf("spec exit code = %d, stderr = %q", code, stderr.String())
+				}
+				if stdout.String() != tc.wantExact {
+					t.Fatalf("stdout = %q, want %q", stdout.String(), tc.wantExact)
+				}
+				if stderr.String() != "" {
+					t.Fatalf("unexpected stderr = %q", stderr.String())
+				}
+				p := client.lastSpecReq.GetPuzzle()
+				if p.GetYear() != 2015 || p.GetDay() != 1 || p.GetPart() != 1 {
+					t.Fatalf("puzzle = (%d, %d, %d), want (2015, 1, 1)", p.GetYear(), p.GetDay(), p.GetPart())
+				}
+				dl, ok := client.lastSpecCtx.Deadline()
+				if !ok {
+					t.Fatalf("expected deadline on spec RPC context")
+				}
+				if rem := time.Until(dl); rem < 28*time.Second || rem > 31*time.Second {
+					t.Fatalf("spec timeout remaining = %v, want ~%v", rem, DefaultSpecTimeout)
+				}
+			})
+		}
+	})
+
+	t.Run("explicit --timeout overrides DefaultSpecTimeout", func(t *testing.T) {
+		client := &fakeControllerClient{
+			getPuzzleSpecFn: func(_ context.Context, _ *pb.GetPuzzleSpecRequest) (*pb.GetPuzzleSpecResponse, error) {
+				return &pb.GetPuzzleSpecResponse{Prose: "ok"}, nil
+			},
+		}
+		app, _, stderr, _ := newTestApp(client, nil, nil, "")
+		if code := app.Run(context.Background(), []string{"spec", "--year", "2015", "--day", "1", "--part", "1", "--timeout", "7s"}); code != 0 {
+			t.Fatalf("spec exit code = %d, stderr = %q", code, stderr.String())
+		}
+		dl, ok := client.lastSpecCtx.Deadline()
+		if !ok {
+			t.Fatalf("expected deadline on spec RPC context")
+		}
+		if rem := time.Until(dl); rem < 5*time.Second || rem > 8*time.Second {
+			t.Fatalf("spec timeout remaining = %v, want ~7s", rem)
+		}
+	})
+
+	t.Run("missing required flags or extra args exit 2", func(t *testing.T) {
+		cases := [][]string{
+			{"spec", "--day", "1", "--part", "1"},
+			{"spec", "--year", "2015", "--part", "1"},
+			{"spec", "--year", "2015", "--day", "1"},
+			{"spec", "--year", "2015", "--day", "1", "--part", "1", "extra"},
+		}
+		for _, args := range cases {
+			client := &fakeControllerClient{}
+			app, _, stderr, _ := newTestApp(client, nil, nil, "")
+			if code := app.Run(context.Background(), args); code != 2 {
+				t.Fatalf("args=%v exit code = %d, want 2", args, code)
+			}
+			if strings.TrimSpace(stderr.String()) == "" {
+				t.Fatalf("args=%v expected error output on stderr", args)
+			}
+		}
+	})
+
+	t.Run("maps FailedPrecondition and Unauthenticated cleanly", func(t *testing.T) {
+		for _, tc := range []struct {
+			err  error
+			want string
+		}{
+			{status.Error(codes.FailedPrecondition, "within 24-hour release buffer"), "precondition"},
+			{status.Error(codes.Unauthenticated, "cookie invalid"), "authentication"},
+		} {
+			client := &fakeControllerClient{
+				getPuzzleSpecFn: func(_ context.Context, _ *pb.GetPuzzleSpecRequest) (*pb.GetPuzzleSpecResponse, error) {
+					return nil, tc.err
+				},
+			}
+			app, _, stderr, _ := newTestApp(client, nil, nil, "")
+			if code := app.Run(context.Background(), []string{"spec", "--year", "2025", "--day", "1", "--part", "1"}); code != 1 {
+				t.Fatalf("err=%v exit code = %d, want 1", tc.err, code)
+			}
+			if !strings.Contains(strings.ToLower(stderr.String()), tc.want) {
+				t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.want)
+			}
+		}
+	})
+}
+
+func TestApp_Cookie(t *testing.T) {
+	t.Run("accepts positional token and stdin dash, trims whitespace, never echoes secret", func(t *testing.T) {
+		const secret = "super-secret-cookie-xyz"
+		cases := []struct {
+			name  string
+			args  []string
+			stdin string
+		}{
+			{
+				name: "positional",
+				args: []string{"cookie", "  " + secret + "  "},
+			},
+			{
+				name:  "stdin dash",
+				args:  []string{"cookie", "-"},
+				stdin: "\n  " + secret + "\t\n",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				client := &fakeControllerClient{
+					setCookieFn: func(_ context.Context, _ *pb.SetCookieRequest) (*pb.SetCookieResponse, error) {
+						return &pb.SetCookieResponse{
+							Session:            &pb.SessionStatus{State: pb.SessionState_SESSION_STATE_VALID},
+							Stars:              &pb.StarSummary{TotalStars: 14},
+							ClosedAlertIssueId: 42,
+							Warning:            "issue close delayed",
+						}, nil
+					},
+				}
+				app, stdout, stderr, _ := newTestApp(client, nil, nil, tc.stdin)
+				code := app.Run(context.Background(), tc.args)
+				if code != 0 {
+					t.Fatalf("cookie exit code = %d, stderr = %q", code, stderr.String())
+				}
+				if client.lastCookieReq.GetSession() != secret {
+					t.Fatalf("SetCookieRequest.Session = %q, want %q", client.lastCookieReq.GetSession(), secret)
+				}
+				dl, ok := client.lastCookieCtx.Deadline()
+				if !ok {
+					t.Fatalf("expected deadline on cookie RPC context")
+				}
+				if rem := time.Until(dl); rem < 118*time.Second || rem > 121*time.Second {
+					t.Fatalf("cookie timeout remaining = %v, want ~%v", rem, DefaultCookieTimeout)
+				}
+				out := stdout.String()
+				for _, want := range []string{
+					"Session Status: valid",
+					"Total Stars: 14",
+					"Closed Alert Issue: #42",
+				} {
+					if !strings.Contains(out, want) {
+						t.Errorf("stdout missing %q:\n%s", want, out)
+					}
+				}
+				if !strings.Contains(stderr.String(), "Warning: issue close delayed") {
+					t.Errorf("stderr missing warning: %q", stderr.String())
+				}
+				if strings.Contains(out, secret) || strings.Contains(stderr.String(), secret) {
+					t.Fatalf("raw secret token leaked in output: stdout=%q stderr=%q", out, stderr.String())
+				}
+			})
+		}
+	})
+
+	t.Run("omits Closed Alert Issue and Warning when zero/empty", func(t *testing.T) {
+		client := &fakeControllerClient{
+			setCookieFn: func(_ context.Context, _ *pb.SetCookieRequest) (*pb.SetCookieResponse, error) {
+				return &pb.SetCookieResponse{
+					Session: &pb.SessionStatus{State: pb.SessionState_SESSION_STATE_VALID},
+					Stars:   &pb.StarSummary{TotalStars: 0},
+				}, nil
+			},
+		}
+		app, stdout, stderr, _ := newTestApp(client, nil, nil, "")
+		if code := app.Run(context.Background(), []string{"cookie", "valid-token-only"}); code != 0 {
+			t.Fatalf("cookie exit code = %d, stderr = %q", code, stderr.String())
+		}
+		if strings.Contains(stdout.String(), "Closed Alert Issue:") {
+			t.Fatalf("unexpected Closed Alert Issue line in %q", stdout.String())
+		}
+		if stderr.String() != "" {
+			t.Fatalf("unexpected stderr %q", stderr.String())
+		}
+	})
+
+	t.Run("rejects missing, extra, or empty cookie args locally with exit 2 and no RPC", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			args  []string
+			stdin string
+		}{
+			{name: "missing arg", args: []string{"cookie"}},
+			{name: "extra args", args: []string{"cookie", "tok1", "tok2"}},
+			{name: "empty positional", args: []string{"cookie", "   \t  "}},
+			{name: "empty stdin", args: []string{"cookie", "-"}, stdin: " \n\t "},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dialed := false
+				client := &fakeControllerClient{}
+				app, stdout, stderr, _ := newTestApp(client, nil, nil, tc.stdin)
+				origDial := app.Dial
+				app.Dial = func(ctx context.Context, addr string) (pb.ControllerServiceClient, func() error, error) {
+					dialed = true
+					return origDial(ctx, addr)
+				}
+				code := app.Run(context.Background(), tc.args)
+				if code != 2 {
+					t.Fatalf("exit code = %d, want 2 (stdout=%q stderr=%q)", code, stdout.String(), stderr.String())
+				}
+				if dialed || client.lastCookieReq != nil {
+					t.Fatalf("expected no RPC dial on local validation error")
+				}
+			})
+		}
+	})
+
+	t.Run("unauthenticated failure exits 1 and never echoes raw token", func(t *testing.T) {
+		const secret = "bad-secret-token-999"
+		client := &fakeControllerClient{
+			setCookieFn: func(_ context.Context, _ *pb.SetCookieRequest) (*pb.SetCookieResponse, error) {
+				return nil, status.Error(codes.Unauthenticated, "AoC session cookie is invalid or expired ("+secret+")")
+			},
+		}
+		app, stdout, stderr, _ := newTestApp(client, nil, nil, "")
+		code := app.Run(context.Background(), []string{"cookie", secret})
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+		if strings.Contains(stdout.String(), secret) || strings.Contains(stderr.String(), secret) {
+			t.Fatalf("raw secret leaked on failure: stdout=%q stderr=%q", stdout.String(), stderr.String())
+		}
+		if !strings.Contains(strings.ToLower(stderr.String()), "authentication") {
+			t.Fatalf("stderr = %q, want formatted authentication error", stderr.String())
 		}
 	})
 }
