@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"sync"
+	"sync/atomic"
 )
 
 type specKey struct {
@@ -24,14 +25,21 @@ type SubmissionRecord struct {
 
 // FakeClient is a thread-safe programmable AoCClient fake for unit tests.
 type FakeClient struct {
-	mu          sync.RWMutex
-	specs       map[specKey]*Spec
-	inputs      map[inputKey][]byte
-	stars       map[int32]*StarCalendar
-	submitRes   map[specKey]*SubmitResult
-	submitFn    func(ctx context.Context, year, day, part int32, answer string) (*SubmitResult, error)
-	err         error
-	submissions []SubmissionRecord
+	mu           sync.RWMutex
+	events       *EventSummary
+	specs        map[specKey]*Spec
+	inputs       map[inputKey][]byte
+	stars        map[int32]*StarCalendar
+	submitRes    map[specKey]*SubmitResult
+	submitFn     func(ctx context.Context, year, day, part int32, answer string) (*SubmitResult, error)
+	validSession string
+	err          error
+	submissions  []SubmissionRecord
+
+	eventsCalls atomic.Int64
+	specCalls   atomic.Int64
+	inputCalls  atomic.Int64
+	starsCalls  atomic.Int64
 }
 
 // NewFakeClient constructs an empty programmable AoCClient fake.
@@ -42,6 +50,47 @@ func NewFakeClient() *FakeClient {
 		stars:     make(map[int32]*StarCalendar),
 		submitRes: make(map[specKey]*SubmitResult),
 	}
+}
+
+// SetEvents configures a defensive copy of the EventSummary returned by FetchEvents.
+func (f *FakeClient) SetEvents(summary *EventSummary) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if summary == nil {
+		f.events = nil
+		return
+	}
+	f.events = &EventSummary{
+		YearStars: maps.Clone(summary.YearStars),
+	}
+}
+
+// SetValidSession configures the expected session token; when non-empty,
+// calls with an empty or mismatched session return ErrAuthExpired.
+func (f *FakeClient) SetValidSession(token string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.validSession = token
+}
+
+// EventsCalls returns the number of FetchEvents invocations.
+func (f *FakeClient) EventsCalls() int {
+	return int(f.eventsCalls.Load())
+}
+
+// SpecCalls returns the number of FetchSpec invocations.
+func (f *FakeClient) SpecCalls() int {
+	return int(f.specCalls.Load())
+}
+
+// InputCalls returns the number of FetchInput invocations.
+func (f *FakeClient) InputCalls() int {
+	return int(f.inputCalls.Load())
+}
+
+// StarsCalls returns the number of FetchStars invocations.
+func (f *FakeClient) StarsCalls() int {
+	return int(f.starsCalls.Load())
 }
 
 // SetSpec configures the Spec returned for (year, day, part).
@@ -110,14 +159,43 @@ func (f *FakeClient) Submissions() []SubmissionRecord {
 	return append([]SubmissionRecord(nil), f.submissions...)
 }
 
-func (f *FakeClient) FetchSpec(ctx context.Context, year, day, part int32) (*Spec, error) {
+func (f *FakeClient) checkAuthLocked(session string) error {
+	if f.err != nil {
+		return f.err
+	}
+	if f.validSession != "" && session != f.validSession {
+		return ErrAuthExpired
+	}
+	return nil
+}
+
+func (f *FakeClient) FetchEvents(ctx context.Context, session string) (*EventSummary, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	f.eventsCalls.Add(1)
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	if f.err != nil {
-		return nil, f.err
+	if err := f.checkAuthLocked(session); err != nil {
+		return nil, err
+	}
+	if f.events == nil {
+		return nil, ErrNotFound
+	}
+	return &EventSummary{
+		YearStars: maps.Clone(f.events.YearStars),
+	}, nil
+}
+
+func (f *FakeClient) FetchSpec(ctx context.Context, session string, year, day, part int32) (*Spec, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.specCalls.Add(1)
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if err := f.checkAuthLocked(session); err != nil {
+		return nil, err
 	}
 	spec, ok := f.specs[specKey{year, day, part}]
 	if !ok {
@@ -127,14 +205,15 @@ func (f *FakeClient) FetchSpec(ctx context.Context, year, day, part int32) (*Spe
 	return &cp, nil
 }
 
-func (f *FakeClient) FetchInput(ctx context.Context, year, day int32) ([]byte, error) {
+func (f *FakeClient) FetchInput(ctx context.Context, session string, year, day int32) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	f.inputCalls.Add(1)
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	if f.err != nil {
-		return nil, f.err
+	if err := f.checkAuthLocked(session); err != nil {
+		return nil, err
 	}
 	data, ok := f.inputs[inputKey{year, day}]
 	if !ok {
@@ -143,14 +222,15 @@ func (f *FakeClient) FetchInput(ctx context.Context, year, day int32) ([]byte, e
 	return append([]byte(nil), data...), nil
 }
 
-func (f *FakeClient) FetchStars(ctx context.Context, year int32) (*StarCalendar, error) {
+func (f *FakeClient) FetchStars(ctx context.Context, session string, year int32) (*StarCalendar, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	f.starsCalls.Add(1)
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	if f.err != nil {
-		return nil, f.err
+	if err := f.checkAuthLocked(session); err != nil {
+		return nil, err
 	}
 	cal, ok := f.stars[year]
 	if !ok {
@@ -162,7 +242,7 @@ func (f *FakeClient) FetchStars(ctx context.Context, year int32) (*StarCalendar,
 	}, nil
 }
 
-func (f *FakeClient) SubmitAnswer(ctx context.Context, year, day, part int32, answer string) (*SubmitResult, error) {
+func (f *FakeClient) SubmitAnswer(ctx context.Context, session string, year, day, part int32, answer string) (*SubmitResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -173,13 +253,13 @@ func (f *FakeClient) SubmitAnswer(ctx context.Context, year, day, part int32, an
 		Part:   part,
 		Answer: answer,
 	})
-	injectedErr := f.err
+	authErr := f.checkAuthLocked(session)
 	fn := f.submitFn
 	res := f.submitRes[specKey{year, day, part}]
 	f.mu.Unlock()
 
-	if injectedErr != nil {
-		return nil, injectedErr
+	if authErr != nil {
+		return nil, authErr
 	}
 	if fn != nil {
 		return fn(ctx, year, day, part, answer)
