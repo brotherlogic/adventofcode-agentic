@@ -60,20 +60,20 @@ Cluster namespace, Flux image automation targeting `ghcr.io`, and dedicated AoC 
 **Depends on:** M0 (for final live cluster verification)
 
 ### Scope
-- [ ] Initialize Go module (`go.mod`) and repository layout (`proto/`, `controller/`, `solver/`, `cmd/aocctl/`, `deployment/`, `.github/workflows/`).
-- [ ] Define `proto/aoc_agentic.proto` (`ControllerService` + `SolverService` with string-based `SolveResponse`, `build_version`, and capabilities) and generate Go gRPC stubs.
-- [ ] Define narrow Go interfaces in `controller/` (`Store`, `GitHubClient`, `AoCClient`, `SolverClient`) with real `pstore`/`githubridge` adapters and in-memory test fakes.
-- [ ] Build the Go Super Solver (`solver/`):
+- [x] Initialize Go module (`go.mod`) and repository layout (`proto/`, `controller/`, `solver/`, `cmd/aocctl/`, `deployment/`, `.github/workflows/`).
+- [x] Define `proto/aoc_agentic.proto` (`ControllerService` + `SolverService` with string-based `SolveResponse`, `build_version`, and capabilities) and generate Go gRPC stubs.
+- [x] Define narrow Go interfaces in `controller/` (`Store`, `GitHubClient`, `AoCClient`, `SolverClient`) with real `pstore`/`githubridge` adapters and in-memory test fakes.
+- [x] Build the Go Super Solver (`solver/`):
   - Puzzle registry (`Register(year, day, part, solveFn)`) + `GetCapabilities` RPC.
   - Build-time `build_version` injection via `-ldflags`.
   - Startup and periodic `RegisterSolver` heartbeat to the Controller.
   - `solver/puzzles/y0000/day00.go` + `day00_test.go` smoke puzzle returning `"123"`.
-- [ ] Build the Unified Controller shell (`controller/`):
+- [x] Build the Unified Controller shell (`controller/`):
   - gRPC server handling `RegisterSolver` and `GetStatus`.
   - Prometheus `/metrics` endpoint + initial solver health/version gauges.
   - Smoke RPC/method invoking `SolverService.Solve` for Day 0.
-- [ ] Build `cmd/aocctl` with `status` subcommand (prints live solver `build_version` and registered capabilities).
-- [ ] Add multi-arch Dockerfiles (`controller/Dockerfile`, `solver/Dockerfile`), K8s `Deployment`/`Service`/`ServiceMonitor` manifests under `deployment/`, and `ubuntu-latest` GitHub Actions workflows (`test.yml`, `tag.yml`, multi-arch `ghcr.io` push).
+- [x] Build `cmd/aocctl` with `status` subcommand (prints live solver `build_version` and registered capabilities).
+- [x] Add multi-arch Dockerfiles (`controller/Dockerfile`, `solver/Dockerfile`), K8s `Deployment`/`Service`/`ServiceMonitor` manifests under `deployment/`, and `ubuntu-latest` GitHub Actions workflows (`test.yml`, `tag.yml`, multi-arch `ghcr.io` push).
 
 ### Deliverable
 Controller and Go Super Solver running live in the `adventofcode-agentic` namespace via Flux, registering over gRPC with versioned capabilities and exporting Prometheus metrics.
