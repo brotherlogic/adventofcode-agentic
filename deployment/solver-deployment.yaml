@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: solver
+  namespace: adventofcode-agentic
+  labels:
+    app: solver
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: solver
+  template:
+    metadata:
+      labels:
+        app: solver
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: solver
+          image: ghcr.io/brotherlogic/adventofcode-agentic-solver:0.1.0 # {"$imagepolicy": "flux-system:adventofcode-agentic-solver"}
+          args:
+            - --controller-addr=controller:50051
+          ports:
+            - name: grpc
+              containerPort: 50052
+              protocol: TCP
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
