@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -262,4 +263,181 @@ func assertLabeledGauge(t *testing.T, families []*dto.MetricFamily, name, labelK
 	if got != want {
 		t.Fatalf("metric %q{%s=%q} = %v, want %v", name, labelKey, labelVal, got, want)
 	}
+}
+
+type fakeAoCMetricsProvider struct {
+	mu   sync.RWMutex
+	snap AoCMetricsSnapshot
+}
+
+func (f *fakeAoCMetricsProvider) Set(snap AoCMetricsSnapshot) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.snap = AoCMetricsSnapshot{
+		SessionValid: snap.SessionValid,
+		YearStars:    maps.Clone(snap.YearStars),
+	}
+}
+
+func (f *fakeAoCMetricsProvider) AoCMetricsSnapshot() AoCMetricsSnapshot {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return AoCMetricsSnapshot{
+		SessionValid: f.snap.SessionValid,
+		YearStars:    maps.Clone(f.snap.YearStars),
+	}
+}
+
+func TestCollector_AoCMetrics_NilProvider(t *testing.T) {
+	clk := newTestClock(time.Unix(1700000000, 0).UTC())
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, clk.Now)
+
+	for _, tc := range []struct {
+		name     string
+		register bool
+		coll     *Collector
+	}{
+		{
+			name:     "default_unregistered",
+			register: false,
+			coll:     NewCollector(tracker, "v1.0.0"),
+		},
+		{
+			name:     "explicit_nil_provider_registered",
+			register: true,
+			coll:     NewCollector(tracker, "v1.0.0", WithAoCMetricsProvider(nil)),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.register {
+				tracker.Register("v0.1.0", []*pb.PuzzleKey{{Year: 0, Day: 0, Part: 1}})
+			}
+			reg := prometheus.NewRegistry()
+			if err := reg.Register(tc.coll); err != nil {
+				t.Fatalf("Register() error = %v", err)
+			}
+			families, err := reg.Gather()
+			if err != nil {
+				t.Fatalf("Gather() error = %v", err)
+			}
+			assertSingleGauge(t, families, "aoc_agentic_session_valid", 0)
+			if mf := findMetricFamily(t, families, "aoc_agentic_stars_total"); mf != nil {
+				t.Fatalf("expected no aoc_agentic_stars_total series when nil provider, got %v", mf.GetMetric())
+			}
+		})
+	}
+}
+
+func TestCollector_AoCMetrics_DynamicStarsAndDeterministicOrder(t *testing.T) {
+	clk := newTestClock(time.Unix(1700000000, 0).UTC())
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, clk.Now)
+	// Register solver to verify AoC metrics are still emitted alongside solver metrics.
+	tracker.Register("v0.1.0", []*pb.PuzzleKey{{Year: 0, Day: 0, Part: 1}})
+
+	provider := &fakeAoCMetricsProvider{}
+	provider.Set(AoCMetricsSnapshot{
+		SessionValid: true,
+		YearStars: map[int32]int32{
+			2025: 12,
+			2015: 42,
+			2020: 0,
+		},
+	})
+
+	collector := NewCollector(tracker, "v1.0.0", WithAoCMetricsProvider(provider))
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(collector); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather() error = %v", err)
+	}
+	assertSingleGauge(t, families, "aoc_agentic_session_valid", 1)
+
+	mf := findMetricFamily(t, families, "aoc_agentic_stars_total")
+	if mf == nil {
+		t.Fatalf("expected aoc_agentic_stars_total metric family")
+	}
+	if len(mf.GetMetric()) != 3 {
+		t.Fatalf("expected 3 aoc_agentic_stars_total series, got %d", len(mf.GetMetric()))
+	}
+	wantOrder := []struct {
+		year  string
+		stars float64
+	}{
+		{year: "2015", stars: 42},
+		{year: "2020", stars: 0},
+		{year: "2025", stars: 12},
+	}
+	for i, w := range wantOrder {
+		m := mf.GetMetric()[i]
+		if len(m.GetLabel()) != 1 || m.GetLabel()[0].GetName() != "year" || m.GetLabel()[0].GetValue() != w.year {
+			t.Fatalf("series[%d] labels = %v, want year=%q", i, m.GetLabel(), w.year)
+		}
+		if got := m.GetGauge().GetValue(); got != w.stars {
+			t.Fatalf("series[%d] value = %v, want %v", i, got, w.stars)
+		}
+	}
+
+	// Transition to expired session and changed/removed years; stale year="2020" must disappear.
+	provider.Set(AoCMetricsSnapshot{
+		SessionValid: false,
+		YearStars: map[int32]int32{
+			2015: 44,
+		},
+	})
+
+	expected := fmt.Sprintf(`
+# HELP %s %s
+# TYPE %s gauge
+aoc_agentic_session_valid 0
+# HELP %s %s
+# TYPE %s gauge
+aoc_agentic_stars_total{year="2015"} 44
+`, "aoc_agentic_session_valid", findMetricFamily(t, families, "aoc_agentic_session_valid").GetHelp(), "aoc_agentic_session_valid",
+		"aoc_agentic_stars_total", mf.GetHelp(), "aoc_agentic_stars_total")
+
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(expected), "aoc_agentic_session_valid", "aoc_agentic_stars_total"); err != nil {
+		t.Fatalf("GatherAndCompare() after transition error = %v", err)
+	}
+}
+
+func TestCollector_AoCMetrics_ConcurrentScrapes(t *testing.T) {
+	clk := newTestClock(time.Unix(1700000000, 0).UTC())
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, clk.Now)
+	provider := &fakeAoCMetricsProvider{}
+	collector := NewCollector(tracker, "v1.0.0", WithAoCMetricsProvider(provider))
+
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(collector); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+
+	const goroutines = 8
+	const iterations = 50
+	var wg sync.WaitGroup
+	wg.Add(goroutines)
+	for g := 0; g < goroutines; g++ {
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				if (id+i)%2 == 0 {
+					provider.Set(AoCMetricsSnapshot{
+						SessionValid: i%2 == 0,
+						YearStars: map[int32]int32{
+							2015: int32(i),
+							2024: int32(id),
+						},
+					})
+				} else {
+					if _, err := reg.Gather(); err != nil {
+						t.Errorf("concurrent Gather() error = %v", err)
+					}
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
 }

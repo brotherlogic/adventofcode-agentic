@@ -18,12 +18,18 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
+	"github.com/brotherlogic/adventofcode-agentic/controller/github"
 	"github.com/brotherlogic/adventofcode-agentic/controller/server"
 	"github.com/brotherlogic/adventofcode-agentic/controller/solverclient"
 	"github.com/brotherlogic/adventofcode-agentic/controller/state"
+	"github.com/brotherlogic/adventofcode-agentic/controller/store"
+	"github.com/brotherlogic/adventofcode-agentic/controller/vault"
 	"github.com/brotherlogic/adventofcode-agentic/internal/version"
 	pb "github.com/brotherlogic/adventofcode-agentic/proto"
 )
+
+const defaultHydrationTimeout = 5 * time.Second
 
 type config struct {
 	grpcAddr           string
@@ -32,6 +38,12 @@ type config struct {
 	stalenessThreshold time.Duration
 	solveTimeout       time.Duration
 	maxMsgBytes        int
+	aocBaseURL         string
+	aocContact         string
+	aocMinInterval     time.Duration
+	githubOwner        string
+	githubRepo         string
+	githubCaller       string
 }
 
 func parseConfig(args []string) (config, error) {
@@ -43,6 +55,12 @@ func parseConfig(args []string) (config, error) {
 	fs.DurationVar(&cfg.stalenessThreshold, "staleness-threshold", state.DefaultStalenessThreshold, "Super Solver heartbeat staleness threshold")
 	fs.DurationVar(&cfg.solveTimeout, "solve-timeout", server.DefaultSolveTimeout, "Default timeout applied to SolvePuzzle RPCs")
 	fs.IntVar(&cfg.maxMsgBytes, "max-msg-bytes", solverclient.DefaultMaxMsgSize, "Maximum gRPC message size in bytes")
+	fs.StringVar(&cfg.aocBaseURL, "aoc-base-url", aoc.DefaultBaseURL, "Advent of Code base URL")
+	fs.StringVar(&cfg.aocContact, "aoc-contact", aoc.DefaultContact, "Advent of Code User-Agent contact")
+	fs.DurationVar(&cfg.aocMinInterval, "aoc-min-interval", aoc.DefaultMinInterval, "Minimum interval between outbound AoC requests")
+	fs.StringVar(&cfg.githubOwner, "github-owner", "brotherlogic", "GitHub repository owner for alert issues")
+	fs.StringVar(&cfg.githubRepo, "github-repo", "adventofcode-agentic", "GitHub repository name for alert issues")
+	fs.StringVar(&cfg.githubCaller, "github-caller", "adventofcode-agentic-controller", "GitHubridge caller identifier")
 
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
@@ -65,11 +83,70 @@ func parseConfig(args []string) (config, error) {
 	if cfg.maxMsgBytes <= 0 {
 		return config{}, errors.New("--max-msg-bytes must be positive")
 	}
+	if strings.TrimSpace(cfg.aocBaseURL) == "" {
+		return config{}, errors.New("--aoc-base-url must not be empty")
+	}
+	if strings.TrimSpace(cfg.aocContact) == "" {
+		return config{}, errors.New("--aoc-contact must not be empty")
+	}
+	if cfg.aocMinInterval <= 0 {
+		return config{}, errors.New("--aoc-min-interval must be positive")
+	}
+	if strings.TrimSpace(cfg.githubOwner) == "" {
+		return config{}, errors.New("--github-owner must not be empty")
+	}
+	if strings.TrimSpace(cfg.githubRepo) == "" {
+		return config{}, errors.New("--github-repo must not be empty")
+	}
+	if strings.TrimSpace(cfg.githubCaller) == "" {
+		return config{}, errors.New("--github-caller must not be empty")
+	}
 	return cfg, nil
 }
 
+type runDeps struct {
+	store          store.Store
+	gh             github.GitHubClient
+	hydrateTimeout time.Duration
+}
+
 func run(ctx context.Context, cfg config, onReady func(grpcAddr, metricsAddr string)) error {
+	return runWithDeps(ctx, cfg, runDeps{
+		store:          store.NewLazyPStore(nil),
+		gh:             github.NewLazyGithubridge(nil, cfg.githubOwner, cfg.githubRepo, cfg.githubCaller),
+		hydrateTimeout: defaultHydrationTimeout,
+	}, onReady)
+}
+
+func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grpcAddr, metricsAddr string)) error {
 	tracker := state.NewTracker(cfg.stalenessThreshold, nil)
+
+	st := deps.store
+	if st == nil {
+		st = store.NewLazyPStore(nil)
+	}
+	ghClient := deps.gh
+	if ghClient == nil {
+		ghClient = github.NewLazyGithubridge(nil, cfg.githubOwner, cfg.githubRepo, cfg.githubCaller)
+	}
+	hydrateTimeout := deps.hydrateTimeout
+	if hydrateTimeout <= 0 {
+		hydrateTimeout = defaultHydrationTimeout
+	}
+
+	throttle := aoc.NewThrottle(st, cfg.aocMinInterval, nil)
+	aocClient := aoc.NewHTTPClient(aoc.HTTPConfig{
+		BaseURL:  cfg.aocBaseURL,
+		Contact:  cfg.aocContact,
+		Throttle: throttle,
+	})
+	vaultMgr := vault.NewManager(st, aocClient, ghClient, nil)
+
+	hydrateCtx, hydrateCancel := context.WithTimeout(ctx, hydrateTimeout)
+	if err := vaultMgr.Hydrate(hydrateCtx); err != nil {
+		log.Printf("warning: initial pstore hydration deferred: %v", err)
+	}
+	hydrateCancel()
 
 	solverClient, err := solverclient.NewGRPCClient(cfg.solverAddr, solverclient.WithMaxMsgSize(cfg.maxMsgBytes))
 	if err != nil {
@@ -95,10 +172,10 @@ func run(ctx context.Context, cfg config, onReady func(grpcAddr, metricsAddr str
 		grpc.MaxRecvMsgSize(cfg.maxMsgBytes),
 		grpc.MaxSendMsgSize(cfg.maxMsgBytes),
 	)
-	pb.RegisterControllerServiceServer(grpcSrv, server.New(tracker, solverClient, cfg.solveTimeout))
+	pb.RegisterControllerServiceServer(grpcSrv, server.New(tracker, solverClient, cfg.solveTimeout, server.WithVault(vaultMgr)))
 
 	httpSrv := &http.Server{
-		Handler:           server.NewHTTPHandler(tracker, version.Get()),
+		Handler:           server.NewHTTPHandler(tracker, version.Get(), server.WithHTTPVault(vaultMgr)),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

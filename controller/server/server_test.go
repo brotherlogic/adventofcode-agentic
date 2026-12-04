@@ -14,8 +14,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
+	"github.com/brotherlogic/adventofcode-agentic/controller/github"
 	"github.com/brotherlogic/adventofcode-agentic/controller/solverclient"
 	"github.com/brotherlogic/adventofcode-agentic/controller/state"
+	"github.com/brotherlogic/adventofcode-agentic/controller/store"
+	"github.com/brotherlogic/adventofcode-agentic/controller/vault"
 	"github.com/brotherlogic/adventofcode-agentic/internal/version"
 	pb "github.com/brotherlogic/adventofcode-agentic/proto"
 )
@@ -585,4 +589,392 @@ func TestServer_ConcurrentStress(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+}
+
+type failingStore struct {
+	*store.MemoryStore
+	mu       sync.Mutex
+	readErr  error
+	writeErr error
+}
+
+func newFailingStore() *failingStore {
+	return &failingStore{MemoryStore: store.NewMemoryStore()}
+}
+
+func (f *failingStore) setReadErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readErr = err
+}
+
+func (f *failingStore) Read(ctx context.Context, key string) ([]byte, error) {
+	f.mu.Lock()
+	err := f.readErr
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return f.MemoryStore.Read(ctx, key)
+}
+
+func (f *failingStore) Write(ctx context.Context, key string, val []byte) error {
+	f.mu.Lock()
+	err := f.writeErr
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return f.MemoryStore.Write(ctx, key, val)
+}
+
+type failingCloseGH struct {
+	*github.FakeClient
+	closeErr error
+}
+
+func (f *failingCloseGH) CloseIssue(ctx context.Context, issueNumber int64) error {
+	if f.closeErr != nil {
+		return f.closeErr
+	}
+	return f.FakeClient.CloseIssue(ctx, issueNumber)
+}
+
+func newTestVaultServer(t *testing.T, now time.Time) (*Server, *vault.Manager, *failingStore, *aoc.FakeClient, *github.FakeClient) {
+	t.Helper()
+	st := newFailingStore()
+	fakeAoC := aoc.NewFakeClient()
+	fakeGH := github.NewFakeClient()
+	mgr := vault.NewManager(st, fakeAoC, fakeGH, func() time.Time { return now })
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, func() time.Time { return now })
+	srv := New(tracker, solverclient.NewFakeClient(), DefaultSolveTimeout, WithVault(mgr))
+	return srv, mgr, st, fakeAoC, fakeGH
+}
+
+func TestServer_GetPuzzleSpec_ValidationAndErrors(t *testing.T) {
+	// 2025-12-01 12:00:00 EST: 2025 Day 1 is within the 24h release buffer; 2015 Day 1 is eligible.
+	est := time.FixedZone("EST", -5*3600)
+	now := time.Date(2025, 12, 1, 12, 0, 0, 0, est)
+
+	t.Run("vault_not_configured", func(t *testing.T) {
+		srv := New(nil, nil, DefaultSolveTimeout)
+		_, err := srv.GetPuzzleSpec(context.Background(), &pb.GetPuzzleSpecRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+		})
+		assertStatusCode(t, err, codes.FailedPrecondition, "vault")
+	})
+
+	srv, _, st, fakeAoC, _ := newTestVaultServer(t, now)
+
+	t.Run("invalid_requests", func(t *testing.T) {
+		for _, req := range []*pb.GetPuzzleSpecRequest{
+			nil,
+			{},
+			{Puzzle: &pb.PuzzleKey{Year: 2014, Day: 1, Part: 1}},
+			{Puzzle: &pb.PuzzleKey{Year: 2025, Day: 13, Part: 1}},
+			{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 3}},
+			{Puzzle: &pb.PuzzleKey{Year: 0, Day: 0, Part: 1}},
+		} {
+			_, err := srv.GetPuzzleSpec(context.Background(), req)
+			assertStatusCode(t, err, codes.InvalidArgument, "")
+		}
+	})
+
+	t.Run("unconfigured_session_on_cache_miss", func(t *testing.T) {
+		_, err := srv.GetPuzzleSpec(context.Background(), &pb.GetPuzzleSpecRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+		})
+		assertStatusCode(t, err, codes.FailedPrecondition, "")
+	})
+
+	// Configure valid session.
+	fakeAoC.SetValidSession("test-valid-cookie")
+	fakeAoC.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 0}})
+	if _, err := srv.SetCookie(context.Background(), &pb.SetCookieRequest{Session: "test-valid-cookie"}); err != nil {
+		t.Fatalf("SetCookie() error = %v", err)
+	}
+
+	t.Run("24h_release_buffer", func(t *testing.T) {
+		_, err := srv.GetPuzzleSpec(context.Background(), &pb.GetPuzzleSpecRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2025, Day: 1, Part: 1},
+		})
+		assertStatusCode(t, err, codes.FailedPrecondition, "")
+	})
+
+	t.Run("not_found", func(t *testing.T) {
+		_, err := srv.GetPuzzleSpec(context.Background(), &pb.GetPuzzleSpecRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2015, Day: 2, Part: 1},
+		})
+		assertStatusCode(t, err, codes.NotFound, "")
+	})
+
+	t.Run("part2_locked", func(t *testing.T) {
+		fakeAoC.SetError(aoc.ErrPart2Locked)
+		defer fakeAoC.SetError(nil)
+		_, err := srv.GetPuzzleSpec(context.Background(), &pb.GetPuzzleSpecRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2},
+		})
+		assertStatusCode(t, err, codes.FailedPrecondition, "")
+	})
+
+	t.Run("transient_rate_limited_and_storage", func(t *testing.T) {
+		fakeAoC.SetError(aoc.ErrRateLimited)
+		_, err := srv.GetPuzzleSpec(context.Background(), &pb.GetPuzzleSpecRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+		})
+		fakeAoC.SetError(nil)
+		assertStatusCode(t, err, codes.Unavailable, "")
+
+		st.setReadErr(errors.New("pstore unavailable"))
+		_, err = srv.GetPuzzleSpec(context.Background(), &pb.GetPuzzleSpecRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+		})
+		st.setReadErr(nil)
+		assertStatusCode(t, err, codes.Unavailable, "")
+	})
+
+	t.Run("expired_breaker", func(t *testing.T) {
+		fakeAoC.SetError(aoc.ErrAuthExpired)
+		_, err := srv.GetPuzzleSpec(context.Background(), &pb.GetPuzzleSpecRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+		})
+		fakeAoC.SetError(nil)
+		assertStatusCode(t, err, codes.FailedPrecondition, "")
+	})
+}
+
+func TestServer_GetPuzzleSpec_CacheMissAndHit(t *testing.T) {
+	now := time.Date(2025, 12, 1, 12, 0, 0, 0, time.UTC)
+	srv, _, _, fakeAoC, _ := newTestVaultServer(t, now)
+
+	fakeAoC.SetValidSession("test-valid-cookie")
+	fakeAoC.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 0}})
+	fakeAoC.SetSpec(2015, 1, 1, &aoc.Spec{
+		Year:  2015,
+		Day:   1,
+		Part:  1,
+		Prose: "## Day 1: Not Quite Lisp\n\nCount parentheses.\n",
+	})
+	fakeAoC.SetInput(2015, 1, []byte("SECRET_REAL_PUZZLE_INPUT_((()))"))
+
+	if _, err := srv.SetCookie(context.Background(), &pb.SetCookieRequest{Session: "test-valid-cookie"}); err != nil {
+		t.Fatalf("SetCookie() error = %v", err)
+	}
+
+	resp1, err := srv.GetPuzzleSpec(context.Background(), &pb.GetPuzzleSpecRequest{
+		Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+	})
+	if err != nil {
+		t.Fatalf("GetPuzzleSpec() miss error = %v", err)
+	}
+	if resp1.GetFromCache() {
+		t.Fatalf("FromCache = true on first fetch, want false")
+	}
+	if !strings.Contains(resp1.GetProse(), "Not Quite Lisp") {
+		t.Fatalf("Prose = %q, missing puzzle prose", resp1.GetProse())
+	}
+	if strings.Contains(resp1.GetProse(), "SECRET_REAL_PUZZLE_INPUT") {
+		t.Fatalf("GetPuzzleSpec leaked puzzle input!")
+	}
+	if fakeAoC.SpecCalls() != 1 || fakeAoC.InputCalls() != 0 {
+		t.Fatalf("SpecCalls=%d InputCalls=%d, want 1 and 0", fakeAoC.SpecCalls(), fakeAoC.InputCalls())
+	}
+
+	resp2, err := srv.GetPuzzleSpec(context.Background(), &pb.GetPuzzleSpecRequest{
+		Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+	})
+	if err != nil {
+		t.Fatalf("GetPuzzleSpec() hit error = %v", err)
+	}
+	if !resp2.GetFromCache() {
+		t.Fatalf("FromCache = false on repeat fetch, want true")
+	}
+	if resp2.GetProse() != resp1.GetProse() {
+		t.Fatalf("cached prose = %q, want %q", resp2.GetProse(), resp1.GetProse())
+	}
+	if fakeAoC.SpecCalls() != 1 {
+		t.Fatalf("SpecCalls = %d after cache hit, want 1", fakeAoC.SpecCalls())
+	}
+}
+
+func TestServer_SetCookie_And_ExpandedGetStatus(t *testing.T) {
+	now := time.Date(2025, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("vault_not_configured", func(t *testing.T) {
+		srv := New(nil, nil, DefaultSolveTimeout)
+		_, err := srv.SetCookie(context.Background(), &pb.SetCookieRequest{Session: "tok"})
+		assertStatusCode(t, err, codes.FailedPrecondition, "vault")
+
+		stResp, err := srv.GetStatus(context.Background(), &pb.GetStatusRequest{})
+		if err != nil {
+			t.Fatalf("GetStatus() without vault error = %v", err)
+		}
+		if stResp.GetSession() != nil || stResp.GetStars() != nil || stResp.GetNextPuzzle() != nil {
+			t.Fatalf("expected nil vault status fields when vault not configured")
+		}
+	})
+
+	srv, _, _, fakeAoC, _ := newTestVaultServer(t, now)
+
+	// Invalid requests.
+	for _, req := range []*pb.SetCookieRequest{nil, {}, {Session: "   \n"}} {
+		_, err := srv.SetCookie(context.Background(), req)
+		assertStatusCode(t, err, codes.InvalidArgument, "")
+	}
+
+	// Transient error embedding raw cookie must NOT leak the cookie in gRPC error.
+	secretTok := "test-secret-cookie-value-xyz"
+	fakeAoC.SetError(errors.New("upstream failed for token " + secretTok))
+	_, err := srv.SetCookie(context.Background(), &pb.SetCookieRequest{Session: secretTok})
+	fakeAoC.SetError(nil)
+	assertStatusCode(t, err, codes.Unavailable, "")
+	if strings.Contains(err.Error(), secretTok) {
+		t.Fatalf("SetCookie error leaked raw session token: %v", err)
+	}
+
+	// Invalid cookie trips circuit breaker -> codes.Unauthenticated without leaking token.
+	fakeAoC.SetValidSession("real-valid-cookie")
+	_, err = srv.SetCookie(context.Background(), &pb.SetCookieRequest{Session: secretTok})
+	assertStatusCode(t, err, codes.Unauthenticated, "")
+	if strings.Contains(err.Error(), secretTok) {
+		t.Fatalf("SetCookie Unauthenticated error leaked raw session token: %v", err)
+	}
+
+	// Valid cookie recovers and closes the opened alert issue.
+	fakeAoC.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 1}})
+	fakeAoC.SetStars(2015, &aoc.StarCalendar{Year: 2015, Stars: map[int32]int32{1: 1}})
+	setResp, err := srv.SetCookie(context.Background(), &pb.SetCookieRequest{Session: "real-valid-cookie"})
+	if err != nil {
+		t.Fatalf("SetCookie(valid) error = %v", err)
+	}
+	if setResp.GetSession().GetState() != pb.SessionState_SESSION_STATE_VALID {
+		t.Fatalf("Session.State = %v, want VALID", setResp.GetSession().GetState())
+	}
+	if setResp.GetClosedAlertIssueId() == 0 {
+		t.Fatalf("ClosedAlertIssueId = 0, want non-zero closed alert issue")
+	}
+	if setResp.GetStars().GetTotalStars() != 1 {
+		t.Fatalf("Stars.TotalStars = %d, want 1", setResp.GetStars().GetTotalStars())
+	}
+
+	// Expanded GetStatus preserves M1 fields and adds Session, Stars, NextPuzzle.
+	if _, err := srv.RegisterSolver(context.Background(), &pb.RegisterSolverRequest{
+		BuildVersion: "v0.1.0",
+		Capabilities: []*pb.PuzzleKey{{Year: 0, Day: 0, Part: 1}},
+	}); err != nil {
+		t.Fatalf("RegisterSolver() error = %v", err)
+	}
+
+	eventsCallsBefore := fakeAoC.EventsCalls()
+	stNoSync, err := srv.GetStatus(context.Background(), &pb.GetStatusRequest{ForceSync: false})
+	if err != nil {
+		t.Fatalf("GetStatus(ForceSync=false) error = %v", err)
+	}
+	if fakeAoC.EventsCalls() != eventsCallsBefore {
+		t.Fatalf("ForceSync=false triggered FetchEvents (%d -> %d)", eventsCallsBefore, fakeAoC.EventsCalls())
+	}
+	if stNoSync.GetControllerBuildVersion() != version.Get() || !stNoSync.GetSolver().GetRegistered() {
+		t.Fatalf("GetStatus did not preserve M1 fields: %+v", stNoSync)
+	}
+	if stNoSync.GetSession().GetState() != pb.SessionState_SESSION_STATE_VALID {
+		t.Fatalf("GetStatus Session.State = %v, want VALID", stNoSync.GetSession().GetState())
+	}
+	if !stNoSync.GetNextPuzzle().GetHasNext() ||
+		stNoSync.GetNextPuzzle().GetPuzzle().GetYear() != 2015 ||
+		stNoSync.GetNextPuzzle().GetPuzzle().GetDay() != 1 ||
+		stNoSync.GetNextPuzzle().GetPuzzle().GetPart() != 2 {
+		t.Fatalf("NextPuzzle = %+v, want 2015-1-2", stNoSync.GetNextPuzzle())
+	}
+
+	// ForceSync=true triggers fresh FetchEvents and updates stars.
+	fakeAoC.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 2}})
+	fakeAoC.SetStars(2015, &aoc.StarCalendar{Year: 2015, Stars: map[int32]int32{1: 2}})
+	stSync, err := srv.GetStatus(context.Background(), &pb.GetStatusRequest{ForceSync: true})
+	if err != nil {
+		t.Fatalf("GetStatus(ForceSync=true) error = %v", err)
+	}
+	if fakeAoC.EventsCalls() != eventsCallsBefore+1 {
+		t.Fatalf("ForceSync=true EventsCalls = %d, want %d", fakeAoC.EventsCalls(), eventsCallsBefore+1)
+	}
+	if stSync.GetStars().GetTotalStars() != 2 {
+		t.Fatalf("TotalStars after ForceSync = %d, want 2", stSync.GetStars().GetTotalStars())
+	}
+
+	// ForceSync=true maps transient error -> Unavailable and ErrAuthExpired -> FailedPrecondition.
+	fakeAoC.SetError(aoc.ErrRateLimited)
+	_, err = srv.GetStatus(context.Background(), &pb.GetStatusRequest{ForceSync: true})
+	fakeAoC.SetError(nil)
+	assertStatusCode(t, err, codes.Unavailable, "")
+
+	fakeAoC.SetError(aoc.ErrAuthExpired)
+	_, err = srv.GetStatus(context.Background(), &pb.GetStatusRequest{ForceSync: true})
+	fakeAoC.SetError(nil)
+	assertStatusCode(t, err, codes.FailedPrecondition, "")
+
+	// Warning propagation on transient githubridge failure during SetCookie alert close.
+	st2 := store.NewMemoryStore()
+	fakeAoC2 := aoc.NewFakeClient()
+	fakeGH2 := &failingCloseGH{FakeClient: github.NewFakeClient()}
+	fakeAoC2.SetValidSession("tok-ok")
+	fakeAoC2.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 0}})
+	mgr2 := vault.NewManager(st2, fakeAoC2, fakeGH2, func() time.Time { return now })
+	srv2 := New(nil, nil, DefaultSolveTimeout, WithVault(mgr2))
+	_, _ = srv2.SetCookie(context.Background(), &pb.SetCookieRequest{Session: "bad-tok"})
+	fakeGH2.closeErr = errors.New("gh temporary outage")
+	res2, err := srv2.SetCookie(context.Background(), &pb.SetCookieRequest{Session: "tok-ok"})
+	if err != nil {
+		t.Fatalf("SetCookie with gh close error failed: %v", err)
+	}
+	if !strings.Contains(res2.GetWarning(), "gh temporary outage") {
+		t.Fatalf("Warning = %q, want gh temporary outage", res2.GetWarning())
+	}
+}
+
+func TestHTTPHandler_VaultMetrics(t *testing.T) {
+	now := time.Date(2025, 12, 1, 12, 0, 0, 0, time.UTC)
+	st := store.NewMemoryStore()
+	fakeAoC := aoc.NewFakeClient()
+	fakeGH := github.NewFakeClient()
+	mgr := vault.NewManager(st, fakeAoC, fakeGH, func() time.Time { return now })
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, func() time.Time { return now })
+	srv := New(tracker, solverclient.NewFakeClient(), DefaultSolveTimeout, WithVault(mgr))
+	handler := NewHTTPHandler(tracker, "v1.0.0", WithHTTPVault(mgr))
+
+	scrape := func() string {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /metrics status = %d, want 200", rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	if body := scrape(); !strings.Contains(body, "aoc_agentic_session_valid 0") {
+		t.Fatalf("cold start /metrics missing aoc_agentic_session_valid 0:\n%s", body)
+	}
+
+	fakeAoC.SetValidSession("good-tok")
+	fakeAoC.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 3, 2025: 0}})
+	fakeAoC.SetStars(2015, &aoc.StarCalendar{Year: 2015, Stars: map[int32]int32{1: 2, 2: 1}})
+	if _, err := srv.SetCookie(context.Background(), &pb.SetCookieRequest{Session: "good-tok"}); err != nil {
+		t.Fatalf("SetCookie(valid) error = %v", err)
+	}
+
+	bodyValid := scrape()
+	for _, want := range []string{
+		"aoc_agentic_session_valid 1",
+		`aoc_agentic_stars_total{year="2015"} 3`,
+		`aoc_agentic_stars_total{year="2025"} 0`,
+	} {
+		if !strings.Contains(bodyValid, want) {
+			t.Fatalf("valid /metrics missing %q in:\n%s", want, bodyValid)
+		}
+	}
+
+	// Trip circuit breaker via invalid SetCookie -> aoc_agentic_session_valid drops to 0.
+	_, err := srv.SetCookie(context.Background(), &pb.SetCookieRequest{Session: "bad-tok"})
+	assertStatusCode(t, err, codes.Unauthenticated, "")
+	if bodyExpired := scrape(); !strings.Contains(bodyExpired, "aoc_agentic_session_valid 0") {
+		t.Fatalf("expired /metrics missing aoc_agentic_session_valid 0:\n%s", bodyExpired)
+	}
 }
