@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: adventofcode-agentic
+resources:
+  - controller-deployment.yaml
+  - controller-service.yaml
+  - controller-servicemonitor.yaml
+  - solver-deployment.yaml
+  - solver-service.yaml
