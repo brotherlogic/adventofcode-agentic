@@ -1,0 +1,55 @@
+name: Create PR
+
+on:
+  push:
+    branches-ignore:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  create-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create PR if missing
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMATION_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::AUTOMATION_TOKEN secret is not configured. Owner action required."
+            exit 1
+          fi
+
+          if ! gh pr view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json number > /dev/null 2>&1; then
+            if ! git rev-parse --verify origin/main > /dev/null 2>&1; then
+              git fetch origin main --quiet
+            fi
+
+            CLOSING_LINES="$(
+              git log origin/main..HEAD --format=%B \
+                | grep -Ei '^[[:space:]]*(closes|resolves)[[:space:]]+#[0-9]+' \
+                | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' \
+                | awk '!seen[tolower($0)]++' || true
+            )"
+
+            PR_BODY="Automated PR for \`$GITHUB_REF_NAME\`."
+            if [ -n "$CLOSING_LINES" ]; then
+              PR_BODY="$(printf '%s\n\n%s' "$PR_BODY" "$CLOSING_LINES")"
+            fi
+
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head "$GITHUB_REF_NAME" \
+              --title "$GITHUB_REF_NAME" \
+              --body "$PR_BODY"
+          else
+            echo "PR already exists for $GITHUB_REF_NAME."
+          fi
