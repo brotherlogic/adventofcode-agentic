@@ -1,0 +1,23 @@
+package puzzles
+
+import (
+	"context"
+	"testing"
+
+	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
+)
+
+func TestAllRegistersDay00Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 0, Day: 0, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (0, 0, 1)")
+	}
+
+	got, err := fn(context.Background(), "smoke")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "123" {
+		t.Fatalf("got %q, want %q", got, "123")
+	}
+}

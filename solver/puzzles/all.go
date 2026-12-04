@@ -1,0 +1,8 @@
+// Package puzzles blank-imports all compiled puzzle packages so importing
+// github.com/brotherlogic/adventofcode-agentic/solver/puzzles self-registers
+// every puzzle in the default registry.
+package puzzles
+
+import (
+	_ "github.com/brotherlogic/adventofcode-agentic/solver/puzzles/y0000"
+)
