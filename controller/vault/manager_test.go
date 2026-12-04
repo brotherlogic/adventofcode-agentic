@@ -1,0 +1,1131 @@
+package vault
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
+	"github.com/brotherlogic/adventofcode-agentic/controller/github"
+	"github.com/brotherlogic/adventofcode-agentic/controller/store"
+	"github.com/brotherlogic/adventofcode-agentic/internal/puzzle"
+	pb "github.com/brotherlogic/adventofcode-agentic/proto"
+	"google.golang.org/protobuf/proto"
+)
+
+const (
+	testValidToken = "valid-session-token"
+	testBadToken   = "bad-secret-cookie"
+)
+
+type faultStore struct {
+	*store.MemoryStore
+	mu           sync.Mutex
+	readErr      error
+	writeErr     error
+	getKeysErr   error
+	keyReadErrs  map[string]error
+	keyWriteErrs map[string]error
+}
+
+func newFaultStore() *faultStore {
+	return &faultStore{
+		MemoryStore:  store.NewMemoryStore(),
+		keyReadErrs:  make(map[string]error),
+		keyWriteErrs: make(map[string]error),
+	}
+}
+
+func (s *faultStore) setReadErr(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readErr = err
+}
+
+func (s *faultStore) setWriteErr(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writeErr = err
+}
+
+func (s *faultStore) setGetKeysErr(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.getKeysErr = err
+}
+
+func (s *faultStore) setKeyReadErr(key string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		delete(s.keyReadErrs, key)
+		return
+	}
+	s.keyReadErrs[key] = err
+}
+
+func (s *faultStore) setKeyWriteErr(key string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		delete(s.keyWriteErrs, key)
+		return
+	}
+	s.keyWriteErrs[key] = err
+}
+
+func (s *faultStore) Read(ctx context.Context, key string) ([]byte, error) {
+	s.mu.Lock()
+	err := s.readErr
+	if kerr, ok := s.keyReadErrs[key]; ok {
+		err = kerr
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.MemoryStore.Read(ctx, key)
+}
+
+func (s *faultStore) Write(ctx context.Context, key string, val []byte) error {
+	s.mu.Lock()
+	err := s.writeErr
+	if kerr, ok := s.keyWriteErrs[key]; ok {
+		err = kerr
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.MemoryStore.Write(ctx, key, val)
+}
+
+func (s *faultStore) GetKeys(ctx context.Context, prefix string) ([]string, error) {
+	s.mu.Lock()
+	err := s.getKeysErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.MemoryStore.GetKeys(ctx, prefix)
+}
+
+type faultGitHub struct {
+	*github.FakeClient
+	mu          sync.Mutex
+	getErr      error
+	listErr     error
+	createErr   error
+	closeErr    error
+	createCalls atomic.Int64
+	closeCalls  atomic.Int64
+}
+
+func newFaultGitHub() *faultGitHub {
+	return &faultGitHub{
+		FakeClient: github.NewFakeClient(),
+	}
+}
+
+func (g *faultGitHub) setErrors(getErr, listErr, createErr, closeErr error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.getErr = getErr
+	g.listErr = listErr
+	g.createErr = createErr
+	g.closeErr = closeErr
+}
+
+func (g *faultGitHub) CreateIssue(ctx context.Context, req github.CreateIssueRequest) (int64, error) {
+	g.createCalls.Add(1)
+	g.mu.Lock()
+	err := g.createErr
+	g.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	return g.FakeClient.CreateIssue(ctx, req)
+}
+
+func (g *faultGitHub) GetIssue(ctx context.Context, issueNumber int64) (*github.Issue, error) {
+	g.mu.Lock()
+	err := g.getErr
+	g.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return g.FakeClient.GetIssue(ctx, issueNumber)
+}
+
+func (g *faultGitHub) CloseIssue(ctx context.Context, issueNumber int64) error {
+	g.closeCalls.Add(1)
+	g.mu.Lock()
+	err := g.closeErr
+	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return g.FakeClient.CloseIssue(ctx, issueNumber)
+}
+
+func (g *faultGitHub) ListOpenIssues(ctx context.Context) ([]*github.Issue, error) {
+	g.mu.Lock()
+	err := g.listErr
+	g.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return g.FakeClient.ListOpenIssues(ctx)
+}
+
+type hookAoCClient struct {
+	*aoc.FakeClient
+	mu            sync.RWMutex
+	fetchEventsFn func(ctx context.Context, session string, next func(context.Context, string) (*aoc.EventSummary, error)) (*aoc.EventSummary, error)
+	fetchSpecFn   func(ctx context.Context, session string, year, day, part int32, next func(context.Context, string, int32, int32, int32) (*aoc.Spec, error)) (*aoc.Spec, error)
+	fetchInputFn  func(ctx context.Context, session string, year, day int32, next func(context.Context, string, int32, int32) ([]byte, error)) ([]byte, error)
+	fetchStarsFn  func(ctx context.Context, session string, year int32, next func(context.Context, string, int32) (*aoc.StarCalendar, error)) (*aoc.StarCalendar, error)
+}
+
+func newHookAoCClient() *hookAoCClient {
+	return &hookAoCClient{
+		FakeClient: aoc.NewFakeClient(),
+	}
+}
+
+func (h *hookAoCClient) FetchEvents(ctx context.Context, session string) (*aoc.EventSummary, error) {
+	h.mu.RLock()
+	fn := h.fetchEventsFn
+	h.mu.RUnlock()
+	if fn != nil {
+		return fn(ctx, session, h.FakeClient.FetchEvents)
+	}
+	return h.FakeClient.FetchEvents(ctx, session)
+}
+
+func (h *hookAoCClient) FetchSpec(ctx context.Context, session string, year, day, part int32) (*aoc.Spec, error) {
+	h.mu.RLock()
+	fn := h.fetchSpecFn
+	h.mu.RUnlock()
+	if fn != nil {
+		return fn(ctx, session, year, day, part, h.FakeClient.FetchSpec)
+	}
+	return h.FakeClient.FetchSpec(ctx, session, year, day, part)
+}
+
+func (h *hookAoCClient) FetchInput(ctx context.Context, session string, year, day int32) ([]byte, error) {
+	h.mu.RLock()
+	fn := h.fetchInputFn
+	h.mu.RUnlock()
+	if fn != nil {
+		return fn(ctx, session, year, day, h.FakeClient.FetchInput)
+	}
+	return h.FakeClient.FetchInput(ctx, session, year, day)
+}
+
+func (h *hookAoCClient) FetchStars(ctx context.Context, session string, year int32) (*aoc.StarCalendar, error) {
+	h.mu.RLock()
+	fn := h.fetchStarsFn
+	h.mu.RUnlock()
+	if fn != nil {
+		return fn(ctx, session, year, h.FakeClient.FetchStars)
+	}
+	return h.FakeClient.FetchStars(ctx, session, year)
+}
+
+func newConfiguredTestSetup(t *testing.T, now time.Time) (*faultStore, *hookAoCClient, *faultGitHub, *Manager) {
+	t.Helper()
+	st := newFaultStore()
+	fakeAoC := newHookAoCClient()
+	fakeAoC.SetValidSession(testValidToken)
+	fakeAoC.SetEvents(&aoc.EventSummary{
+		YearStars: map[int32]int32{
+			2015: 0,
+		},
+	})
+	gh := newFaultGitHub()
+	mgr := NewManager(st, fakeAoC, gh, func() time.Time { return now })
+	return st, fakeAoC, gh, mgr
+}
+
+func TestManagerWriteOnceSpecAndInputCachingAndRestart(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	st, fakeAoC, gh, mgr := newConfiguredTestSetup(t, now)
+
+	wantProse := "## --- Day 1: Not Quite Lisp ---\n\nSanta is trying to deliver presents."
+	wantInput := []byte("  (()()) \n\n()\t\n")
+	fakeAoC.SetSpec(2015, 1, 1, &aoc.Spec{Year: 2015, Day: 1, Part: 1, Prose: wantProse})
+	fakeAoC.SetInput(2015, 1, wantInput)
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+
+	// First spec fetch hits AoC and writes to pstore.
+	prose, fromCache, err := mgr.GetPuzzleSpec(ctx, 2015, 1, 1)
+	if err != nil {
+		t.Fatalf("GetPuzzleSpec miss: %v", err)
+	}
+	if fromCache {
+		t.Errorf("GetPuzzleSpec first call fromCache = true, want false")
+	}
+	if prose != wantProse {
+		t.Errorf("GetPuzzleSpec prose = %q, want %q", prose, wantProse)
+	}
+	if got := fakeAoC.SpecCalls(); got != 1 {
+		t.Errorf("SpecCalls() = %d, want 1", got)
+	}
+
+	// Second spec fetch hits pstore with zero AoC calls.
+	prose, fromCache, err = mgr.GetPuzzleSpec(ctx, 2015, 1, 1)
+	if err != nil {
+		t.Fatalf("GetPuzzleSpec hit: %v", err)
+	}
+	if !fromCache {
+		t.Errorf("GetPuzzleSpec second call fromCache = false, want true")
+	}
+	if prose != wantProse {
+		t.Errorf("GetPuzzleSpec cached prose = %q, want %q", prose, wantProse)
+	}
+	if got := fakeAoC.SpecCalls(); got != 1 {
+		t.Errorf("SpecCalls() after hit = %d, want 1", got)
+	}
+
+	// First input fetch hits AoC and stores verbatim bytes.
+	gotInput, err := mgr.GetPuzzleInput(ctx, 2015, 1)
+	if err != nil {
+		t.Fatalf("GetPuzzleInput miss: %v", err)
+	}
+	if !bytes.Equal(gotInput, wantInput) {
+		t.Errorf("GetPuzzleInput = %q, want verbatim %q", gotInput, wantInput)
+	}
+	if got := fakeAoC.InputCalls(); got != 1 {
+		t.Errorf("InputCalls() = %d, want 1", got)
+	}
+
+	// Mutating returned slice must not affect cached copy.
+	gotInput[0] = 'X'
+
+	gotInput2, err := mgr.GetPuzzleInput(ctx, 2015, 1)
+	if err != nil {
+		t.Fatalf("GetPuzzleInput hit: %v", err)
+	}
+	if !bytes.Equal(gotInput2, wantInput) {
+		t.Errorf("GetPuzzleInput cached = %q, want %q", gotInput2, wantInput)
+	}
+	if got := fakeAoC.InputCalls(); got != 1 {
+		t.Errorf("InputCalls() after hit = %d, want 1", got)
+	}
+
+	// Simulate fresh Manager restart over the same MemoryStore (even unhydrated or expired).
+	freshMgr := NewManager(st, fakeAoC, gh, func() time.Time { return now })
+	prose3, fromCache3, err := freshMgr.GetPuzzleSpec(ctx, 2015, 1, 1)
+	if err != nil || !fromCache3 || prose3 != wantProse {
+		t.Fatalf("freshMgr.GetPuzzleSpec = (%q, %v, %v), want (%q, true, nil)", prose3, fromCache3, err, wantProse)
+	}
+	gotInput3, err := freshMgr.GetPuzzleInput(ctx, 2015, 1)
+	if err != nil || !bytes.Equal(gotInput3, wantInput) {
+		t.Fatalf("freshMgr.GetPuzzleInput = (%q, %v), want (%q, nil)", gotInput3, err, wantInput)
+	}
+	if fakeAoC.SpecCalls() != 1 || fakeAoC.InputCalls() != 1 {
+		t.Errorf("freshMgr caused upstream AoC calls: spec=%d input=%d, want 1/1", fakeAoC.SpecCalls(), fakeAoC.InputCalls())
+	}
+}
+
+func TestManagerPart1ThenLockedPart2ThenUnlockedPart2(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	st, fakeAoC, _, mgr := newConfiguredTestSetup(t, now)
+
+	part1Prose := "## Part One\n\nSolve part 1."
+	part2Prose := "## Part Two\n\nSolve part 2."
+	fakeAoC.SetSpec(2015, 1, 1, &aoc.Spec{Year: 2015, Day: 1, Part: 1, Prose: part1Prose})
+
+	var unlocked atomic.Bool
+	fakeAoC.fetchSpecFn = func(ctx context.Context, session string, year, day, part int32, next func(context.Context, string, int32, int32, int32) (*aoc.Spec, error)) (*aoc.Spec, error) {
+		if part == 2 && !unlocked.Load() {
+			// Still count the upstream call via FakeClient by delegating after or tracking.
+			_, _ = next(ctx, session, year, day, part)
+			return nil, aoc.ErrPart2Locked
+		}
+		return next(ctx, session, year, day, part)
+	}
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+
+	got1, fromCache1, err := mgr.GetPuzzleSpec(ctx, 2015, 1, 1)
+	if err != nil || fromCache1 || got1 != part1Prose {
+		t.Fatalf("Part 1 = (%q, %v, %v), want (%q, false, nil)", got1, fromCache1, err, part1Prose)
+	}
+
+	// Locked Part 2 must return ErrPart2Locked and NOT write anything to pstore.
+	_, _, err = mgr.GetPuzzleSpec(ctx, 2015, 1, 2)
+	if !errors.Is(err, ErrPart2Locked) {
+		t.Fatalf("locked Part 2 err = %v, want ErrPart2Locked", err)
+	}
+	if _, rerr := st.Read(ctx, KeySpec(2015, 1, 2)); !errors.Is(rerr, store.ErrNotFound) {
+		t.Fatalf("expected locked Part 2 NOT to be written to pstore, Read err = %v", rerr)
+	}
+
+	// Unlock Part 2 and fetch again.
+	unlocked.Store(true)
+	fakeAoC.SetSpec(2015, 1, 2, &aoc.Spec{Year: 2015, Day: 1, Part: 2, Prose: part2Prose})
+
+	got2, fromCache2, err := mgr.GetPuzzleSpec(ctx, 2015, 1, 2)
+	if err != nil || fromCache2 || got2 != part2Prose {
+		t.Fatalf("unlocked Part 2 = (%q, %v, %v), want (%q, false, nil)", got2, fromCache2, err, part2Prose)
+	}
+
+	// Repeat Part 2 and Part 1 reads both come from cache independently.
+	got2Cached, fromCache2Again, err := mgr.GetPuzzleSpec(ctx, 2015, 1, 2)
+	if err != nil || !fromCache2Again || got2Cached != part2Prose {
+		t.Fatalf("cached Part 2 = (%q, %v, %v)", got2Cached, fromCache2Again, err)
+	}
+	got1Cached, fromCache1Again, err := mgr.GetPuzzleSpec(ctx, 2015, 1, 1)
+	if err != nil || !fromCache1Again || got1Cached != part1Prose {
+		t.Fatalf("cached Part 1 = (%q, %v, %v)", got1Cached, fromCache1Again, err)
+	}
+}
+
+func TestManagerSingleflightStampedeAndCancellation(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	_, fakeAoC, _, mgr := newConfiguredTestSetup(t, now)
+
+	fakeAoC.SetSpec(2015, 2, 1, &aoc.Spec{Year: 2015, Day: 2, Part: 1, Prose: "shared prose"})
+	fakeAoC.SetInput(2015, 2, []byte("1x2x3\n"))
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startedOnce sync.Once
+	fakeAoC.fetchSpecFn = func(fctx context.Context, session string, year, day, part int32, next func(context.Context, string, int32, int32, int32) (*aoc.Spec, error)) (*aoc.Spec, error) {
+		startedOnce.Do(func() { close(started) })
+		select {
+		case <-release:
+			return next(fctx, session, year, day, part)
+		case <-fctx.Done():
+			return nil, fctx.Err()
+		}
+	}
+
+	const waiters = 10
+	type result struct {
+		prose     string
+		fromCache bool
+		err       error
+	}
+	results := make([]result, waiters)
+	var wg sync.WaitGroup
+
+	// Waiter 0 uses a cancelable context; waiters 1..9 share the same flight.
+	cancelCtx, cancel := context.WithCancel(ctx)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		p, fc, err := mgr.GetPuzzleSpec(cancelCtx, 2015, 2, 1)
+		results[0] = result{p, fc, err}
+	}()
+
+	<-started
+	for i := 1; i < waiters; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			p, fc, err := mgr.GetPuzzleSpec(ctx, 2015, 2, 1)
+			results[idx] = result{p, fc, err}
+		}(i)
+	}
+
+	// Give goroutines a moment to register on the flight before canceling waiter 0.
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	close(release)
+	wg.Wait()
+
+	if !errors.Is(results[0].err, context.Canceled) {
+		t.Errorf("canceled waiter err = %v, want context.Canceled", results[0].err)
+	}
+	for i := 1; i < waiters; i++ {
+		if results[i].err != nil || results[i].prose != "shared prose" {
+			t.Errorf("waiter %d = (%q, %v), want (%q, nil)", i, results[i].prose, results[i].err, "shared prose")
+		}
+	}
+	if got := fakeAoC.SpecCalls(); got != 1 {
+		t.Errorf("SpecCalls() during 10-way stampede = %d, want 1", got)
+	}
+
+	// Concurrent GetPuzzleInput callers must receive isolated defensive byte slices.
+	const inputWaiters = 6
+	var inputWG sync.WaitGroup
+	inputErrs := make([]error, inputWaiters)
+	for i := 0; i < inputWaiters; i++ {
+		inputWG.Add(1)
+		go func(idx int) {
+			defer inputWG.Done()
+			b, err := mgr.GetPuzzleInput(ctx, 2015, 2)
+			if err != nil {
+				inputErrs[idx] = err
+				return
+			}
+			if string(b) != "1x2x3\n" {
+				inputErrs[idx] = errors.New("unexpected input content")
+				return
+			}
+			// Mutate local slice to prove no shared backing array race under -race.
+			b[0] = byte('A' + idx)
+		}(i)
+	}
+	inputWG.Wait()
+	for i, err := range inputErrs {
+		if err != nil {
+			t.Errorf("input waiter %d err: %v", i, err)
+		}
+	}
+	if got := fakeAoC.InputCalls(); got != 1 {
+		t.Errorf("InputCalls() during concurrent input fetch = %d, want 1", got)
+	}
+}
+
+func TestManager24HourESTEligibilityAndValidation(t *testing.T) {
+	ctx := context.Background()
+	currentTime := est(t, 2025, 12, 1, 23, 59, 59)
+
+	st := newFaultStore()
+	fakeAoC := newHookAoCClient()
+	fakeAoC.SetValidSession(testValidToken)
+	fakeAoC.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2025: 0}})
+	fakeAoC.SetSpec(2025, 1, 1, &aoc.Spec{Year: 2025, Day: 1, Part: 1, Prose: "day 1 2025"})
+	fakeAoC.SetInput(2025, 1, []byte("2025-input\n"))
+	gh := newFaultGitHub()
+
+	mgr := NewManager(st, fakeAoC, gh, func() time.Time { return currentTime })
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+
+	// Pre-populate pstore to prove 24h buffer is checked BEFORE touching pstore or AoC.
+	if err := st.Write(ctx, KeySpec(2025, 1, 1), []byte("prepopulated")); err != nil {
+		t.Fatalf("prepopulate spec: %v", err)
+	}
+	if err := st.Write(ctx, KeyInput(2025, 1), []byte("prepopulated-input")); err != nil {
+		t.Fatalf("prepopulate input: %v", err)
+	}
+
+	if _, _, err := mgr.GetPuzzleSpec(ctx, 2025, 1, 1); !errors.Is(err, ErrNotYetEligible) {
+		t.Errorf("before 24h boundary GetPuzzleSpec err = %v, want ErrNotYetEligible", err)
+	}
+	if _, err := mgr.GetPuzzleInput(ctx, 2025, 1); !errors.Is(err, ErrNotYetEligible) {
+		t.Errorf("before 24h boundary GetPuzzleInput err = %v, want ErrNotYetEligible", err)
+	}
+	if fakeAoC.SpecCalls() != 0 || fakeAoC.InputCalls() != 0 {
+		t.Errorf("ineligible calls triggered AoC fetches: spec=%d input=%d", fakeAoC.SpecCalls(), fakeAoC.InputCalls())
+	}
+
+	// Advance to exact 24h boundary: 2025-12-02 00:00:00 EST.
+	currentTime = est(t, 2025, 12, 2, 0, 0, 0)
+	prose, fromCache, err := mgr.GetPuzzleSpec(ctx, 2025, 1, 1)
+	if err != nil || !fromCache || prose != "prepopulated" {
+		t.Errorf("at 24h boundary GetPuzzleSpec = (%q, %v, %v)", prose, fromCache, err)
+	}
+	in, err := mgr.GetPuzzleInput(ctx, 2025, 1)
+	if err != nil || string(in) != "prepopulated-input" {
+		t.Errorf("at 24h boundary GetPuzzleInput = (%q, %v)", in, err)
+	}
+
+	// Invalid coordinate checks.
+	invalidCoords := [][3]int32{
+		{2014, 1, 1},
+		{2024, 26, 1},
+		{2025, 13, 1},
+		{2024, 1, 3},
+	}
+	for _, c := range invalidCoords {
+		if _, _, err := mgr.GetPuzzleSpec(ctx, c[0], c[1], c[2]); !errors.Is(err, ErrInvalidPuzzleKey) {
+			t.Errorf("GetPuzzleSpec(%v) err = %v, want ErrInvalidPuzzleKey", c, err)
+		}
+	}
+	if _, err := mgr.GetPuzzleInput(ctx, 2025, 13); !errors.Is(err, ErrInvalidPuzzleKey) {
+		t.Errorf("GetPuzzleInput(2025, 13) err = %v, want ErrInvalidPuzzleKey", err)
+	}
+}
+
+func TestManagerColdStartBehavior(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	st, fakeAoC, gh, mgr := newConfiguredTestSetup(t, now)
+
+	// Pre-cache one spec/input to verify cache hits succeed even on cold start.
+	if err := st.Write(ctx, KeySpec(2015, 1, 1), []byte("cached-cold-start")); err != nil {
+		t.Fatalf("seed spec: %v", err)
+	}
+	if err := st.Write(ctx, KeyInput(2015, 1), []byte("cached-cold-input")); err != nil {
+		t.Fatalf("seed input: %v", err)
+	}
+
+	if err := mgr.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate on empty auth: %v", err)
+	}
+	snap := mgr.Snapshot()
+	if snap.SessionValid {
+		t.Errorf("Snapshot().SessionValid = true on cold start, want false")
+	}
+
+	status, err := mgr.Status(ctx, false)
+	if err != nil {
+		t.Fatalf("Status on cold start: %v", err)
+	}
+	if status.Session.GetState() != pb.SessionState_SESSION_STATE_UNCONFIGURED {
+		t.Errorf("Session.State = %v, want UNCONFIGURED", status.Session.GetState())
+	}
+	if status.NextPuzzle.GetHasNext() || status.NextPuzzle.GetReason() != "session_unconfigured" {
+		t.Errorf("NextPuzzle = %+v, want has_next=false reason=session_unconfigured", status.NextPuzzle)
+	}
+
+	// Cache hits succeed without AoC or alerts.
+	if prose, fc, err := mgr.GetPuzzleSpec(ctx, 2015, 1, 1); err != nil || !fc || prose != "cached-cold-start" {
+		t.Errorf("cold start spec hit = (%q, %v, %v)", prose, fc, err)
+	}
+	if in, err := mgr.GetPuzzleInput(ctx, 2015, 1); err != nil || string(in) != "cached-cold-input" {
+		t.Errorf("cold start input hit = (%q, %v)", in, err)
+	}
+
+	// Cache misses return ErrSessionUnconfigured without AoC calls or GitHub alert issues.
+	if _, _, err := mgr.GetPuzzleSpec(ctx, 2015, 2, 1); !errors.Is(err, ErrSessionUnconfigured) {
+		t.Errorf("cold start spec miss err = %v, want ErrSessionUnconfigured", err)
+	}
+	if _, err := mgr.GetPuzzleInput(ctx, 2015, 2); !errors.Is(err, ErrSessionUnconfigured) {
+		t.Errorf("cold start input miss err = %v, want ErrSessionUnconfigured", err)
+	}
+
+	if fakeAoC.EventsCalls() != 0 || fakeAoC.SpecCalls() != 0 || fakeAoC.InputCalls() != 0 || fakeAoC.StarsCalls() != 0 {
+		t.Errorf("cold start made AoC calls: events=%d spec=%d input=%d stars=%d",
+			fakeAoC.EventsCalls(), fakeAoC.SpecCalls(), fakeAoC.InputCalls(), fakeAoC.StarsCalls())
+	}
+	openIssues, err := gh.ListOpenIssues(ctx)
+	if err != nil || len(openIssues) != 0 {
+		t.Errorf("cold start opened GitHub issues: %v (err=%v)", openIssues, err)
+	}
+}
+
+func TestManagerCircuitBreakerTripDeduplicationAndNoLeak(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	st, fakeAoC, gh, mgr := newConfiguredTestSetup(t, now)
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+
+	// Token expires upstream -> FetchSpec returns ErrAuthExpired.
+	fakeAoC.SetValidSession("rotated-token")
+	if _, _, err := mgr.GetPuzzleSpec(ctx, 2015, 1, 1); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("expired FetchSpec err = %v, want ErrSessionExpired", err)
+	}
+	if mgr.Snapshot().SessionValid {
+		t.Errorf("Snapshot().SessionValid = true after breaker trip, want false")
+	}
+
+	// Verify persisted cookie state has EXPIRED and cleared session token.
+	rawState, err := st.Read(ctx, KeyAuthCookie)
+	if err != nil {
+		t.Fatalf("read KeyAuthCookie: %v", err)
+	}
+	var persisted pb.StoredCookieState
+	if err := proto.Unmarshal(rawState, &persisted); err != nil {
+		t.Fatalf("unmarshal StoredCookieState: %v", err)
+	}
+	if persisted.GetState() != pb.SessionState_SESSION_STATE_EXPIRED || persisted.GetSession() != "" {
+		t.Errorf("persisted cookie = %+v, want EXPIRED with empty session", &persisted)
+	}
+	if persisted.GetAlertIssueId() == 0 {
+		t.Errorf("persisted AlertIssueId = 0, want non-zero")
+	}
+
+	// Verify single unlabeled alert issue without cookie leakage.
+	openIssues, err := gh.ListOpenIssues(ctx)
+	if err != nil || len(openIssues) != 1 {
+		t.Fatalf("openIssues = %v (err=%v), want 1 issue", openIssues, err)
+	}
+	iss := openIssues[0]
+	if iss.Title != AlertIssueTitle {
+		t.Errorf("issue Title = %q, want %q", iss.Title, AlertIssueTitle)
+	}
+	if len(iss.Labels) != 0 {
+		t.Errorf("issue Labels = %v, want strictly zero labels", iss.Labels)
+	}
+	if strings.Contains(iss.Body, testValidToken) {
+		t.Errorf("issue Body leaked valid cookie token")
+	}
+
+	// Subsequent misses must NOT call AoC or open a second alert issue.
+	specCallsBefore := fakeAoC.SpecCalls()
+	if _, _, err := mgr.GetPuzzleSpec(ctx, 2015, 3, 1); !errors.Is(err, ErrSessionExpired) {
+		t.Errorf("post-trip spec miss err = %v, want ErrSessionExpired", err)
+	}
+	if _, err := mgr.GetPuzzleInput(ctx, 2015, 3); !errors.Is(err, ErrSessionExpired) {
+		t.Errorf("post-trip input miss err = %v, want ErrSessionExpired", err)
+	}
+	if fakeAoC.SpecCalls() != specCallsBefore || fakeAoC.InputCalls() != 0 {
+		t.Errorf("post-trip calls still hit AoC: spec=%d (was %d), input=%d",
+			fakeAoC.SpecCalls(), specCallsBefore, fakeAoC.InputCalls())
+	}
+
+	// Repeated trip via invalid SetCookie must deduplicate and never leak the bad token.
+	_, err = mgr.SetCookie(ctx, testBadToken)
+	if !errors.Is(err, ErrSessionExpired) {
+		t.Errorf("invalid SetCookie err = %v, want ErrSessionExpired", err)
+	}
+	if strings.Contains(err.Error(), testBadToken) {
+		t.Errorf("SetCookie error leaked bad token: %q", err.Error())
+	}
+	openIssues, _ = gh.ListOpenIssues(ctx)
+	if len(openIssues) != 1 {
+		t.Errorf("openIssues count after repeated invalid SetCookie = %d, want 1", len(openIssues))
+	}
+	if strings.Contains(openIssues[0].Body, testBadToken) {
+		t.Errorf("issue Body leaked bad token")
+	}
+
+	// Pre-existing open alert issue (when local state has AlertIssueId == 0) is adopted, not duplicated.
+	st2 := newFaultStore()
+	fakeAoC2 := newHookAoCClient()
+	fakeAoC2.SetValidSession("other-valid-token")
+	gh2 := newFaultGitHub()
+	existingID, _ := gh2.CreateIssue(ctx, github.CreateIssueRequest{Title: AlertIssueTitle, Body: "existing"})
+	mgr2 := NewManager(st2, fakeAoC2, gh2, func() time.Time { return now })
+	if _, err := mgr2.SetCookie(ctx, testBadToken); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("mgr2 invalid SetCookie err = %v, want ErrSessionExpired", err)
+	}
+	if gh2.createCalls.Load() != 1 { // only the manual CreateIssue above
+		t.Errorf("createCalls = %d, want 1 (should adopt existing open issue)", gh2.createCalls.Load())
+	}
+	st2Raw, _ := st2.Read(ctx, KeyAuthCookie)
+	var st2Cookie pb.StoredCookieState
+	_ = proto.Unmarshal(st2Raw, &st2Cookie)
+	if st2Cookie.GetAlertIssueId() != existingID {
+		t.Errorf("adopted AlertIssueId = %d, want %d", st2Cookie.GetAlertIssueId(), existingID)
+	}
+
+	// GitHub outage during trip must NOT revert breaker state.
+	st3 := newFaultStore()
+	fakeAoC3 := newHookAoCClient()
+	fakeAoC3.SetValidSession("other-valid-token")
+	gh3 := newFaultGitHub()
+	gh3.setErrors(nil, errors.New("github unavailable"), errors.New("github unavailable"), nil)
+	mgr3 := NewManager(st3, fakeAoC3, gh3, func() time.Time { return now })
+	if _, err := mgr3.SetCookie(ctx, testBadToken); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("mgr3 invalid SetCookie err = %v, want ErrSessionExpired", err)
+	}
+	if mgr3.Snapshot().SessionValid {
+		t.Errorf("mgr3 SessionValid = true despite breaker trip")
+	}
+	status3, err := mgr3.Status(ctx, false)
+	if err != nil || status3.Session.GetState() != pb.SessionState_SESSION_STATE_EXPIRED {
+		t.Errorf("mgr3 Status = (%+v, %v), want EXPIRED", status3, err)
+	}
+}
+
+func TestManagerSetCookieRecoveryAndLazyStarSync(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	st, fakeAoC, gh, mgr := newConfiguredTestSetup(t, now)
+
+	// Empty/whitespace cookie -> ErrInvalidCookieArg without AoC call.
+	if _, err := mgr.SetCookie(ctx, "   \t\n "); !errors.Is(err, ErrInvalidCookieArg) {
+		t.Fatalf("blank SetCookie err = %v, want ErrInvalidCookieArg", err)
+	}
+	if fakeAoC.EventsCalls() != 0 {
+		t.Fatalf("blank SetCookie contacted AoC")
+	}
+
+	// Configure multi-year events: 2015 has 0 stars, 2016 has 4 stars, 2017 has 0 stars.
+	fakeAoC.SetEvents(&aoc.EventSummary{
+		YearStars: map[int32]int32{
+			2015: 0,
+			2016: 4,
+			2017: 0,
+		},
+	})
+	fakeAoC.SetStars(2016, &aoc.StarCalendar{
+		Year:  2016,
+		Stars: map[int32]int32{1: 2, 2: 2},
+	})
+
+	// First trip via invalid cookie to open alert issue.
+	if _, err := mgr.SetCookie(ctx, testBadToken); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("invalid SetCookie err = %v, want ErrSessionExpired", err)
+	}
+	openIssues, _ := gh.ListOpenIssues(ctx)
+	if len(openIssues) != 1 {
+		t.Fatalf("expected 1 open alert issue, got %d", len(openIssues))
+	}
+	alertID := openIssues[0].Number
+
+	// Transient 429 error during SetCookie must NOT corrupt EXPIRED state or clear alert.
+	fakeAoC.SetError(aoc.ErrRateLimited)
+	if _, err := mgr.SetCookie(ctx, testValidToken); !errors.Is(err, aoc.ErrRateLimited) {
+		t.Fatalf("transient SetCookie err = %v, want ErrRateLimited", err)
+	}
+	fakeAoC.SetError(nil)
+	if mgr.Snapshot().SessionValid {
+		t.Errorf("transient SetCookie flipped SessionValid=true")
+	}
+
+	// Recover with valid cookie (with surrounding whitespace trimmed).
+	starsBefore := fakeAoC.StarsCalls()
+	outcome, err := mgr.SetCookie(ctx, "  "+testValidToken+"\n")
+	if err != nil {
+		t.Fatalf("recovery SetCookie: %v", err)
+	}
+	if outcome.Session.GetState() != pb.SessionState_SESSION_STATE_VALID {
+		t.Errorf("Session.State = %v, want VALID", outcome.Session.GetState())
+	}
+	if outcome.ClosedAlertIssueID != alertID {
+		t.Errorf("ClosedAlertIssueID = %d, want %d", outcome.ClosedAlertIssueID, alertID)
+	}
+	if outcome.Warning != "" {
+		t.Errorf("unexpected Warning = %q", outcome.Warning)
+	}
+	if !mgr.Snapshot().SessionValid {
+		t.Errorf("Snapshot().SessionValid = false after recovery")
+	}
+	openIssues, _ = gh.ListOpenIssues(ctx)
+	if len(openIssues) != 0 {
+		t.Errorf("alert issue was not auto-closed: %v", openIssues)
+	}
+
+	// 0-star years (2015, 2017) must NOT trigger FetchStars; only 2016 should fetch.
+	if got := fakeAoC.StarsCalls() - starsBefore; got != 1 {
+		t.Errorf("StarsCalls during recovery = %d, want 1 (0-star years skipped)", got)
+	}
+	if outcome.Stars.GetTotalStars() != 4 {
+		t.Errorf("Stars.TotalStars = %d, want 4", outcome.Stars.GetTotalStars())
+	}
+
+	// Verify 2015 all-zero calendar was persisted to pstore.
+	raw2015, err := st.Read(ctx, KeyCalendar(2015))
+	if err != nil {
+		t.Fatalf("read 2015 calendar: %v", err)
+	}
+	var cal2015 pb.StoredStarCalendar
+	if err := proto.Unmarshal(raw2015, &cal2015); err != nil {
+		t.Fatalf("unmarshal 2015 calendar: %v", err)
+	}
+	if len(cal2015.GetDayStars()) != 25 || cal2015.GetTotalStars() != 0 {
+		t.Errorf("2015 zero calendar = %+v, want 25 days and 0 stars", &cal2015)
+	}
+
+	// Delta-only sync: unchanged star totals trigger ZERO FetchStars calls.
+	starsBefore = fakeAoC.StarsCalls()
+	if _, err := mgr.Status(ctx, true); err != nil {
+		t.Fatalf("Status(forceSync=true) unchanged: %v", err)
+	}
+	if got := fakeAoC.StarsCalls() - starsBefore; got != 0 {
+		t.Errorf("unchanged forceSync made %d FetchStars calls, want 0", got)
+	}
+
+	// Delta-only sync: changing 2016 total triggers 1 FetchStars call for 2016 only.
+	fakeAoC.SetEvents(&aoc.EventSummary{
+		YearStars: map[int32]int32{
+			2015: 0,
+			2016: 5,
+			2017: 0,
+		},
+	})
+	fakeAoC.SetStars(2016, &aoc.StarCalendar{
+		Year:  2016,
+		Stars: map[int32]int32{1: 2, 2: 2, 3: 1},
+	})
+	starsBefore = fakeAoC.StarsCalls()
+	stDelta, err := mgr.Status(ctx, true)
+	if err != nil {
+		t.Fatalf("Status(forceSync=true) delta: %v", err)
+	}
+	if got := fakeAoC.StarsCalls() - starsBefore; got != 1 {
+		t.Errorf("delta forceSync made %d FetchStars calls, want 1", got)
+	}
+	if stDelta.Stars.GetTotalStars() != 5 {
+		t.Errorf("delta TotalStars = %d, want 5", stDelta.Stars.GetTotalStars())
+	}
+
+	// Already-closed alert issue and transient githubridge close failure handling.
+	// 1) Already-closed alert issue -> clean no-op, no warning.
+	gh.CreateIssue(ctx, github.CreateIssueRequest{Title: AlertIssueTitle, Body: "manual"})
+	fakeAoC.SetValidSession("force-expire")
+	_, _ = mgr.SetCookie(ctx, testBadToken)
+	openIssues, _ = gh.ListOpenIssues(ctx)
+	if len(openIssues) != 1 {
+		t.Fatalf("expected 1 open alert issue, got %d", len(openIssues))
+	}
+	_ = gh.CloseIssue(ctx, openIssues[0].Number)
+	fakeAoC.SetValidSession(testValidToken)
+	outcomeClosed, err := mgr.SetCookie(ctx, testValidToken)
+	if err != nil {
+		t.Fatalf("SetCookie with already-closed alert: %v", err)
+	}
+	if outcomeClosed.Warning != "" {
+		t.Errorf("already-closed alert produced unexpected Warning: %q", outcomeClosed.Warning)
+	}
+
+	// 2) Transient githubridge error during alert closure -> SessionValid=true + non-empty Warning.
+	fakeAoC.SetValidSession("force-expire-2")
+	_, _ = mgr.SetCookie(ctx, testBadToken)
+	fakeAoC.SetValidSession(testValidToken)
+	gh.setErrors(nil, nil, nil, errors.New("githubridge timeout"))
+	outcomeWarn, err := mgr.SetCookie(ctx, testValidToken)
+	if err != nil {
+		t.Fatalf("SetCookie with transient githubridge close error: %v", err)
+	}
+	if outcomeWarn.Session.GetState() != pb.SessionState_SESSION_STATE_VALID || !mgr.Snapshot().SessionValid {
+		t.Errorf("Session should be VALID despite githubridge close failure")
+	}
+	if outcomeWarn.Warning == "" {
+		t.Errorf("expected non-empty Warning on githubridge close failure")
+	}
+}
+
+func TestManagerFetchStarsAuthExpiredTripsBreaker(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	_, fakeAoC, gh, mgr := newConfiguredTestSetup(t, now)
+
+	fakeAoC.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 2}})
+	fakeAoC.fetchStarsFn = func(ctx context.Context, session string, year int32, next func(context.Context, string, int32) (*aoc.StarCalendar, error)) (*aoc.StarCalendar, error) {
+		return nil, aoc.ErrAuthExpired
+	}
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("SetCookie when FetchStars returns ErrAuthExpired = %v, want ErrSessionExpired", err)
+	}
+	if mgr.Snapshot().SessionValid {
+		t.Errorf("SessionValid = true after FetchStars ErrAuthExpired")
+	}
+	openIssues, _ := gh.ListOpenIssues(ctx)
+	if len(openIssues) != 1 || openIssues[0].Title != AlertIssueTitle {
+		t.Errorf("expected 1 alert issue after FetchStars ErrAuthExpired, got %v", openIssues)
+	}
+}
+
+func TestManagerStatusSelectorStuckAndFailClosedStorage(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2015, 12, 3, 12, 0, 0) // Only 2015 days 1 and 2 eligible.
+	st, fakeAoC, gh, mgr := newConfiguredTestSetup(t, now)
+
+	// Seed valid cookie, calendar with Day 1 solved (2 stars), and Day 2 Part 1 stuck -> all_solved_or_parked.
+	cookieBytes, _ := proto.Marshal(&pb.StoredCookieState{
+		Session:       testValidToken,
+		State:         pb.SessionState_SESSION_STATE_VALID,
+		UpdatedAtUnix: now.Unix(),
+	})
+	_ = st.Write(ctx, KeyAuthCookie, cookieBytes)
+	calBytes, _ := proto.Marshal(&pb.StoredStarCalendar{
+		Year:           2015,
+		DayStars:       map[int32]int32{1: 2, 2: 0},
+		TotalStars:     2,
+		LastSyncedUnix: now.Unix(),
+	})
+	_ = st.Write(ctx, KeyCalendar(2015), calBytes)
+	stuckBytes, _ := proto.Marshal(&pb.StoredStuckMap{
+		Entries: map[string]*pb.StuckEntry{
+			puzzle.KeyString(2015, 2, 1): {Puzzle: &pb.PuzzleKey{Year: 2015, Day: 2, Part: 1}},
+		},
+	})
+	_ = st.Write(ctx, KeyStuck, stuckBytes)
+
+	status, err := mgr.Status(ctx, false)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if fakeAoC.EventsCalls() != 0 {
+		t.Errorf("Status(forceSync=false) with synced cache called FetchEvents %d times, want 0", fakeAoC.EventsCalls())
+	}
+	if status.NextPuzzle.GetHasNext() || status.NextPuzzle.GetReason() != "all_solved_or_parked" {
+		t.Errorf("NextPuzzle = %+v, want has_next=false reason=all_solved_or_parked", status.NextPuzzle)
+	}
+
+	// Removing stuck entry makes 2015-2-1 eligible.
+	_ = st.Delete(ctx, KeyStuck)
+	mgrUnstuck := NewManager(st, fakeAoC, gh, func() time.Time { return now })
+	statusUnstuck, err := mgrUnstuck.Status(ctx, false)
+	if err != nil {
+		t.Fatalf("Status unstuck: %v", err)
+	}
+	if !statusUnstuck.NextPuzzle.GetHasNext() ||
+		statusUnstuck.NextPuzzle.GetPuzzle().GetYear() != 2015 ||
+		statusUnstuck.NextPuzzle.GetPuzzle().GetDay() != 2 ||
+		statusUnstuck.NextPuzzle.GetPuzzle().GetPart() != 1 {
+		t.Errorf("NextPuzzle = %+v, want 2015-2-1", statusUnstuck.NextPuzzle)
+	}
+
+	// Snapshot must never touch pstore even if pstore fails every operation.
+	st.setReadErr(errors.New("pstore down"))
+	st.setWriteErr(errors.New("pstore down"))
+	st.setGetKeysErr(errors.New("pstore down"))
+	snap := mgrUnstuck.Snapshot()
+	if !snap.SessionValid || snap.YearStars[2015] != 2 {
+		t.Errorf("Snapshot = %+v, want SessionValid=true 2015:2", snap)
+	}
+
+	// Resilient startup hydration vs fail-closed RPCs when pstore is unavailable.
+	badStore := newFaultStore()
+	badStore.setReadErr(errors.New("pstore unreachable"))
+	badStore.setWriteErr(errors.New("pstore unreachable"))
+	badStore.setGetKeysErr(errors.New("pstore unreachable"))
+	degradedMgr := NewManager(badStore, fakeAoC, gh, func() time.Time { return now })
+
+	if err := degradedMgr.Hydrate(ctx); !errors.Is(err, ErrStorageUnavailable) {
+		t.Errorf("Hydrate on unavailable pstore = %v, want ErrStorageUnavailable", err)
+	}
+
+	degradedStatus, err := degradedMgr.Status(ctx, false)
+	if err != nil {
+		t.Fatalf("Status(forceSync=false) on unavailable pstore should be resilient, got err: %v", err)
+	}
+	if degradedStatus.Session.GetState() != pb.SessionState_SESSION_STATE_UNCONFIGURED ||
+		degradedStatus.NextPuzzle.GetReason() != "storage_unavailable" {
+		t.Errorf("degradedStatus = %+v, want UNCONFIGURED / storage_unavailable", degradedStatus)
+	}
+
+	if _, err := degradedMgr.Status(ctx, true); !errors.Is(err, ErrStorageUnavailable) {
+		t.Errorf("Status(forceSync=true) on unavailable pstore = %v, want ErrStorageUnavailable", err)
+	}
+	if _, _, err := degradedMgr.GetPuzzleSpec(ctx, 2015, 1, 1); !errors.Is(err, ErrStorageUnavailable) {
+		t.Errorf("GetPuzzleSpec on unavailable pstore = %v, want ErrStorageUnavailable", err)
+	}
+	if _, err := degradedMgr.GetPuzzleInput(ctx, 2015, 1); !errors.Is(err, ErrStorageUnavailable) {
+		t.Errorf("GetPuzzleInput on unavailable pstore = %v, want ErrStorageUnavailable", err)
+	}
+	if _, err := degradedMgr.SetCookie(ctx, testValidToken); !errors.Is(err, ErrStorageUnavailable) {
+		t.Errorf("SetCookie on unavailable pstore = %v, want ErrStorageUnavailable", err)
+	}
+
+	// Write failure on spec/input must fail closed (never returning uncached data silently).
+	writeFailStore := newFaultStore()
+	mgrWriteFail := NewManager(writeFailStore, fakeAoC, gh, func() time.Time { return now })
+	if _, err := mgrWriteFail.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+	fakeAoC.SetSpec(2015, 1, 1, &aoc.Spec{Year: 2015, Day: 1, Part: 1, Prose: "prose"})
+	fakeAoC.SetInput(2015, 1, []byte("input"))
+	writeFailStore.setKeyWriteErr(KeySpec(2015, 1, 1), errors.New("write refused"))
+	writeFailStore.setKeyWriteErr(KeyInput(2015, 1), errors.New("write refused"))
+
+	if _, _, err := mgrWriteFail.GetPuzzleSpec(ctx, 2015, 1, 1); !errors.Is(err, ErrStorageUnavailable) {
+		t.Errorf("GetPuzzleSpec on pstore write failure = %v, want ErrStorageUnavailable", err)
+	}
+	if _, err := mgrWriteFail.GetPuzzleInput(ctx, 2015, 1); !errors.Is(err, ErrStorageUnavailable) {
+		t.Errorf("GetPuzzleInput on pstore write failure = %v, want ErrStorageUnavailable", err)
+	}
+}
+
+func TestManagerConcurrentBreakerTripsOpenSingleIssue(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	_, fakeAoC, gh, mgr := newConfiguredTestSetup(t, now)
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+
+	// Simulate simultaneous ErrAuthExpired across distinct keys before any call finishes.
+	fakeAoC.SetValidSession("rotated-token")
+	gate := make(chan struct{})
+	var arrived atomic.Int32
+	allArrived := make(chan struct{})
+	fakeAoC.fetchSpecFn = func(fctx context.Context, session string, year, day, part int32, next func(context.Context, string, int32, int32, int32) (*aoc.Spec, error)) (*aoc.Spec, error) {
+		if arrived.Add(1) == 4 {
+			close(allArrived)
+		}
+		<-gate
+		return next(fctx, session, year, day, part)
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, _, errs[idx] = mgr.GetPuzzleSpec(ctx, 2015, int32(idx+1), 1)
+		}(i)
+	}
+	<-allArrived
+	close(gate)
+	wg.Wait()
+
+	for i, err := range errs {
+		if !errors.Is(err, ErrSessionExpired) {
+			t.Errorf("concurrent trip %d err = %v, want ErrSessionExpired", i, err)
+		}
+	}
+	openIssues, err := gh.ListOpenIssues(ctx)
+	if err != nil || len(openIssues) != 1 {
+		t.Errorf("expected 1 deduplicated alert issue, got %v (err=%v)", openIssues, err)
+	}
+}
+
+func TestManagerStatusUnsyncedTriggersCoalescedSync(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	st, fakeAoC, gh, _ := newConfiguredTestSetup(t, now)
+
+	// Persist a valid cookie directly without any cached calendars.
+	cookieBytes, _ := proto.Marshal(&pb.StoredCookieState{
+		Session:       testValidToken,
+		State:         pb.SessionState_SESSION_STATE_VALID,
+		UpdatedAtUnix: now.Unix(),
+	})
+	_ = st.Write(ctx, KeyAuthCookie, cookieBytes)
+
+	fakeAoC.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 2}})
+	fakeAoC.SetStars(2015, &aoc.StarCalendar{Year: 2015, Stars: map[int32]int32{1: 2}})
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	fakeAoC.fetchEventsFn = func(fctx context.Context, session string, next func(context.Context, string) (*aoc.EventSummary, error)) (*aoc.EventSummary, error) {
+		once.Do(func() { close(started) })
+		<-release
+		return next(fctx, session)
+	}
+
+	mgr := NewManager(st, fakeAoC, gh, func() time.Time { return now })
+	var wg sync.WaitGroup
+	statuses := make([]*VaultStatus, 4)
+	errs := make([]error, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			statuses[idx], errs[idx] = mgr.Status(ctx, false)
+		}(i)
+	}
+	<-started
+	close(release)
+	wg.Wait()
+
+	for i := range statuses {
+		if errs[i] != nil {
+			t.Fatalf("Status[%d] err: %v", i, errs[i])
+		}
+		if statuses[i].Stars.GetTotalStars() != 2 {
+			t.Errorf("Status[%d].Stars.TotalStars = %d, want 2", i, statuses[i].Stars.GetTotalStars())
+		}
+	}
+	if fakeAoC.EventsCalls() != 1 || fakeAoC.StarsCalls() != 1 {
+		t.Errorf("expected coalesced 1 Events + 1 Stars call, got events=%d stars=%d",
+			fakeAoC.EventsCalls(), fakeAoC.StarsCalls())
+	}
+}
