@@ -23,7 +23,40 @@ message RegisterSolverResponse {
   int64 accepted_at_unix = 1;
 }
 
-message GetStatusRequest {}
+enum SessionState {
+  SESSION_STATE_UNSPECIFIED = 0;
+  SESSION_STATE_UNCONFIGURED = 1;
+  SESSION_STATE_VALID = 2;
+  SESSION_STATE_EXPIRED = 3;
+}
+
+message SessionStatus {
+  SessionState state = 1;
+  int64 alert_issue_id = 2;
+  int64 updated_at_unix = 3;
+}
+
+message YearStars {
+  int32 year = 1;
+  int32 stars = 2;
+  int32 max_stars = 3;
+}
+
+message StarSummary {
+  int32 total_stars = 1;
+  repeated YearStars years = 2;
+  int64 last_synced_unix = 3;
+}
+
+message NextPuzzleStatus {
+  bool has_next = 1;
+  PuzzleKey puzzle = 2;
+  string reason = 3;
+}
+
+message GetStatusRequest {
+  bool force_sync = 1;
+}
 
 message SolverStatus {
   bool registered = 1;
@@ -37,6 +70,30 @@ message SolverStatus {
 message GetStatusResponse {
   string controller_build_version = 1;
   SolverStatus solver = 2;
+  SessionStatus session = 3;
+  StarSummary stars = 4;
+  NextPuzzleStatus next_puzzle = 5;
+}
+
+message GetPuzzleSpecRequest {
+  PuzzleKey puzzle = 1;
+}
+
+message GetPuzzleSpecResponse {
+  PuzzleKey puzzle = 1;
+  string prose = 2;
+  bool from_cache = 3;
+}
+
+message SetCookieRequest {
+  string session = 1;
+}
+
+message SetCookieResponse {
+  SessionStatus session = 1;
+  StarSummary stars = 2;
+  int64 closed_alert_issue_id = 3;
+  string warning = 4;
 }
 
 message SolvePuzzleRequest {
@@ -54,6 +111,8 @@ service ControllerService {
   rpc RegisterSolver(RegisterSolverRequest) returns (RegisterSolverResponse);
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
   rpc SolvePuzzle(SolvePuzzleRequest) returns (SolvePuzzleResponse);
+  rpc GetPuzzleSpec(GetPuzzleSpecRequest) returns (GetPuzzleSpecResponse);
+  rpc SetCookie(SetCookieRequest) returns (SetCookieResponse);
 }
 
 // --- SolverService ---

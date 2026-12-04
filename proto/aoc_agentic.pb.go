@@ -21,6 +21,58 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type SessionState int32
+
+const (
+	SessionState_SESSION_STATE_UNSPECIFIED  SessionState = 0
+	SessionState_SESSION_STATE_UNCONFIGURED SessionState = 1
+	SessionState_SESSION_STATE_VALID        SessionState = 2
+	SessionState_SESSION_STATE_EXPIRED      SessionState = 3
+)
+
+// Enum value maps for SessionState.
+var (
+	SessionState_name = map[int32]string{
+		0: "SESSION_STATE_UNSPECIFIED",
+		1: "SESSION_STATE_UNCONFIGURED",
+		2: "SESSION_STATE_VALID",
+		3: "SESSION_STATE_EXPIRED",
+	}
+	SessionState_value = map[string]int32{
+		"SESSION_STATE_UNSPECIFIED":  0,
+		"SESSION_STATE_UNCONFIGURED": 1,
+		"SESSION_STATE_VALID":        2,
+		"SESSION_STATE_EXPIRED":      3,
+	}
+)
+
+func (x SessionState) Enum() *SessionState {
+	p := new(SessionState)
+	*p = x
+	return p
+}
+
+func (x SessionState) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SessionState) Descriptor() protoreflect.EnumDescriptor {
+	return file_proto_aoc_agentic_proto_enumTypes[0].Descriptor()
+}
+
+func (SessionState) Type() protoreflect.EnumType {
+	return &file_proto_aoc_agentic_proto_enumTypes[0]
+}
+
+func (x SessionState) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SessionState.Descriptor instead.
+func (SessionState) EnumDescriptor() ([]byte, []int) {
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{0}
+}
+
 // Shared puzzle coordinate. Day 0 Part 1 smoke puzzle uses (year=0, day=0, part=1).
 type PuzzleKey struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -179,15 +231,256 @@ func (x *RegisterSolverResponse) GetAcceptedAtUnix() int64 {
 	return 0
 }
 
+type SessionStatus struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	State         SessionState           `protobuf:"varint,1,opt,name=state,proto3,enum=aocagentic.v1.SessionState" json:"state,omitempty"`
+	AlertIssueId  int64                  `protobuf:"varint,2,opt,name=alert_issue_id,json=alertIssueId,proto3" json:"alert_issue_id,omitempty"`
+	UpdatedAtUnix int64                  `protobuf:"varint,3,opt,name=updated_at_unix,json=updatedAtUnix,proto3" json:"updated_at_unix,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionStatus) Reset() {
+	*x = SessionStatus{}
+	mi := &file_proto_aoc_agentic_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionStatus) ProtoMessage() {}
+
+func (x *SessionStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_aoc_agentic_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionStatus.ProtoReflect.Descriptor instead.
+func (*SessionStatus) Descriptor() ([]byte, []int) {
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *SessionStatus) GetState() SessionState {
+	if x != nil {
+		return x.State
+	}
+	return SessionState_SESSION_STATE_UNSPECIFIED
+}
+
+func (x *SessionStatus) GetAlertIssueId() int64 {
+	if x != nil {
+		return x.AlertIssueId
+	}
+	return 0
+}
+
+func (x *SessionStatus) GetUpdatedAtUnix() int64 {
+	if x != nil {
+		return x.UpdatedAtUnix
+	}
+	return 0
+}
+
+type YearStars struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Year          int32                  `protobuf:"varint,1,opt,name=year,proto3" json:"year,omitempty"`
+	Stars         int32                  `protobuf:"varint,2,opt,name=stars,proto3" json:"stars,omitempty"`
+	MaxStars      int32                  `protobuf:"varint,3,opt,name=max_stars,json=maxStars,proto3" json:"max_stars,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *YearStars) Reset() {
+	*x = YearStars{}
+	mi := &file_proto_aoc_agentic_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *YearStars) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*YearStars) ProtoMessage() {}
+
+func (x *YearStars) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_aoc_agentic_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use YearStars.ProtoReflect.Descriptor instead.
+func (*YearStars) Descriptor() ([]byte, []int) {
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *YearStars) GetYear() int32 {
+	if x != nil {
+		return x.Year
+	}
+	return 0
+}
+
+func (x *YearStars) GetStars() int32 {
+	if x != nil {
+		return x.Stars
+	}
+	return 0
+}
+
+func (x *YearStars) GetMaxStars() int32 {
+	if x != nil {
+		return x.MaxStars
+	}
+	return 0
+}
+
+type StarSummary struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	TotalStars     int32                  `protobuf:"varint,1,opt,name=total_stars,json=totalStars,proto3" json:"total_stars,omitempty"`
+	Years          []*YearStars           `protobuf:"bytes,2,rep,name=years,proto3" json:"years,omitempty"`
+	LastSyncedUnix int64                  `protobuf:"varint,3,opt,name=last_synced_unix,json=lastSyncedUnix,proto3" json:"last_synced_unix,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *StarSummary) Reset() {
+	*x = StarSummary{}
+	mi := &file_proto_aoc_agentic_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StarSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StarSummary) ProtoMessage() {}
+
+func (x *StarSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_aoc_agentic_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StarSummary.ProtoReflect.Descriptor instead.
+func (*StarSummary) Descriptor() ([]byte, []int) {
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *StarSummary) GetTotalStars() int32 {
+	if x != nil {
+		return x.TotalStars
+	}
+	return 0
+}
+
+func (x *StarSummary) GetYears() []*YearStars {
+	if x != nil {
+		return x.Years
+	}
+	return nil
+}
+
+func (x *StarSummary) GetLastSyncedUnix() int64 {
+	if x != nil {
+		return x.LastSyncedUnix
+	}
+	return 0
+}
+
+type NextPuzzleStatus struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	HasNext       bool                   `protobuf:"varint,1,opt,name=has_next,json=hasNext,proto3" json:"has_next,omitempty"`
+	Puzzle        *PuzzleKey             `protobuf:"bytes,2,opt,name=puzzle,proto3" json:"puzzle,omitempty"`
+	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NextPuzzleStatus) Reset() {
+	*x = NextPuzzleStatus{}
+	mi := &file_proto_aoc_agentic_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NextPuzzleStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NextPuzzleStatus) ProtoMessage() {}
+
+func (x *NextPuzzleStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_aoc_agentic_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NextPuzzleStatus.ProtoReflect.Descriptor instead.
+func (*NextPuzzleStatus) Descriptor() ([]byte, []int) {
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *NextPuzzleStatus) GetHasNext() bool {
+	if x != nil {
+		return x.HasNext
+	}
+	return false
+}
+
+func (x *NextPuzzleStatus) GetPuzzle() *PuzzleKey {
+	if x != nil {
+		return x.Puzzle
+	}
+	return nil
+}
+
+func (x *NextPuzzleStatus) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 type GetStatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	ForceSync     bool                   `protobuf:"varint,1,opt,name=force_sync,json=forceSync,proto3" json:"force_sync,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetStatusRequest) Reset() {
 	*x = GetStatusRequest{}
-	mi := &file_proto_aoc_agentic_proto_msgTypes[3]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -199,7 +492,7 @@ func (x *GetStatusRequest) String() string {
 func (*GetStatusRequest) ProtoMessage() {}
 
 func (x *GetStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_aoc_agentic_proto_msgTypes[3]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -212,7 +505,14 @@ func (x *GetStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetStatusRequest) Descriptor() ([]byte, []int) {
-	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{3}
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *GetStatusRequest) GetForceSync() bool {
+	if x != nil {
+		return x.ForceSync
+	}
+	return false
 }
 
 type SolverStatus struct {
@@ -229,7 +529,7 @@ type SolverStatus struct {
 
 func (x *SolverStatus) Reset() {
 	*x = SolverStatus{}
-	mi := &file_proto_aoc_agentic_proto_msgTypes[4]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -241,7 +541,7 @@ func (x *SolverStatus) String() string {
 func (*SolverStatus) ProtoMessage() {}
 
 func (x *SolverStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_aoc_agentic_proto_msgTypes[4]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -254,7 +554,7 @@ func (x *SolverStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SolverStatus.ProtoReflect.Descriptor instead.
 func (*SolverStatus) Descriptor() ([]byte, []int) {
-	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{4}
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *SolverStatus) GetRegistered() bool {
@@ -303,13 +603,16 @@ type GetStatusResponse struct {
 	state                  protoimpl.MessageState `protogen:"open.v1"`
 	ControllerBuildVersion string                 `protobuf:"bytes,1,opt,name=controller_build_version,json=controllerBuildVersion,proto3" json:"controller_build_version,omitempty"`
 	Solver                 *SolverStatus          `protobuf:"bytes,2,opt,name=solver,proto3" json:"solver,omitempty"`
+	Session                *SessionStatus         `protobuf:"bytes,3,opt,name=session,proto3" json:"session,omitempty"`
+	Stars                  *StarSummary           `protobuf:"bytes,4,opt,name=stars,proto3" json:"stars,omitempty"`
+	NextPuzzle             *NextPuzzleStatus      `protobuf:"bytes,5,opt,name=next_puzzle,json=nextPuzzle,proto3" json:"next_puzzle,omitempty"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
 
 func (x *GetStatusResponse) Reset() {
 	*x = GetStatusResponse{}
-	mi := &file_proto_aoc_agentic_proto_msgTypes[5]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -321,7 +624,7 @@ func (x *GetStatusResponse) String() string {
 func (*GetStatusResponse) ProtoMessage() {}
 
 func (x *GetStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_aoc_agentic_proto_msgTypes[5]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -334,7 +637,7 @@ func (x *GetStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetStatusResponse) Descriptor() ([]byte, []int) {
-	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{5}
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *GetStatusResponse) GetControllerBuildVersion() string {
@@ -351,6 +654,243 @@ func (x *GetStatusResponse) GetSolver() *SolverStatus {
 	return nil
 }
 
+func (x *GetStatusResponse) GetSession() *SessionStatus {
+	if x != nil {
+		return x.Session
+	}
+	return nil
+}
+
+func (x *GetStatusResponse) GetStars() *StarSummary {
+	if x != nil {
+		return x.Stars
+	}
+	return nil
+}
+
+func (x *GetStatusResponse) GetNextPuzzle() *NextPuzzleStatus {
+	if x != nil {
+		return x.NextPuzzle
+	}
+	return nil
+}
+
+type GetPuzzleSpecRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Puzzle        *PuzzleKey             `protobuf:"bytes,1,opt,name=puzzle,proto3" json:"puzzle,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPuzzleSpecRequest) Reset() {
+	*x = GetPuzzleSpecRequest{}
+	mi := &file_proto_aoc_agentic_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPuzzleSpecRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPuzzleSpecRequest) ProtoMessage() {}
+
+func (x *GetPuzzleSpecRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_aoc_agentic_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPuzzleSpecRequest.ProtoReflect.Descriptor instead.
+func (*GetPuzzleSpecRequest) Descriptor() ([]byte, []int) {
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *GetPuzzleSpecRequest) GetPuzzle() *PuzzleKey {
+	if x != nil {
+		return x.Puzzle
+	}
+	return nil
+}
+
+type GetPuzzleSpecResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Puzzle        *PuzzleKey             `protobuf:"bytes,1,opt,name=puzzle,proto3" json:"puzzle,omitempty"`
+	Prose         string                 `protobuf:"bytes,2,opt,name=prose,proto3" json:"prose,omitempty"`
+	FromCache     bool                   `protobuf:"varint,3,opt,name=from_cache,json=fromCache,proto3" json:"from_cache,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPuzzleSpecResponse) Reset() {
+	*x = GetPuzzleSpecResponse{}
+	mi := &file_proto_aoc_agentic_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPuzzleSpecResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPuzzleSpecResponse) ProtoMessage() {}
+
+func (x *GetPuzzleSpecResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_aoc_agentic_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPuzzleSpecResponse.ProtoReflect.Descriptor instead.
+func (*GetPuzzleSpecResponse) Descriptor() ([]byte, []int) {
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *GetPuzzleSpecResponse) GetPuzzle() *PuzzleKey {
+	if x != nil {
+		return x.Puzzle
+	}
+	return nil
+}
+
+func (x *GetPuzzleSpecResponse) GetProse() string {
+	if x != nil {
+		return x.Prose
+	}
+	return ""
+}
+
+func (x *GetPuzzleSpecResponse) GetFromCache() bool {
+	if x != nil {
+		return x.FromCache
+	}
+	return false
+}
+
+type SetCookieRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       string                 `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetCookieRequest) Reset() {
+	*x = SetCookieRequest{}
+	mi := &file_proto_aoc_agentic_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetCookieRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetCookieRequest) ProtoMessage() {}
+
+func (x *SetCookieRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_aoc_agentic_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetCookieRequest.ProtoReflect.Descriptor instead.
+func (*SetCookieRequest) Descriptor() ([]byte, []int) {
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *SetCookieRequest) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+type SetCookieResponse struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Session            *SessionStatus         `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	Stars              *StarSummary           `protobuf:"bytes,2,opt,name=stars,proto3" json:"stars,omitempty"`
+	ClosedAlertIssueId int64                  `protobuf:"varint,3,opt,name=closed_alert_issue_id,json=closedAlertIssueId,proto3" json:"closed_alert_issue_id,omitempty"`
+	Warning            string                 `protobuf:"bytes,4,opt,name=warning,proto3" json:"warning,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *SetCookieResponse) Reset() {
+	*x = SetCookieResponse{}
+	mi := &file_proto_aoc_agentic_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetCookieResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetCookieResponse) ProtoMessage() {}
+
+func (x *SetCookieResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_aoc_agentic_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetCookieResponse.ProtoReflect.Descriptor instead.
+func (*SetCookieResponse) Descriptor() ([]byte, []int) {
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *SetCookieResponse) GetSession() *SessionStatus {
+	if x != nil {
+		return x.Session
+	}
+	return nil
+}
+
+func (x *SetCookieResponse) GetStars() *StarSummary {
+	if x != nil {
+		return x.Stars
+	}
+	return nil
+}
+
+func (x *SetCookieResponse) GetClosedAlertIssueId() int64 {
+	if x != nil {
+		return x.ClosedAlertIssueId
+	}
+	return 0
+}
+
+func (x *SetCookieResponse) GetWarning() string {
+	if x != nil {
+		return x.Warning
+	}
+	return ""
+}
+
 type SolvePuzzleRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Puzzle        *PuzzleKey             `protobuf:"bytes,1,opt,name=puzzle,proto3" json:"puzzle,omitempty"`
@@ -361,7 +901,7 @@ type SolvePuzzleRequest struct {
 
 func (x *SolvePuzzleRequest) Reset() {
 	*x = SolvePuzzleRequest{}
-	mi := &file_proto_aoc_agentic_proto_msgTypes[6]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -373,7 +913,7 @@ func (x *SolvePuzzleRequest) String() string {
 func (*SolvePuzzleRequest) ProtoMessage() {}
 
 func (x *SolvePuzzleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_aoc_agentic_proto_msgTypes[6]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -386,7 +926,7 @@ func (x *SolvePuzzleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SolvePuzzleRequest.ProtoReflect.Descriptor instead.
 func (*SolvePuzzleRequest) Descriptor() ([]byte, []int) {
-	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{6}
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *SolvePuzzleRequest) GetPuzzle() *PuzzleKey {
@@ -414,7 +954,7 @@ type SolvePuzzleResponse struct {
 
 func (x *SolvePuzzleResponse) Reset() {
 	*x = SolvePuzzleResponse{}
-	mi := &file_proto_aoc_agentic_proto_msgTypes[7]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -426,7 +966,7 @@ func (x *SolvePuzzleResponse) String() string {
 func (*SolvePuzzleResponse) ProtoMessage() {}
 
 func (x *SolvePuzzleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_aoc_agentic_proto_msgTypes[7]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -439,7 +979,7 @@ func (x *SolvePuzzleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SolvePuzzleResponse.ProtoReflect.Descriptor instead.
 func (*SolvePuzzleResponse) Descriptor() ([]byte, []int) {
-	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{7}
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *SolvePuzzleResponse) GetAnswer() string {
@@ -473,7 +1013,7 @@ type SolveRequest struct {
 
 func (x *SolveRequest) Reset() {
 	*x = SolveRequest{}
-	mi := &file_proto_aoc_agentic_proto_msgTypes[8]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -485,7 +1025,7 @@ func (x *SolveRequest) String() string {
 func (*SolveRequest) ProtoMessage() {}
 
 func (x *SolveRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_aoc_agentic_proto_msgTypes[8]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -498,7 +1038,7 @@ func (x *SolveRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SolveRequest.ProtoReflect.Descriptor instead.
 func (*SolveRequest) Descriptor() ([]byte, []int) {
-	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{8}
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *SolveRequest) GetPuzzle() *PuzzleKey {
@@ -526,7 +1066,7 @@ type SolveResponse struct {
 
 func (x *SolveResponse) Reset() {
 	*x = SolveResponse{}
-	mi := &file_proto_aoc_agentic_proto_msgTypes[9]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -538,7 +1078,7 @@ func (x *SolveResponse) String() string {
 func (*SolveResponse) ProtoMessage() {}
 
 func (x *SolveResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_aoc_agentic_proto_msgTypes[9]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -551,7 +1091,7 @@ func (x *SolveResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SolveResponse.ProtoReflect.Descriptor instead.
 func (*SolveResponse) Descriptor() ([]byte, []int) {
-	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{9}
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SolveResponse) GetAnswer() string {
@@ -583,7 +1123,7 @@ type GetCapabilitiesRequest struct {
 
 func (x *GetCapabilitiesRequest) Reset() {
 	*x = GetCapabilitiesRequest{}
-	mi := &file_proto_aoc_agentic_proto_msgTypes[10]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -595,7 +1135,7 @@ func (x *GetCapabilitiesRequest) String() string {
 func (*GetCapabilitiesRequest) ProtoMessage() {}
 
 func (x *GetCapabilitiesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_aoc_agentic_proto_msgTypes[10]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -608,7 +1148,7 @@ func (x *GetCapabilitiesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCapabilitiesRequest.ProtoReflect.Descriptor instead.
 func (*GetCapabilitiesRequest) Descriptor() ([]byte, []int) {
-	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{10}
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{18}
 }
 
 type GetCapabilitiesResponse struct {
@@ -621,7 +1161,7 @@ type GetCapabilitiesResponse struct {
 
 func (x *GetCapabilitiesResponse) Reset() {
 	*x = GetCapabilitiesResponse{}
-	mi := &file_proto_aoc_agentic_proto_msgTypes[11]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -633,7 +1173,7 @@ func (x *GetCapabilitiesResponse) String() string {
 func (*GetCapabilitiesResponse) ProtoMessage() {}
 
 func (x *GetCapabilitiesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_aoc_agentic_proto_msgTypes[11]
+	mi := &file_proto_aoc_agentic_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -646,7 +1186,7 @@ func (x *GetCapabilitiesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCapabilitiesResponse.ProtoReflect.Descriptor instead.
 func (*GetCapabilitiesResponse) Descriptor() ([]byte, []int) {
-	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{11}
+	return file_proto_aoc_agentic_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GetCapabilitiesResponse) GetBuildVersion() string {
@@ -676,8 +1216,27 @@ const file_proto_aoc_agentic_proto_rawDesc = "" +
 	"\rbuild_version\x18\x01 \x01(\tR\fbuildVersion\x12<\n" +
 	"\fcapabilities\x18\x02 \x03(\v2\x18.aocagentic.v1.PuzzleKeyR\fcapabilities\"B\n" +
 	"\x16RegisterSolverResponse\x12(\n" +
-	"\x10accepted_at_unix\x18\x01 \x01(\x03R\x0eacceptedAtUnix\"\x12\n" +
-	"\x10GetStatusRequest\"\x8f\x02\n" +
+	"\x10accepted_at_unix\x18\x01 \x01(\x03R\x0eacceptedAtUnix\"\x90\x01\n" +
+	"\rSessionStatus\x121\n" +
+	"\x05state\x18\x01 \x01(\x0e2\x1b.aocagentic.v1.SessionStateR\x05state\x12$\n" +
+	"\x0ealert_issue_id\x18\x02 \x01(\x03R\falertIssueId\x12&\n" +
+	"\x0fupdated_at_unix\x18\x03 \x01(\x03R\rupdatedAtUnix\"R\n" +
+	"\tYearStars\x12\x12\n" +
+	"\x04year\x18\x01 \x01(\x05R\x04year\x12\x14\n" +
+	"\x05stars\x18\x02 \x01(\x05R\x05stars\x12\x1b\n" +
+	"\tmax_stars\x18\x03 \x01(\x05R\bmaxStars\"\x88\x01\n" +
+	"\vStarSummary\x12\x1f\n" +
+	"\vtotal_stars\x18\x01 \x01(\x05R\n" +
+	"totalStars\x12.\n" +
+	"\x05years\x18\x02 \x03(\v2\x18.aocagentic.v1.YearStarsR\x05years\x12(\n" +
+	"\x10last_synced_unix\x18\x03 \x01(\x03R\x0elastSyncedUnix\"w\n" +
+	"\x10NextPuzzleStatus\x12\x19\n" +
+	"\bhas_next\x18\x01 \x01(\bR\ahasNext\x120\n" +
+	"\x06puzzle\x18\x02 \x01(\v2\x18.aocagentic.v1.PuzzleKeyR\x06puzzle\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"1\n" +
+	"\x10GetStatusRequest\x12\x1d\n" +
+	"\n" +
+	"force_sync\x18\x01 \x01(\bR\tforceSync\"\x8f\x02\n" +
 	"\fSolverStatus\x12\x1e\n" +
 	"\n" +
 	"registered\x18\x01 \x01(\bR\n" +
@@ -686,10 +1245,28 @@ const file_proto_aoc_agentic_proto_rawDesc = "" +
 	"\rbuild_version\x18\x03 \x01(\tR\fbuildVersion\x12<\n" +
 	"\fcapabilities\x18\x04 \x03(\v2\x18.aocagentic.v1.PuzzleKeyR\fcapabilities\x12.\n" +
 	"\x13last_heartbeat_unix\x18\x05 \x01(\x03R\x11lastHeartbeatUnix\x122\n" +
-	"\x15heartbeat_age_seconds\x18\x06 \x01(\x01R\x13heartbeatAgeSeconds\"\x82\x01\n" +
+	"\x15heartbeat_age_seconds\x18\x06 \x01(\x01R\x13heartbeatAgeSeconds\"\xae\x02\n" +
 	"\x11GetStatusResponse\x128\n" +
 	"\x18controller_build_version\x18\x01 \x01(\tR\x16controllerBuildVersion\x123\n" +
-	"\x06solver\x18\x02 \x01(\v2\x1b.aocagentic.v1.SolverStatusR\x06solver\"\\\n" +
+	"\x06solver\x18\x02 \x01(\v2\x1b.aocagentic.v1.SolverStatusR\x06solver\x126\n" +
+	"\asession\x18\x03 \x01(\v2\x1c.aocagentic.v1.SessionStatusR\asession\x120\n" +
+	"\x05stars\x18\x04 \x01(\v2\x1a.aocagentic.v1.StarSummaryR\x05stars\x12@\n" +
+	"\vnext_puzzle\x18\x05 \x01(\v2\x1f.aocagentic.v1.NextPuzzleStatusR\n" +
+	"nextPuzzle\"H\n" +
+	"\x14GetPuzzleSpecRequest\x120\n" +
+	"\x06puzzle\x18\x01 \x01(\v2\x18.aocagentic.v1.PuzzleKeyR\x06puzzle\"~\n" +
+	"\x15GetPuzzleSpecResponse\x120\n" +
+	"\x06puzzle\x18\x01 \x01(\v2\x18.aocagentic.v1.PuzzleKeyR\x06puzzle\x12\x14\n" +
+	"\x05prose\x18\x02 \x01(\tR\x05prose\x12\x1d\n" +
+	"\n" +
+	"from_cache\x18\x03 \x01(\bR\tfromCache\",\n" +
+	"\x10SetCookieRequest\x12\x18\n" +
+	"\asession\x18\x01 \x01(\tR\asession\"\xca\x01\n" +
+	"\x11SetCookieResponse\x126\n" +
+	"\asession\x18\x01 \x01(\v2\x1c.aocagentic.v1.SessionStatusR\asession\x120\n" +
+	"\x05stars\x18\x02 \x01(\v2\x1a.aocagentic.v1.StarSummaryR\x05stars\x121\n" +
+	"\x15closed_alert_issue_id\x18\x03 \x01(\x03R\x12closedAlertIssueId\x12\x18\n" +
+	"\awarning\x18\x04 \x01(\tR\awarning\"\\\n" +
 	"\x12SolvePuzzleRequest\x120\n" +
 	"\x06puzzle\x18\x01 \x01(\v2\x18.aocagentic.v1.PuzzleKeyR\x06puzzle\x12\x14\n" +
 	"\x05input\x18\x02 \x01(\fR\x05input\"\x80\x01\n" +
@@ -709,11 +1286,18 @@ const file_proto_aoc_agentic_proto_rawDesc = "" +
 	"\x16GetCapabilitiesRequest\"|\n" +
 	"\x17GetCapabilitiesResponse\x12#\n" +
 	"\rbuild_version\x18\x01 \x01(\tR\fbuildVersion\x12<\n" +
-	"\fcapabilities\x18\x02 \x03(\v2\x18.aocagentic.v1.PuzzleKeyR\fcapabilities2\x98\x02\n" +
+	"\fcapabilities\x18\x02 \x03(\v2\x18.aocagentic.v1.PuzzleKeyR\fcapabilities*\x81\x01\n" +
+	"\fSessionState\x12\x1d\n" +
+	"\x19SESSION_STATE_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aSESSION_STATE_UNCONFIGURED\x10\x01\x12\x17\n" +
+	"\x13SESSION_STATE_VALID\x10\x02\x12\x19\n" +
+	"\x15SESSION_STATE_EXPIRED\x10\x032\xc4\x03\n" +
 	"\x11ControllerService\x12]\n" +
 	"\x0eRegisterSolver\x12$.aocagentic.v1.RegisterSolverRequest\x1a%.aocagentic.v1.RegisterSolverResponse\x12N\n" +
 	"\tGetStatus\x12\x1f.aocagentic.v1.GetStatusRequest\x1a .aocagentic.v1.GetStatusResponse\x12T\n" +
-	"\vSolvePuzzle\x12!.aocagentic.v1.SolvePuzzleRequest\x1a\".aocagentic.v1.SolvePuzzleResponse2\xb5\x01\n" +
+	"\vSolvePuzzle\x12!.aocagentic.v1.SolvePuzzleRequest\x1a\".aocagentic.v1.SolvePuzzleResponse\x12Z\n" +
+	"\rGetPuzzleSpec\x12#.aocagentic.v1.GetPuzzleSpecRequest\x1a$.aocagentic.v1.GetPuzzleSpecResponse\x12N\n" +
+	"\tSetCookie\x12\x1f.aocagentic.v1.SetCookieRequest\x1a .aocagentic.v1.SetCookieResponse2\xb5\x01\n" +
 	"\rSolverService\x12B\n" +
 	"\x05Solve\x12\x1b.aocagentic.v1.SolveRequest\x1a\x1c.aocagentic.v1.SolveResponse\x12`\n" +
 	"\x0fGetCapabilities\x12%.aocagentic.v1.GetCapabilitiesRequest\x1a&.aocagentic.v1.GetCapabilitiesResponseBAZ?github.com/brotherlogic/adventofcode-agentic/proto;aocagenticpbb\x06proto3"
@@ -730,43 +1314,67 @@ func file_proto_aoc_agentic_proto_rawDescGZIP() []byte {
 	return file_proto_aoc_agentic_proto_rawDescData
 }
 
-var file_proto_aoc_agentic_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_proto_aoc_agentic_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_proto_aoc_agentic_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_proto_aoc_agentic_proto_goTypes = []any{
-	(*PuzzleKey)(nil),               // 0: aocagentic.v1.PuzzleKey
-	(*RegisterSolverRequest)(nil),   // 1: aocagentic.v1.RegisterSolverRequest
-	(*RegisterSolverResponse)(nil),  // 2: aocagentic.v1.RegisterSolverResponse
-	(*GetStatusRequest)(nil),        // 3: aocagentic.v1.GetStatusRequest
-	(*SolverStatus)(nil),            // 4: aocagentic.v1.SolverStatus
-	(*GetStatusResponse)(nil),       // 5: aocagentic.v1.GetStatusResponse
-	(*SolvePuzzleRequest)(nil),      // 6: aocagentic.v1.SolvePuzzleRequest
-	(*SolvePuzzleResponse)(nil),     // 7: aocagentic.v1.SolvePuzzleResponse
-	(*SolveRequest)(nil),            // 8: aocagentic.v1.SolveRequest
-	(*SolveResponse)(nil),           // 9: aocagentic.v1.SolveResponse
-	(*GetCapabilitiesRequest)(nil),  // 10: aocagentic.v1.GetCapabilitiesRequest
-	(*GetCapabilitiesResponse)(nil), // 11: aocagentic.v1.GetCapabilitiesResponse
+	(SessionState)(0),               // 0: aocagentic.v1.SessionState
+	(*PuzzleKey)(nil),               // 1: aocagentic.v1.PuzzleKey
+	(*RegisterSolverRequest)(nil),   // 2: aocagentic.v1.RegisterSolverRequest
+	(*RegisterSolverResponse)(nil),  // 3: aocagentic.v1.RegisterSolverResponse
+	(*SessionStatus)(nil),           // 4: aocagentic.v1.SessionStatus
+	(*YearStars)(nil),               // 5: aocagentic.v1.YearStars
+	(*StarSummary)(nil),             // 6: aocagentic.v1.StarSummary
+	(*NextPuzzleStatus)(nil),        // 7: aocagentic.v1.NextPuzzleStatus
+	(*GetStatusRequest)(nil),        // 8: aocagentic.v1.GetStatusRequest
+	(*SolverStatus)(nil),            // 9: aocagentic.v1.SolverStatus
+	(*GetStatusResponse)(nil),       // 10: aocagentic.v1.GetStatusResponse
+	(*GetPuzzleSpecRequest)(nil),    // 11: aocagentic.v1.GetPuzzleSpecRequest
+	(*GetPuzzleSpecResponse)(nil),   // 12: aocagentic.v1.GetPuzzleSpecResponse
+	(*SetCookieRequest)(nil),        // 13: aocagentic.v1.SetCookieRequest
+	(*SetCookieResponse)(nil),       // 14: aocagentic.v1.SetCookieResponse
+	(*SolvePuzzleRequest)(nil),      // 15: aocagentic.v1.SolvePuzzleRequest
+	(*SolvePuzzleResponse)(nil),     // 16: aocagentic.v1.SolvePuzzleResponse
+	(*SolveRequest)(nil),            // 17: aocagentic.v1.SolveRequest
+	(*SolveResponse)(nil),           // 18: aocagentic.v1.SolveResponse
+	(*GetCapabilitiesRequest)(nil),  // 19: aocagentic.v1.GetCapabilitiesRequest
+	(*GetCapabilitiesResponse)(nil), // 20: aocagentic.v1.GetCapabilitiesResponse
 }
 var file_proto_aoc_agentic_proto_depIdxs = []int32{
-	0,  // 0: aocagentic.v1.RegisterSolverRequest.capabilities:type_name -> aocagentic.v1.PuzzleKey
-	0,  // 1: aocagentic.v1.SolverStatus.capabilities:type_name -> aocagentic.v1.PuzzleKey
-	4,  // 2: aocagentic.v1.GetStatusResponse.solver:type_name -> aocagentic.v1.SolverStatus
-	0,  // 3: aocagentic.v1.SolvePuzzleRequest.puzzle:type_name -> aocagentic.v1.PuzzleKey
-	0,  // 4: aocagentic.v1.SolveRequest.puzzle:type_name -> aocagentic.v1.PuzzleKey
-	0,  // 5: aocagentic.v1.GetCapabilitiesResponse.capabilities:type_name -> aocagentic.v1.PuzzleKey
-	1,  // 6: aocagentic.v1.ControllerService.RegisterSolver:input_type -> aocagentic.v1.RegisterSolverRequest
-	3,  // 7: aocagentic.v1.ControllerService.GetStatus:input_type -> aocagentic.v1.GetStatusRequest
-	6,  // 8: aocagentic.v1.ControllerService.SolvePuzzle:input_type -> aocagentic.v1.SolvePuzzleRequest
-	8,  // 9: aocagentic.v1.SolverService.Solve:input_type -> aocagentic.v1.SolveRequest
-	10, // 10: aocagentic.v1.SolverService.GetCapabilities:input_type -> aocagentic.v1.GetCapabilitiesRequest
-	2,  // 11: aocagentic.v1.ControllerService.RegisterSolver:output_type -> aocagentic.v1.RegisterSolverResponse
-	5,  // 12: aocagentic.v1.ControllerService.GetStatus:output_type -> aocagentic.v1.GetStatusResponse
-	7,  // 13: aocagentic.v1.ControllerService.SolvePuzzle:output_type -> aocagentic.v1.SolvePuzzleResponse
-	9,  // 14: aocagentic.v1.SolverService.Solve:output_type -> aocagentic.v1.SolveResponse
-	11, // 15: aocagentic.v1.SolverService.GetCapabilities:output_type -> aocagentic.v1.GetCapabilitiesResponse
-	11, // [11:16] is the sub-list for method output_type
-	6,  // [6:11] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	1,  // 0: aocagentic.v1.RegisterSolverRequest.capabilities:type_name -> aocagentic.v1.PuzzleKey
+	0,  // 1: aocagentic.v1.SessionStatus.state:type_name -> aocagentic.v1.SessionState
+	5,  // 2: aocagentic.v1.StarSummary.years:type_name -> aocagentic.v1.YearStars
+	1,  // 3: aocagentic.v1.NextPuzzleStatus.puzzle:type_name -> aocagentic.v1.PuzzleKey
+	1,  // 4: aocagentic.v1.SolverStatus.capabilities:type_name -> aocagentic.v1.PuzzleKey
+	9,  // 5: aocagentic.v1.GetStatusResponse.solver:type_name -> aocagentic.v1.SolverStatus
+	4,  // 6: aocagentic.v1.GetStatusResponse.session:type_name -> aocagentic.v1.SessionStatus
+	6,  // 7: aocagentic.v1.GetStatusResponse.stars:type_name -> aocagentic.v1.StarSummary
+	7,  // 8: aocagentic.v1.GetStatusResponse.next_puzzle:type_name -> aocagentic.v1.NextPuzzleStatus
+	1,  // 9: aocagentic.v1.GetPuzzleSpecRequest.puzzle:type_name -> aocagentic.v1.PuzzleKey
+	1,  // 10: aocagentic.v1.GetPuzzleSpecResponse.puzzle:type_name -> aocagentic.v1.PuzzleKey
+	4,  // 11: aocagentic.v1.SetCookieResponse.session:type_name -> aocagentic.v1.SessionStatus
+	6,  // 12: aocagentic.v1.SetCookieResponse.stars:type_name -> aocagentic.v1.StarSummary
+	1,  // 13: aocagentic.v1.SolvePuzzleRequest.puzzle:type_name -> aocagentic.v1.PuzzleKey
+	1,  // 14: aocagentic.v1.SolveRequest.puzzle:type_name -> aocagentic.v1.PuzzleKey
+	1,  // 15: aocagentic.v1.GetCapabilitiesResponse.capabilities:type_name -> aocagentic.v1.PuzzleKey
+	2,  // 16: aocagentic.v1.ControllerService.RegisterSolver:input_type -> aocagentic.v1.RegisterSolverRequest
+	8,  // 17: aocagentic.v1.ControllerService.GetStatus:input_type -> aocagentic.v1.GetStatusRequest
+	15, // 18: aocagentic.v1.ControllerService.SolvePuzzle:input_type -> aocagentic.v1.SolvePuzzleRequest
+	11, // 19: aocagentic.v1.ControllerService.GetPuzzleSpec:input_type -> aocagentic.v1.GetPuzzleSpecRequest
+	13, // 20: aocagentic.v1.ControllerService.SetCookie:input_type -> aocagentic.v1.SetCookieRequest
+	17, // 21: aocagentic.v1.SolverService.Solve:input_type -> aocagentic.v1.SolveRequest
+	19, // 22: aocagentic.v1.SolverService.GetCapabilities:input_type -> aocagentic.v1.GetCapabilitiesRequest
+	3,  // 23: aocagentic.v1.ControllerService.RegisterSolver:output_type -> aocagentic.v1.RegisterSolverResponse
+	10, // 24: aocagentic.v1.ControllerService.GetStatus:output_type -> aocagentic.v1.GetStatusResponse
+	16, // 25: aocagentic.v1.ControllerService.SolvePuzzle:output_type -> aocagentic.v1.SolvePuzzleResponse
+	12, // 26: aocagentic.v1.ControllerService.GetPuzzleSpec:output_type -> aocagentic.v1.GetPuzzleSpecResponse
+	14, // 27: aocagentic.v1.ControllerService.SetCookie:output_type -> aocagentic.v1.SetCookieResponse
+	18, // 28: aocagentic.v1.SolverService.Solve:output_type -> aocagentic.v1.SolveResponse
+	20, // 29: aocagentic.v1.SolverService.GetCapabilities:output_type -> aocagentic.v1.GetCapabilitiesResponse
+	23, // [23:30] is the sub-list for method output_type
+	16, // [16:23] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_proto_aoc_agentic_proto_init() }
@@ -779,13 +1387,14 @@ func file_proto_aoc_agentic_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_aoc_agentic_proto_rawDesc), len(file_proto_aoc_agentic_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   12,
+			NumEnums:      1,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   2,
 		},
 		GoTypes:           file_proto_aoc_agentic_proto_goTypes,
 		DependencyIndexes: file_proto_aoc_agentic_proto_depIdxs,
+		EnumInfos:         file_proto_aoc_agentic_proto_enumTypes,
 		MessageInfos:      file_proto_aoc_agentic_proto_msgTypes,
 	}.Build()
 	File_proto_aoc_agentic_proto = out.File

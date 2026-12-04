@@ -15,7 +15,9 @@ func TestValidateKey(t *testing.T) {
 		{name: "day 0 smoke puzzle", key: &pb.PuzzleKey{Year: 0, Day: 0, Part: 1}},
 		{name: "2015 day 1 part 1", key: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}},
 		{name: "2015 day 1 part 2", key: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2}},
-		{name: "2025 day 25 part 2", key: &pb.PuzzleKey{Year: 2025, Day: 25, Part: 2}},
+		{name: "2024 day 25 part 2", key: &pb.PuzzleKey{Year: 2024, Day: 25, Part: 2}},
+		{name: "2025 day 12 part 2", key: &pb.PuzzleKey{Year: 2025, Day: 12, Part: 2}},
+		{name: "2026 day 12 part 1", key: &pb.PuzzleKey{Year: 2026, Day: 12, Part: 1}},
 		{name: "year 1 day 1 part 1", key: &pb.PuzzleKey{Year: 1, Day: 1, Part: 1}},
 	}
 
@@ -40,6 +42,9 @@ func TestValidateKey(t *testing.T) {
 		{name: "positive year day 0", key: &pb.PuzzleKey{Year: 2015, Day: 0, Part: 1}},
 		{name: "negative day", key: &pb.PuzzleKey{Year: 2015, Day: -5, Part: 1}},
 		{name: "day 26", key: &pb.PuzzleKey{Year: 2015, Day: 26, Part: 1}},
+		{name: "2025 day 13", key: &pb.PuzzleKey{Year: 2025, Day: 13, Part: 1}},
+		{name: "2025 day 25", key: &pb.PuzzleKey{Year: 2025, Day: 25, Part: 2}},
+		{name: "2026 day 13", key: &pb.PuzzleKey{Year: 2026, Day: 13, Part: 2}},
 		{name: "part 0", key: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 0}},
 		{name: "part 3", key: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 3}},
 		{name: "negative part", key: &pb.PuzzleKey{Year: 2015, Day: 1, Part: -1}},
@@ -197,4 +202,121 @@ func TestNormalizeKeys(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestDaysInYear(t *testing.T) {
+	if FirstAoCYear != 2015 {
+		t.Fatalf("FirstAoCYear = %d, want 2015", FirstAoCYear)
+	}
+
+	cases := []struct {
+		year int32
+		want int32
+	}{
+		{year: 0, want: 0},
+		{year: -1, want: 0},
+		{year: 2014, want: 0},
+		{year: 2015, want: 25},
+		{year: 2020, want: 25},
+		{year: 2024, want: 25},
+		{year: 2025, want: 12},
+		{year: 2026, want: 12},
+		{year: 2030, want: 12},
+	}
+
+	for _, tc := range cases {
+		if got := DaysInYear(tc.year); got != tc.want {
+			t.Errorf("DaysInYear(%d) = %d, want %d", tc.year, got, tc.want)
+		}
+	}
+}
+
+func TestMaxStarsInYear(t *testing.T) {
+	cases := []struct {
+		year int32
+		want int32
+	}{
+		{year: 2014, want: 0},
+		{year: 2015, want: 50},
+		{year: 2024, want: 50},
+		{year: 2025, want: 24},
+		{year: 2026, want: 24},
+	}
+
+	for _, tc := range cases {
+		if got := MaxStarsInYear(tc.year); got != tc.want {
+			t.Errorf("MaxStarsInYear(%d) = %d, want %d", tc.year, got, tc.want)
+		}
+	}
+}
+
+func TestValidateAoCKey(t *testing.T) {
+	valid := []struct {
+		name string
+		year int32
+		day  int32
+		part int32
+	}{
+		{name: "2015 day 1 part 1", year: 2015, day: 1, part: 1},
+		{name: "2015 day 25 part 2", year: 2015, day: 25, part: 2},
+		{name: "2024 day 25 part 2", year: 2024, day: 25, part: 2},
+		{name: "2025 day 1 part 1", year: 2025, day: 1, part: 1},
+		{name: "2025 day 12 part 2", year: 2025, day: 12, part: 2},
+		{name: "2026 day 12 part 1", year: 2026, day: 12, part: 1},
+	}
+
+	for _, tc := range valid {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			if err := ValidateAoCKey(tc.year, tc.day, tc.part); err != nil {
+				t.Fatalf("ValidateAoCKey(%d, %d, %d) unexpected error: %v", tc.year, tc.day, tc.part, err)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name string
+		year int32
+		day  int32
+		part int32
+	}{
+		{name: "smoke puzzle", year: 0, day: 0, part: 1},
+		{name: "year 2014", year: 2014, day: 1, part: 1},
+		{name: "negative year", year: -1, day: 1, part: 1},
+		{name: "2015 day 0", year: 2015, day: 0, part: 1},
+		{name: "2015 day 26", year: 2015, day: 26, part: 1},
+		{name: "2024 day 26", year: 2024, day: 26, part: 2},
+		{name: "2025 day 0", year: 2025, day: 0, part: 1},
+		{name: "2025 day 13", year: 2025, day: 13, part: 1},
+		{name: "2025 day 25", year: 2025, day: 25, part: 2},
+		{name: "part 0", year: 2015, day: 1, part: 0},
+		{name: "part 3", year: 2015, day: 1, part: 3},
+		{name: "negative part", year: 2015, day: 1, part: -1},
+	}
+
+	for _, tc := range invalid {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			if err := ValidateAoCKey(tc.year, tc.day, tc.part); err == nil {
+				t.Fatalf("ValidateAoCKey(%d, %d, %d) expected error, got nil", tc.year, tc.day, tc.part)
+			}
+		})
+	}
+}
+
+func TestKeyString(t *testing.T) {
+	cases := []struct {
+		year int32
+		day  int32
+		part int32
+		want string
+	}{
+		{year: 2015, day: 1, part: 1, want: "2015-1-1"},
+		{year: 2025, day: 12, part: 2, want: "2025-12-2"},
+		{year: 0, day: 0, part: 1, want: "0-0-1"},
+	}
+
+	for _, tc := range cases {
+		if got := KeyString(tc.year, tc.day, tc.part); got != tc.want {
+			t.Errorf("KeyString(%d, %d, %d) = %q, want %q", tc.year, tc.day, tc.part, got, tc.want)
+		}
+	}
 }
