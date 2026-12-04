@@ -1,0 +1,30 @@
+name: Auto Merge
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  enable-automerge:
+    runs-on: ubuntu-latest
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["brotherlogic","brotherlogic-automation"]'), github.event.pull_request.user.login)
+    steps:
+      - name: Enable GitHub Auto-Merge
+        env:
+          GH_TOKEN: ${{ secrets.PERSONAL_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::PERSONAL_TOKEN secret is not configured. Owner action required."
+            exit 1
+          fi
+          echo "Enabling squash auto-merge for trusted non-fork PR #$PR_NUMBER"
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash
