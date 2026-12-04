@@ -43,10 +43,10 @@ flowchart LR
 **Goal:** Prepare external accounts and cluster plumbing needed before deploying live pods. *(Can be done alongside local development in M1.)*
 
 ### Scope
-- [ ] Create dedicated `brotherlogic-automation` Advent of Code account and capture an initial `session` cookie.
-- [ ] Provision the `adventofcode-agentic` Kubernetes namespace in the homelab cluster.
-- [ ] Configure Flux CD `ImageRepository` / `ImagePolicy` / `Kustomization` watching `ghcr.io/brotherlogic/adventofcode-agentic-controller` and `ghcr.io/brotherlogic/adventofcode-agentic-solver`.
-- [ ] Verify `brotherlogic-automation` collaborator permissions on `brotherlogic/adventofcode-agentic` (issue assignment, labels, PR creation, automerge token) and confirm `githubridge` can access the repo.
+- [x] Create dedicated `brotherlogic-automation` Advent of Code account and capture an initial `session` cookie.
+- [x] Provision the `adventofcode-agentic` Kubernetes namespace in the homelab cluster *(requested in `brotherlogic/prod#1041`)*.
+- [x] Configure Flux CD `ImageRepository` / `ImagePolicy` / `Kustomization` watching `ghcr.io/brotherlogic/adventofcode-agentic-controller` and `ghcr.io/brotherlogic/adventofcode-agentic-solver` *(requested in `brotherlogic/prod#1041`)*.
+- [x] Verify `brotherlogic-automation` collaborator permissions on `brotherlogic/adventofcode-agentic` (issue assignment, labels, PR creation, automerge token) and confirm `githubridge` can access the repo.
 
 ### Deliverable
 Cluster namespace, Flux image automation targeting `ghcr.io`, and dedicated AoC account ready to receive deployments.
