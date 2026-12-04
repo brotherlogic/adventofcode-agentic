@@ -11,6 +11,47 @@ import (
 	pb "github.com/brotherlogic/adventofcode-agentic/proto"
 )
 
+// FirstAoCYear is the inaugural year of Advent of Code.
+const FirstAoCYear int32 = 2015
+
+// DaysInYear returns the number of puzzle days in an Advent of Code event year:
+// 25 for 2015-2024, 12 for 2025+, and 0 for years before 2015.
+func DaysInYear(year int32) int32 {
+	if year < FirstAoCYear {
+		return 0
+	}
+	if year <= 2024 {
+		return 25
+	}
+	return 12
+}
+
+// MaxStarsInYear returns the maximum earnable stars in an Advent of Code year.
+func MaxStarsInYear(year int32) int32 {
+	return DaysInYear(year) * 2
+}
+
+// ValidateAoCKey validates a real Advent of Code puzzle coordinate (2015+,
+// year-aware day bounds, and part 1 or 2).
+func ValidateAoCKey(year, day, part int32) error {
+	if part != 1 && part != 2 {
+		return fmt.Errorf("invalid puzzle part %d: must be 1 or 2", part)
+	}
+	if year < FirstAoCYear {
+		return fmt.Errorf("invalid AoC year %d: must be >= %d", year, FirstAoCYear)
+	}
+	maxDay := DaysInYear(year)
+	if day < 1 || day > maxDay {
+		return fmt.Errorf("invalid puzzle day %d for year %d: must be between 1 and %d", day, year, maxDay)
+	}
+	return nil
+}
+
+// KeyString formats a puzzle coordinate as "{year}-{day}-{part}".
+func KeyString(year, day, part int32) string {
+	return fmt.Sprintf("%d-%d-%d", year, day, part)
+}
+
 // ValidateKey checks whether key represents a valid Advent of Code puzzle
 // coordinate or the Day 0 Part 1 smoke puzzle (0, 0, 1).
 func ValidateKey(key *pb.PuzzleKey) error {
@@ -28,8 +69,12 @@ func ValidateKey(key *pb.PuzzleKey) error {
 	if year <= 0 {
 		return fmt.Errorf("invalid puzzle year %d: must be > 0 (except smoke puzzle 0/0/1)", year)
 	}
-	if day < 1 || day > 25 {
-		return fmt.Errorf("invalid puzzle day %d: must be between 1 and 25", day)
+	maxDay := int32(25)
+	if year >= 2025 {
+		maxDay = DaysInYear(year)
+	}
+	if day < 1 || day > maxDay {
+		return fmt.Errorf("invalid puzzle day %d: must be between 1 and %d", day, maxDay)
 	}
 	return nil
 }

@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package aocagentic.v1;
+
+option go_package = "github.com/brotherlogic/adventofcode-agentic/proto;aocagenticpb";
+
+import "proto/aoc_agentic.proto";
+
+// Stored under: adventofcode-agentic/auth/cookie
+message StoredCookieState {
+  string session = 1;
+  SessionState state = 2;
+  int64 alert_issue_id = 3;
+  int64 updated_at_unix = 4;
+}
+
+// Stored under: adventofcode-agentic/aoc/throttle
+message StoredThrottleState {
+  int64 last_request_unix_nano = 1;
+  int64 next_submit_allowed_unix_nano = 2;
+}
+
+// Stored under: adventofcode-agentic/aoc/calendar/{year}
+message StoredStarCalendar {
+  int32 year = 1;
+  map<int32, int32> day_stars = 2;
+  int32 total_stars = 3;
+  int64 last_synced_unix = 4;
+}
+
+// Stored under: adventofcode-agentic/state/stuck
+message StuckEntry {
+  PuzzleKey puzzle = 1;
+  int64 issue_id = 2;
+  string reason = 3;
+  int64 parked_at_unix = 4;
+}
+
+message StoredStuckMap {
+  // Key format: "{year}-{day}-{part}", e.g., "2015-1-1"
+  map<string, StuckEntry> entries = 1;
+}
