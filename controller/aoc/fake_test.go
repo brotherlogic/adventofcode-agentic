@@ -234,38 +234,6 @@ func TestFakeClientErrorInjectionAndContext(t *testing.T) {
 	}
 }
 
-func TestStubHTTPClientReturnsNotImplemented(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const sess = "valid-session"
-	var client AoCClient = NewHTTPClient(HTTPConfig{
-		BaseURL:   "https://adventofcode.com",
-		UserAgent: "test-agent",
-	})
-
-	if _, err := client.FetchEvents(ctx, sess); !errors.Is(err, ErrNotImplemented) {
-		t.Fatalf("FetchEvents = %v, want ErrNotImplemented", err)
-	}
-	if _, err := client.FetchSpec(ctx, sess, 2015, 1, 1); !errors.Is(err, ErrNotImplemented) {
-		t.Fatalf("FetchSpec = %v, want ErrNotImplemented", err)
-	}
-	if _, err := client.FetchInput(ctx, sess, 2015, 1); !errors.Is(err, ErrNotImplemented) {
-		t.Fatalf("FetchInput = %v, want ErrNotImplemented", err)
-	}
-	if _, err := client.FetchStars(ctx, sess, 2015); !errors.Is(err, ErrNotImplemented) {
-		t.Fatalf("FetchStars = %v, want ErrNotImplemented", err)
-	}
-	if _, err := client.SubmitAnswer(ctx, sess, 2015, 1, 1, "123"); !errors.Is(err, ErrNotImplemented) {
-		t.Fatalf("SubmitAnswer = %v, want ErrNotImplemented", err)
-	}
-
-	ctxCanceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := client.FetchEvents(ctxCanceled, sess); !errors.Is(err, context.Canceled) {
-		t.Fatalf("FetchEvents canceled = %v, want context.Canceled", err)
-	}
-}
-
 func TestFakeClientConcurrency(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
