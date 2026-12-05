@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
 	"github.com/brotherlogic/adventofcode-agentic/controller/github"
+	"github.com/brotherlogic/adventofcode-agentic/controller/metrics"
+	"github.com/brotherlogic/adventofcode-agentic/controller/reconciler"
 	"github.com/brotherlogic/adventofcode-agentic/controller/solverclient"
 	"github.com/brotherlogic/adventofcode-agentic/controller/state"
 	"github.com/brotherlogic/adventofcode-agentic/controller/store"
@@ -976,5 +979,337 @@ func TestHTTPHandler_VaultMetrics(t *testing.T) {
 	assertStatusCode(t, err, codes.Unauthenticated, "")
 	if bodyExpired := scrape(); !strings.Contains(bodyExpired, "aoc_agentic_session_valid 0") {
 		t.Fatalf("expired /metrics missing aoc_agentic_session_valid 0:\n%s", bodyExpired)
+	}
+}
+
+type fakeReconciler struct {
+	postResp *pb.PostNextProblemResponse
+	postErr  error
+
+	activeIssue           *pb.ActiveIssueStatus
+	dryRunSubmit          bool
+	nextSubmitAllowedUnix int64
+}
+
+func (f *fakeReconciler) PostNextProblem(_ context.Context) (*pb.PostNextProblemResponse, error) {
+	return f.postResp, f.postErr
+}
+
+func (f *fakeReconciler) Status() (*pb.ActiveIssueStatus, bool, int64) {
+	return f.activeIssue, f.dryRunSubmit, f.nextSubmitAllowedUnix
+}
+
+func TestPostNextProblem(t *testing.T) {
+	t.Run("unconfigured reconciler returns FailedPrecondition", func(t *testing.T) {
+		srv := New(nil, nil, DefaultSolveTimeout)
+		_, err := srv.PostNextProblem(context.Background(), &pb.PostNextProblemRequest{})
+		assertStatusCode(t, err, codes.FailedPrecondition, "reconciler")
+	})
+
+	t.Run("maps error types to gRPC status codes", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			err      error
+			wantCode codes.Code
+		}{
+			{
+				name:     "session unconfigured",
+				err:      vault.ErrSessionUnconfigured,
+				wantCode: codes.FailedPrecondition,
+			},
+			{
+				name:     "session expired",
+				err:      vault.ErrSessionExpired,
+				wantCode: codes.FailedPrecondition,
+			},
+			{
+				name:     "auth expired",
+				err:      aoc.ErrAuthExpired,
+				wantCode: codes.FailedPrecondition,
+			},
+			{
+				name:     "context canceled",
+				err:      context.Canceled,
+				wantCode: codes.Canceled,
+			},
+			{
+				name:     "wrapped context canceled",
+				err:      fmt.Errorf("wrapped: %w", context.Canceled),
+				wantCode: codes.Canceled,
+			},
+			{
+				name:     "context deadline exceeded",
+				err:      context.DeadlineExceeded,
+				wantCode: codes.DeadlineExceeded,
+			},
+			{
+				name:     "wrapped context deadline exceeded",
+				err:      fmt.Errorf("wrapped: %w", context.DeadlineExceeded),
+				wantCode: codes.DeadlineExceeded,
+			},
+			{
+				name:     "transient storage unavailable",
+				err:      vault.ErrStorageUnavailable,
+				wantCode: codes.Unavailable,
+			},
+			{
+				name:     "transient github error",
+				err:      errors.New("githubridge rpc timeout"),
+				wantCode: codes.Unavailable,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(&fakeReconciler{postErr: tc.err}))
+				_, err := srv.PostNextProblem(context.Background(), &pb.PostNextProblemRequest{})
+				assertStatusCode(t, err, tc.wantCode, "")
+			})
+		}
+	})
+
+	t.Run("returns structured responses for all actions", func(t *testing.T) {
+		actions := []struct {
+			name string
+			resp *pb.PostNextProblemResponse
+		}{
+			{
+				name: "created",
+				resp: &pb.PostNextProblemResponse{
+					Action: pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED,
+					ActiveIssue: &pb.ActiveIssueStatus{
+						HasActive: true,
+						IssueId:   101,
+						Puzzle:    &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+						Phase:     pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+					},
+					Reason: "created_issue",
+				},
+			},
+			{
+				name: "already_active",
+				resp: &pb.PostNextProblemResponse{
+					Action: pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ALREADY_ACTIVE,
+					ActiveIssue: &pb.ActiveIssueStatus{
+						HasActive: true,
+						IssueId:   101,
+						Puzzle:    &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+						Phase:     pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY,
+					},
+					Reason: "active_issue_exists",
+				},
+			},
+			{
+				name: "adopted",
+				resp: &pb.PostNextProblemResponse{
+					Action: pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ADOPTED,
+					ActiveIssue: &pb.ActiveIssueStatus{
+						HasActive: true,
+						IssueId:   102,
+						Puzzle:    &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2},
+						Phase:     pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+					},
+					Reason: "adopted_open_issue",
+				},
+			},
+			{
+				name: "auto_claimed",
+				resp: &pb.PostNextProblemResponse{
+					Action:        pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_AUTO_CLAIMED,
+					ClaimedPuzzle: &pb.PuzzleKey{Year: 2015, Day: 25, Part: 2},
+					Reason:        "final_day_part2_auto_claimed",
+				},
+			},
+			{
+				name: "none",
+				resp: &pb.PostNextProblemResponse{
+					Action:      pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_NONE,
+					ActiveIssue: &pb.ActiveIssueStatus{HasActive: false},
+					Reason:      "all_puzzles_solved",
+				},
+			},
+		}
+
+		for _, tc := range actions {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(&fakeReconciler{postResp: tc.resp}))
+				got, err := srv.PostNextProblem(context.Background(), &pb.PostNextProblemRequest{})
+				if err != nil {
+					t.Fatalf("PostNextProblem() error = %v", err)
+				}
+				if got.GetAction() != tc.resp.GetAction() {
+					t.Fatalf("Action = %v, want %v", got.GetAction(), tc.resp.GetAction())
+				}
+				if got.GetReason() != tc.resp.GetReason() {
+					t.Fatalf("Reason = %q, want %q", got.GetReason(), tc.resp.GetReason())
+				}
+				if tc.resp.GetActiveIssue() != nil && got.GetActiveIssue().GetIssueId() != tc.resp.GetActiveIssue().GetIssueId() {
+					t.Fatalf("ActiveIssue.IssueId = %d, want %d", got.GetActiveIssue().GetIssueId(), tc.resp.GetActiveIssue().GetIssueId())
+				}
+				if tc.resp.GetClaimedPuzzle() != nil && got.GetClaimedPuzzle().GetDay() != tc.resp.GetClaimedPuzzle().GetDay() {
+					t.Fatalf("ClaimedPuzzle.Day = %d, want %d", got.GetClaimedPuzzle().GetDay(), tc.resp.GetClaimedPuzzle().GetDay())
+				}
+			})
+		}
+	})
+
+	t.Run("nil response with nil error returns empty response", func(t *testing.T) {
+		srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(&fakeReconciler{}))
+		got, err := srv.PostNextProblem(context.Background(), &pb.PostNextProblemRequest{})
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		if got == nil {
+			t.Fatalf("PostNextProblem() returned nil response, want non-nil empty response")
+		}
+	})
+}
+
+func TestGetStatus_WithReconciler(t *testing.T) {
+	now := time.Date(2025, 12, 1, 12, 0, 0, 0, time.UTC)
+	st := store.NewMemoryStore()
+	fakeAoC := aoc.NewFakeClient()
+	fakeAoC.SetValidSession("tok")
+	fakeAoC.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 1}})
+	fakeAoC.SetStars(2015, &aoc.StarCalendar{Year: 2015, Stars: map[int32]int32{1: 1}})
+	mgr := vault.NewManager(st, fakeAoC, github.NewFakeClient(), func() time.Time { return now })
+	if _, err := mgr.SetCookie(context.Background(), "tok"); err != nil {
+		t.Fatalf("SetCookie() error = %v", err)
+	}
+
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, func() time.Time { return now })
+	rec := &fakeReconciler{
+		activeIssue: &pb.ActiveIssueStatus{
+			HasActive:  true,
+			IssueId:    77,
+			Puzzle:     &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2},
+			Phase:      pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_COOLDOWN,
+			AgeSeconds: 12.5,
+		},
+		dryRunSubmit:          true,
+		nextSubmitAllowedUnix: 1764590460,
+	}
+
+	srv := New(tracker, solverclient.NewFakeClient(), DefaultSolveTimeout, WithVault(mgr), WithReconciler(rec))
+	if _, err := srv.RegisterSolver(context.Background(), &pb.RegisterSolverRequest{
+		BuildVersion: "v1.2.3",
+		Capabilities: []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 2}},
+	}); err != nil {
+		t.Fatalf("RegisterSolver() error = %v", err)
+	}
+
+	resp, err := srv.GetStatus(context.Background(), &pb.GetStatusRequest{})
+	if err != nil {
+		t.Fatalf("GetStatus() error = %v", err)
+	}
+	if resp.GetControllerBuildVersion() != version.Get() || !resp.GetSolver().GetRegistered() {
+		t.Fatalf("GetStatus did not preserve controller/solver fields: %+v", resp)
+	}
+	if resp.GetSession().GetState() != pb.SessionState_SESSION_STATE_VALID || resp.GetStars().GetTotalStars() != 1 {
+		t.Fatalf("GetStatus did not preserve vault fields: %+v", resp)
+	}
+	if !resp.GetNextPuzzle().GetHasNext() || resp.GetNextPuzzle().GetPuzzle().GetPart() != 2 {
+		t.Fatalf("NextPuzzle = %+v, want 2015-1-2", resp.GetNextPuzzle())
+	}
+	if !resp.GetActiveIssue().GetHasActive() || resp.GetActiveIssue().GetIssueId() != 77 {
+		t.Fatalf("ActiveIssue = %+v, want issue_id=77", resp.GetActiveIssue())
+	}
+	if resp.GetActiveIssue().GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_COOLDOWN {
+		t.Fatalf("ActiveIssue.Phase = %v, want WAITING_COOLDOWN", resp.GetActiveIssue().GetPhase())
+	}
+	if !resp.GetDryRunSubmit() {
+		t.Fatalf("DryRunSubmit = false, want true")
+	}
+	if resp.GetNextSubmitAllowedUnix() != 1764590460 {
+		t.Fatalf("NextSubmitAllowedUnix = %d, want 1764590460", resp.GetNextSubmitAllowedUnix())
+	}
+
+	// Without reconciler configured, M3 status fields remain zero/nil.
+	srvNoRec := New(tracker, solverclient.NewFakeClient(), DefaultSolveTimeout)
+	respNoRec, err := srvNoRec.GetStatus(context.Background(), &pb.GetStatusRequest{})
+	if err != nil {
+		t.Fatalf("GetStatus() without reconciler error = %v", err)
+	}
+	if respNoRec.GetActiveIssue() != nil || respNoRec.GetDryRunSubmit() || respNoRec.GetNextSubmitAllowedUnix() != 0 {
+		t.Fatalf("expected zero reconciler status fields when unconfigured, got %+v", respNoRec)
+	}
+}
+
+func TestHTTPHandler_ReconcilerAndRecorderMetrics(t *testing.T) {
+	now := time.Date(2025, 12, 1, 12, 0, 0, 0, time.UTC)
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, func() time.Time { return now })
+	rec := metrics.NewRecorder()
+
+	var mu sync.Mutex
+	var snap metrics.ReconcilerMetricsSnapshot
+	provider := metrics.ReconcilerMetricsProviderFunc(func() metrics.ReconcilerMetricsSnapshot {
+		mu.Lock()
+		defer mu.Unlock()
+		return snap
+	})
+
+	handler := NewHTTPHandler(tracker, "v1.0.0", WithHTTPReconciler(provider), WithMetricsRecorder(rec))
+
+	scrape := func() string {
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET /metrics status = %d, want 200", rr.Code)
+		}
+		return rr.Body.String()
+	}
+
+	if body := scrape(); !strings.Contains(body, "aoc_agentic_active_issue_age_seconds 0") {
+		t.Fatalf("inactive /metrics missing aoc_agentic_active_issue_age_seconds 0:\n%s", body)
+	}
+
+	mu.Lock()
+	snap = metrics.ReconcilerMetricsSnapshot{
+		HasActiveIssue:        true,
+		ActiveIssueAgeSeconds: 42.5,
+	}
+	mu.Unlock()
+
+	rec.RecordSubmission("correct")
+	rec.RecordSubmission("wrong")
+	rec.ObserveSolveDuration(metrics.SolveResultOK, 25*time.Millisecond)
+
+	body := scrape()
+	for _, want := range []string{
+		"aoc_agentic_active_issue_age_seconds 42.5",
+		`aoc_agentic_submissions_total{outcome="correct"} 1`,
+		`aoc_agentic_submissions_total{outcome="wrong"} 1`,
+		`aoc_agentic_solve_duration_ms_count{result="ok"} 1`,
+		`aoc_agentic_solve_duration_ms_sum{result="ok"} 25`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("/metrics missing %q in:\n%s", want, body)
+		}
+	}
+
+	// Verify real *reconciler.Reconciler satisfies both WithReconciler and WithHTTPReconciler.
+	st := store.NewMemoryStore()
+	fakeAoC := aoc.NewFakeClient()
+	fakeGH := github.NewFakeClient()
+	throttle := aoc.NewThrottle(st, time.Millisecond, func() time.Time { return now })
+	mgr := vault.NewManager(st, fakeAoC, fakeGH, func() time.Time { return now })
+	realRec := reconciler.New(reconciler.Deps{
+		Store:    st,
+		Vault:    mgr,
+		Throttle: throttle,
+		GitHub:   fakeGH,
+		Tracker:  tracker,
+		Solver:   solverclient.NewFakeClient(),
+	}, reconciler.Config{
+		DryRunSubmit: true,
+		Recorder:     rec,
+		Now:          func() time.Time { return now },
+	})
+	_ = New(tracker, solverclient.NewFakeClient(), DefaultSolveTimeout, WithVault(mgr), WithReconciler(realRec))
+	realHandler := NewHTTPHandler(tracker, "v1.0.0", WithHTTPVault(mgr), WithHTTPReconciler(realRec), WithMetricsRecorder(rec))
+	rr := httptest.NewRecorder()
+	realHandler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "aoc_agentic_active_issue_age_seconds 0") {
+		t.Fatalf("real reconciler /metrics unexpected response (status=%d):\n%s", rr.Code, rr.Body.String())
 	}
 }

@@ -10,10 +10,14 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
 	"github.com/brotherlogic/adventofcode-agentic/controller/github"
+	"github.com/brotherlogic/adventofcode-agentic/controller/reconciler"
+	"github.com/brotherlogic/adventofcode-agentic/controller/store"
 	pb "github.com/brotherlogic/adventofcode-agentic/proto"
 )
 
@@ -58,6 +62,12 @@ func TestParseConfigDefaults(t *testing.T) {
 	if cfg.githubCaller != "adventofcode-agentic-controller" {
 		t.Fatalf("githubCaller = %q, want adventofcode-agentic-controller", cfg.githubCaller)
 	}
+	if !cfg.dryRunSubmit {
+		t.Fatalf("dryRunSubmit = %v, want true", cfg.dryRunSubmit)
+	}
+	if cfg.reconcileInterval != reconciler.DefaultReconcileInterval {
+		t.Fatalf("reconcileInterval = %v, want %v", cfg.reconcileInterval, reconciler.DefaultReconcileInterval)
+	}
 }
 
 func TestParseConfigValidation(t *testing.T) {
@@ -68,13 +78,16 @@ func TestParseConfigValidation(t *testing.T) {
 		"--github-owner=myorg",
 		"--github-repo=myrepo",
 		"--github-caller=mycaller",
+		"--dry-run-submit=false",
+		"--reconcile-interval=5s",
 	})
 	if err != nil {
 		t.Fatalf("parseConfig(valid overrides) error = %v", err)
 	}
 	if cfg.aocBaseURL != "http://127.0.0.1:8888" || cfg.aocContact != "ops@example.com" ||
 		cfg.aocMinInterval != 2*time.Second || cfg.githubOwner != "myorg" ||
-		cfg.githubRepo != "myrepo" || cfg.githubCaller != "mycaller" {
+		cfg.githubRepo != "myrepo" || cfg.githubCaller != "mycaller" ||
+		cfg.dryRunSubmit || cfg.reconcileInterval != 5*time.Second {
 		t.Fatalf("unexpected overridden config: %+v", cfg)
 	}
 
@@ -86,6 +99,8 @@ func TestParseConfigValidation(t *testing.T) {
 		{"--github-owner="},
 		{"--github-repo=   "},
 		{"--github-caller="},
+		{"--reconcile-interval=0s"},
+		{"--reconcile-interval=-1s"},
 	}
 	for _, args := range badArgs {
 		if _, err := parseConfig(args); err == nil {
@@ -356,6 +371,112 @@ func TestRun_StartsServesAndShutsDownGracefully(t *testing.T) {
 			t.Fatalf("run() returned error on shutdown: %v", runErr)
 		}
 	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for graceful shutdown")
+	}
+}
+
+func TestRun_ReconcilerLifecycleAndGracefulShutdown(t *testing.T) {
+	cfg, err := parseConfig([]string{
+		"--grpc-addr=127.0.0.1:0",
+		"--metrics-addr=127.0.0.1:0",
+		"--solver-addr=127.0.0.1:1",
+		"--dry-run-submit=true",
+		"--reconcile-interval=20ms",
+	})
+	if err != nil {
+		t.Fatalf("parseConfig() error = %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	type addrs struct {
+		grpc    string
+		metrics string
+	}
+	readyCh := make(chan addrs, 1)
+	errCh := make(chan error, 1)
+
+	go func() {
+		errCh <- runWithDeps(ctx, cfg, runDeps{
+			store:          store.NewMemoryStore(),
+			gh:             github.NewFakeClient(),
+			hydrateTimeout: time.Second,
+		}, func(grpcAddr, metricsAddr string) {
+			readyCh <- addrs{grpc: grpcAddr, metrics: metricsAddr}
+		})
+	}()
+
+	var bound addrs
+	select {
+	case bound = <-readyCh:
+	case runErr := <-errCh:
+		t.Fatalf("runWithDeps() exited prematurely: %v", runErr)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for controller startup")
+	}
+
+	httpClient := &http.Client{Timeout: 3 * time.Second}
+	defer httpClient.CloseIdleConnections()
+
+	metricsResp, err := httpClient.Get("http://" + bound.metrics + "/metrics")
+	if err != nil {
+		t.Fatalf("GET /metrics error = %v", err)
+	}
+	metricsBody, err := io.ReadAll(metricsResp.Body)
+	_ = metricsResp.Body.Close()
+	if err != nil {
+		t.Fatalf("reading /metrics body error = %v", err)
+	}
+	if metricsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want 200", metricsResp.StatusCode)
+	}
+	if !strings.Contains(string(metricsBody), "aoc_agentic_active_issue_age_seconds 0") {
+		t.Fatalf("/metrics missing aoc_agentic_active_issue_age_seconds 0:\n%s", string(metricsBody))
+	}
+
+	conn, err := grpc.NewClient(bound.grpc, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc.NewClient() error = %v", err)
+	}
+	client := pb.NewControllerServiceClient(conn)
+	callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer callCancel()
+
+	stResp, err := client.GetStatus(callCtx, &pb.GetStatusRequest{})
+	if err != nil {
+		_ = conn.Close()
+		t.Fatalf("GetStatus() error = %v", err)
+	}
+	if !stResp.GetDryRunSubmit() {
+		_ = conn.Close()
+		t.Fatalf("GetStatus().DryRunSubmit = false, want true")
+	}
+	if stResp.GetActiveIssue() == nil || stResp.GetActiveIssue().GetHasActive() {
+		_ = conn.Close()
+		t.Fatalf("GetStatus().ActiveIssue = %+v, want non-nil inactive", stResp.GetActiveIssue())
+	}
+
+	_, err = client.PostNextProblem(callCtx, &pb.PostNextProblemRequest{})
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.FailedPrecondition {
+		_ = conn.Close()
+		t.Fatalf("PostNextProblem() err = %v, want FailedPrecondition (session unconfigured)", err)
+	}
+
+	_ = conn.Close()
+	httpClient.CloseIdleConnections()
+
+	// Allow periodic reconciler ticks to execute under -race before canceling.
+	time.Sleep(60 * time.Millisecond)
+
+	cancel()
+	select {
+	case runErr := <-errCh:
+		if runErr != nil {
+			t.Fatalf("runWithDeps() returned error on shutdown: %v", runErr)
+		}
+	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for graceful shutdown")
 	}
 }

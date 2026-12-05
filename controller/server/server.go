@@ -27,6 +27,13 @@ import (
 // DefaultSolveTimeout is the default deadline applied to SolvePuzzle RPCs.
 const DefaultSolveTimeout = 60 * time.Second
 
+// Reconciler is the narrow subset of controller/reconciler.Reconciler
+// required by Server for PostNextProblem and expanded GetStatus RPCs.
+type Reconciler interface {
+	PostNextProblem(ctx context.Context) (*pb.PostNextProblemResponse, error)
+	Status() (active *pb.ActiveIssueStatus, dryRun bool, nextSubmitAllowedUnix int64)
+}
+
 // Option configures optional Server dependencies.
 type Option func(*Server)
 
@@ -38,13 +45,23 @@ func WithVault(mgr *vault.Manager) Option {
 	}
 }
 
+// WithReconciler attaches a Reconciler to Server for PostNextProblem and expanded
+// GetStatus RPCs.
+func WithReconciler(r Reconciler) Option {
+	return func(s *Server) {
+		s.reconciler = r
+	}
+}
+
 // Server implements pb.ControllerServiceServer backed by an in-memory solver
-// state tracker, a SolverClient, and an optional AoC vault Manager.
+// state tracker, a SolverClient, an optional AoC vault Manager, and an optional
+// Reconciler.
 type Server struct {
 	pb.UnimplementedControllerServiceServer
 	tracker      *state.Tracker
 	solver       solverclient.SolverClient
 	vault        *vault.Manager
+	reconciler   Reconciler
 	solveTimeout time.Duration
 }
 
@@ -134,6 +151,41 @@ func (s *Server) GetStatus(ctx context.Context, req *pb.GetStatusRequest) (*pb.G
 		}
 	}
 
+	if s.reconciler != nil {
+		active, dryRun, nextSubmitAllowedUnix := s.reconciler.Status()
+		resp.ActiveIssue = active
+		resp.DryRunSubmit = dryRun
+		resp.NextSubmitAllowedUnix = nextSubmitAllowedUnix
+	}
+
+	return resp, nil
+}
+
+// PostNextProblem triggers puzzle issue creation or final-day Part 2 auto-claim
+// via the configured Reconciler.
+func (s *Server) PostNextProblem(ctx context.Context, _ *pb.PostNextProblemRequest) (*pb.PostNextProblemResponse, error) {
+	if s.reconciler == nil {
+		return nil, status.Error(codes.FailedPrecondition, "reconciler is not configured")
+	}
+
+	resp, err := s.reconciler.PostNextProblem(ctx)
+	if err != nil {
+		switch {
+		case errors.Is(err, context.Canceled):
+			return nil, status.Error(codes.Canceled, err.Error())
+		case errors.Is(err, context.DeadlineExceeded):
+			return nil, status.Error(codes.DeadlineExceeded, err.Error())
+		case errors.Is(err, vault.ErrSessionUnconfigured),
+			errors.Is(err, vault.ErrSessionExpired),
+			errors.Is(err, aoc.ErrAuthExpired):
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		default:
+			return nil, status.Errorf(codes.Unavailable, "post next problem unavailable: %v", err)
+		}
+	}
+	if resp == nil {
+		return &pb.PostNextProblemResponse{}, nil
+	}
 	return resp, nil
 }
 
@@ -281,7 +333,9 @@ func (s *Server) SolvePuzzle(ctx context.Context, req *pb.SolvePuzzleRequest) (*
 }
 
 type httpConfig struct {
-	aocProvider metrics.AoCMetricsProvider
+	aocProvider        metrics.AoCMetricsProvider
+	reconcilerProvider metrics.ReconcilerMetricsProvider
+	recorder           *metrics.Recorder
 }
 
 // HTTPOption configures optional dependencies for NewHTTPHandler.
@@ -291,6 +345,20 @@ type HTTPOption func(*httpConfig)
 func WithAoCMetricsProvider(p metrics.AoCMetricsProvider) HTTPOption {
 	return func(cfg *httpConfig) {
 		cfg.aocProvider = p
+	}
+}
+
+// WithHTTPReconciler wires a ReconcilerMetricsProvider into the HTTP /metrics collector.
+func WithHTTPReconciler(p metrics.ReconcilerMetricsProvider) HTTPOption {
+	return func(cfg *httpConfig) {
+		cfg.reconcilerProvider = p
+	}
+}
+
+// WithMetricsRecorder registers a metrics.Recorder on the HTTP /metrics registry.
+func WithMetricsRecorder(r *metrics.Recorder) HTTPOption {
+	return func(cfg *httpConfig) {
+		cfg.recorder = r
 	}
 }
 
@@ -321,7 +389,15 @@ func NewHTTPHandler(tracker *state.Tracker, controllerVersion string, opts ...HT
 	}
 
 	reg := prometheus.NewRegistry()
-	reg.MustRegister(metrics.NewCollector(tracker, controllerVersion, metrics.WithAoCMetricsProvider(cfg.aocProvider)))
+	reg.MustRegister(metrics.NewCollector(
+		tracker,
+		controllerVersion,
+		metrics.WithAoCMetricsProvider(cfg.aocProvider),
+		metrics.WithReconcilerMetricsProvider(cfg.reconcilerProvider),
+	))
+	if cfg.recorder != nil {
+		reg.MustRegister(cfg.recorder)
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))

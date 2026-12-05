@@ -24,6 +24,8 @@ spec:
           image: ghcr.io/brotherlogic/adventofcode-agentic-controller:0.1.0 # {"$imagepolicy": "flux-system:adventofcode-agentic-controller"}
           args:
             - --solver-addr=solver:50052
+            - --dry-run-submit=true
+            - --reconcile-interval=30s
           ports:
             - name: grpc
               containerPort: 50051
