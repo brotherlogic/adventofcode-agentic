@@ -167,3 +167,60 @@ func TestFakeClientConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestFakeClientAssignees(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := NewFakeClient()
+
+	inputAssignees := []string{"brotherlogic-automation", "octocat", "brotherlogic-automation"}
+	id, err := c.CreateIssue(ctx, CreateIssueRequest{
+		Title:     "Solve 2015 Day 1 Part 1",
+		Body:      "Metadata only",
+		Labels:    []string{"seraphine-solver"},
+		Assignees: inputAssignees,
+	})
+	if err != nil {
+		t.Fatalf("CreateIssue failed: %v", err)
+	}
+
+	// Mutating the caller's slice after CreateIssue must not affect stored state.
+	inputAssignees[0] = "caller-mutated"
+
+	want := []string{"brotherlogic-automation", "octocat"}
+	iss, err := c.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatalf("GetIssue failed: %v", err)
+	}
+	if !reflect.DeepEqual(iss.Assignees, want) {
+		t.Fatalf("GetIssue Assignees = %v, want %v", iss.Assignees, want)
+	}
+
+	// Mutating the slice returned by GetIssue must not affect internal state.
+	iss.Assignees[0] = "mutated-from-get"
+	iss2, err := c.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatalf("GetIssue after mutation failed: %v", err)
+	}
+	if !reflect.DeepEqual(iss2.Assignees, want) {
+		t.Fatalf("GetIssue after mutation Assignees = %v, want %v", iss2.Assignees, want)
+	}
+
+	open, err := c.ListOpenIssues(ctx)
+	if err != nil {
+		t.Fatalf("ListOpenIssues failed: %v", err)
+	}
+	if len(open) != 1 || !reflect.DeepEqual(open[0].Assignees, want) {
+		t.Fatalf("ListOpenIssues Assignees = %+v, want %v", open, want)
+	}
+
+	// Mutating the slice returned by ListOpenIssues must not affect internal state.
+	open[0].Assignees[0] = "mutated-from-list"
+	open2, err := c.ListOpenIssues(ctx)
+	if err != nil {
+		t.Fatalf("ListOpenIssues after mutation failed: %v", err)
+	}
+	if len(open2) != 1 || !reflect.DeepEqual(open2[0].Assignees, want) {
+		t.Fatalf("ListOpenIssues after mutation Assignees = %+v, want %v", open2, want)
+	}
+}

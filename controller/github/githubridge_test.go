@@ -15,9 +15,10 @@ import (
 
 type mockGithubridgeClient struct {
 	ghbclient.GithubridgeClient
-	nextID   int64
-	issues   map[int64]*ghbpb.GithubIssue
-	comments map[int64][]string
+	nextID      int64
+	issues      map[int64]*ghbpb.GithubIssue
+	comments    map[int64][]string
+	addLabelErr error
 }
 
 func newMockGithubridgeClient() *mockGithubridgeClient {
@@ -64,6 +65,9 @@ func (m *mockGithubridgeClient) CommentOnIssue(_ context.Context, req *ghbpb.Com
 }
 
 func (m *mockGithubridgeClient) AddLabel(_ context.Context, req *ghbpb.AddLabelRequest) (*ghbpb.AddLabelResponse, error) {
+	if m.addLabelErr != nil {
+		return nil, m.addLabelErr
+	}
 	id := int64(req.GetId())
 	iss, ok := m.issues[id]
 	if !ok {
@@ -188,5 +192,83 @@ func TestGithubridgeLazyDialAndMethods(t *testing.T) {
 
 	if got := dialCount.Load(); got != 1 {
 		t.Fatalf("dialCount after all RPCs = %d, want 1", got)
+	}
+}
+
+func TestGithubridgeCreateIssueAssigneesNoOp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	adapter := NewGithubridge(newMockGithubridgeClient(), "brotherlogic", "adventofcode-agentic", "aoc-controller")
+	id, err := adapter.CreateIssue(ctx, CreateIssueRequest{
+		Title:     "Solve 2015 Day 1 Part 1",
+		Body:      "Metadata only",
+		Labels:    []string{"seraphine-solver"},
+		Assignees: []string{"brotherlogic-automation"},
+	})
+	if err != nil {
+		t.Fatalf("CreateIssue with Assignees failed: %v", err)
+	}
+	if id == 0 {
+		t.Fatalf("CreateIssue returned id = 0, want non-zero")
+	}
+
+	iss, err := adapter.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatalf("GetIssue failed: %v", err)
+	}
+	if iss.Title != "Solve 2015 Day 1 Part 1" || iss.State != IssueStateOpen {
+		t.Fatalf("GetIssue = %+v, want open issue with expected title", iss)
+	}
+	if !reflect.DeepEqual(iss.Labels, []string{"seraphine-solver"}) {
+		t.Fatalf("Labels = %v, want [seraphine-solver]", iss.Labels)
+	}
+}
+
+func TestGithubridgeCreateIssuePartialAddLabelFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	mock := newMockGithubridgeClient()
+	mock.addLabelErr = status.Error(codes.Unavailable, "transient label failure")
+	adapter := NewGithubridge(mock, "brotherlogic", "adventofcode-agentic", "aoc-controller")
+
+	id, err := adapter.CreateIssue(ctx, CreateIssueRequest{
+		Title:     "Solve 2015 Day 1 Part 1",
+		Body:      "Metadata only",
+		Labels:    []string{"seraphine-solver"},
+		Assignees: []string{"brotherlogic-automation"},
+	})
+	if err == nil {
+		t.Fatalf("CreateIssue err = nil, want non-nil error")
+	}
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("CreateIssue status code = %v, want Unavailable", status.Code(err))
+	}
+	if id == 0 {
+		t.Fatalf("CreateIssue returned id = 0 on partial AddLabel failure, want non-zero")
+	}
+
+	// Verify the issue exists and retrying AddLabel succeeds without creating a duplicate.
+	mock.addLabelErr = nil
+	iss, err := adapter.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatalf("GetIssue after partial failure failed: %v", err)
+	}
+	if iss.Title != "Solve 2015 Day 1 Part 1" {
+		t.Fatalf("Title = %q, want %q", iss.Title, "Solve 2015 Day 1 Part 1")
+	}
+	if len(iss.Labels) != 0 {
+		t.Fatalf("Labels = %v, want empty before retry", iss.Labels)
+	}
+	if err := adapter.AddLabel(ctx, id, "seraphine-solver"); err != nil {
+		t.Fatalf("retry AddLabel failed: %v", err)
+	}
+	iss, err = adapter.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatalf("GetIssue after retry AddLabel failed: %v", err)
+	}
+	if !reflect.DeepEqual(iss.Labels, []string{"seraphine-solver"}) {
+		t.Fatalf("Labels after retry = %v, want [seraphine-solver]", iss.Labels)
 	}
 }

@@ -85,6 +85,15 @@ func mapIssueState(s ghbpb.IssueState) IssueState {
 }
 
 // CreateIssue creates an issue in GitHub via githubridge and applies any initial labels.
+//
+// Note on Assignees: brotherlogic/githubridge (v0.2875.0) does not expose an
+// assignee field or RPC, so req.Assignees is intentionally a no-op in
+// GithubridgeAdapter for M3 (tracked for brotherlogic/githubridge prior to M5).
+//
+// Partial failure semantics: if c.CreateIssue succeeds and a subsequent
+// c.AddLabel call fails transiently, CreateIssue returns (id, err) with the
+// non-zero issue ID so the reconciler can persist/adopt id and retry labeling
+// without creating duplicate issues.
 func (a *GithubridgeAdapter) CreateIssue(ctx context.Context, req CreateIssueRequest) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err

@@ -29,6 +29,7 @@ func cloneIssue(iss *Issue) *Issue {
 	}
 	cp := *iss
 	cp.Labels = append([]string(nil), iss.Labels...)
+	cp.Assignees = append([]string(nil), iss.Assignees...)
 	cp.Comments = append([]Comment(nil), iss.Comments...)
 	return &cp
 }
@@ -43,7 +44,7 @@ func dedupStrings(in []string) []string {
 	return out
 }
 
-// CreateIssue creates a new open issue with deduplicated labels and returns its number.
+// CreateIssue creates a new open issue with deduplicated labels and assignees and returns its number.
 func (f *FakeClient) CreateIssue(ctx context.Context, req CreateIssueRequest) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -59,6 +60,7 @@ func (f *FakeClient) CreateIssue(ctx context.Context, req CreateIssueRequest) (i
 		Body:         req.Body,
 		State:        IssueStateOpen,
 		Labels:       dedupStrings(req.Labels),
+		Assignees:    dedupStrings(req.Assignees),
 		OpenedAtUnix: time.Now().Unix(),
 	}
 	return num, nil

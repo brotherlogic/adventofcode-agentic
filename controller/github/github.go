@@ -31,15 +31,17 @@ type Issue struct {
 	Body         string
 	State        IssueState
 	Labels       []string
+	Assignees    []string
 	Comments     []Comment
 	OpenedAtUnix int64
 }
 
 // CreateIssueRequest holds metadata needed to open a new issue.
 type CreateIssueRequest struct {
-	Title  string
-	Body   string
-	Labels []string
+	Title     string
+	Body      string
+	Labels    []string
+	Assignees []string
 }
 
 // GitHubClient is the narrow GitHub boundary used by the controller.
