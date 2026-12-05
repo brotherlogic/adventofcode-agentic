@@ -94,7 +94,7 @@ Controller and Go Super Solver running live in the `adventofcode-agentic` namesp
 **Depends on:** M1
 
 ### Scope
-- [ ] Implement `controller/aoc` HTTP client:
+- [x] Implement `controller/aoc` HTTP client:
   - Custom `User-Agent` identifying `github.com/brotherlogic/adventofcode-agentic` and maintainer contact.
   - Centralized rate limiter enforcing minimum spacing between all outbound AoC HTTP requests, persisted in `pstore` (`adventofcode-agentic/aoc/throttle`).
   - HTML parsers unit-tested against recorded AoC HTML fixtures:
@@ -102,12 +102,12 @@ Controller and Go Super Solver running live in the `adventofcode-agentic` namesp
     - `/{year}/day/{day}` puzzle prose extraction (separating Part 1 and Part 2 article text cleanly).
     - `/{year}/day/{day}/input` raw input retrieval.
     - Auth-expiry detection (`AUTH_EXPIRED` on login redirect / unauthenticated pages).
-- [ ] Implement write-once `pstore` caching for puzzle specs (`spec/{Y}-{D}-{P}`) and real puzzle inputs (`input/{Y}-{D}`), plus lazily synced calendar cache (`calendar/{Y}`).
-- [ ] Implement eligible next-puzzle selector:
+- [x] Implement write-once `pstore` caching for puzzle specs (`spec/{Y}-{D}-{P}`) and real puzzle inputs (`input/{Y}-{D}`), plus lazily synced calendar cache (`calendar/{Y}`).
+- [x] Implement eligible next-puzzle selector:
   - Oldest-first (`2015 Day 1 Part 1 → present`), strictly Part 1 before Part 2, skipping parked `stuck` puzzles.
   - Hard **24-hour release buffer** in `America/New_York` time (never selects current day in December).
-- [ ] Implement `GetPuzzleSpec` RPC + `aocctl spec --year Y --day D --part P` (strictly serving puzzle prose ONLY — zero external RPC for real puzzle inputs).
-- [ ] Implement `SetCookie` RPC + `aocctl cookie <session>` + expired-cookie circuit breaker:
+- [x] Implement `GetPuzzleSpec` RPC + `aocctl spec --year Y --day D --part P` (strictly serving puzzle prose ONLY — zero external RPC for real puzzle inputs).
+- [x] Implement `SetCookie` RPC + `aocctl cookie <session>` + expired-cookie circuit breaker:
   - On `AUTH_EXPIRED`, immediately halt outbound AoC HTTP calls, set `aoc_session_valid=0`, and open a single operational GitHub issue (`Refresh AoC session cookie`, with **no** `seraphine-*` label).
   - On valid `SetCookie`, validate session, restore `aoc_session_valid=1`, resume AoC calls, and auto-close the alert issue.
 
