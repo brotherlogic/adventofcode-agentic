@@ -543,17 +543,24 @@ func (m *Manager) syncCalendarsFromEvents(ctx context.Context, session string, e
 			nextCal.LastSyncedUnix = nowUnix
 		}
 
-		encoded, err := proto.Marshal(nextCal)
-		if err != nil {
-			return fmt.Errorf("%w: marshal calendar %d: %v", ErrStorageUnavailable, y, err)
-		}
-		if err := m.store.Write(ctx, KeyCalendar(y), encoded); err != nil {
-			return fmt.Errorf("%w: write calendar %d: %v", ErrStorageUnavailable, y, err)
+		if err := m.writeCalendar(ctx, y, nextCal); err != nil {
+			return err
 		}
 
 		m.mu.Lock()
 		m.calendars[y] = nextCal
 		m.mu.Unlock()
+	}
+	return nil
+}
+
+func (m *Manager) writeCalendar(ctx context.Context, year int32, cal *pb.StoredStarCalendar) error {
+	encoded, err := proto.Marshal(cal)
+	if err != nil {
+		return fmt.Errorf("%w: marshal calendar %d: %v", ErrStorageUnavailable, year, err)
+	}
+	if err := m.store.Write(ctx, KeyCalendar(year), encoded); err != nil {
+		return fmt.Errorf("%w: write calendar %d: %v", ErrStorageUnavailable, year, err)
 	}
 	return nil
 }
@@ -595,36 +602,8 @@ func (m *Manager) Status(ctx context.Context, forceSync bool) (*VaultStatus, err
 		return nil, err
 	}
 
-	m.mu.RLock()
-	isValid := m.cookieState.GetState() == pb.SessionState_SESSION_STATE_VALID
-	hasSynced := false
-	for _, cal := range m.calendars {
-		if cal.GetLastSyncedUnix() > 0 {
-			hasSynced = true
-			break
-		}
-	}
-	m.mu.RUnlock()
-
-	if isValid && (forceSync || !hasSynced) {
-		_, syncErr := m.flight.Do(ctx, "calendar-sync", func(fctx context.Context) (any, error) {
-			session, err := m.activeSession()
-			if err != nil {
-				return nil, nil
-			}
-			events, err := m.aoc.FetchEvents(fctx, session)
-			if err != nil {
-				if errors.Is(err, aoc.ErrAuthExpired) {
-					m.tripCircuitBreaker(fctx)
-					return nil, ErrSessionExpired
-				}
-				return nil, err
-			}
-			return nil, m.syncCalendarsFromEvents(fctx, session, events)
-		})
-		if syncErr != nil && forceSync {
-			return nil, syncErr
-		}
+	if syncErr := m.syncCalendarsIfNeeded(ctx, forceSync); syncErr != nil && forceSync {
+		return nil, syncErr
 	}
 
 	m.mu.RLock()
@@ -639,6 +618,177 @@ func (m *Manager) Status(ctx context.Context, forceSync bool) (*VaultStatus, err
 		Stars:      starSummary,
 		NextPuzzle: nextPuzzle,
 	}, nil
+}
+
+func (m *Manager) syncCalendarsIfNeeded(ctx context.Context, forceSync bool) error {
+	m.mu.RLock()
+	isValid := m.cookieState.GetState() == pb.SessionState_SESSION_STATE_VALID
+	hasSynced := false
+	for _, cal := range m.calendars {
+		if cal.GetLastSyncedUnix() > 0 {
+			hasSynced = true
+			break
+		}
+	}
+	m.mu.RUnlock()
+
+	if !isValid || (!forceSync && hasSynced) {
+		return nil
+	}
+
+	_, syncErr := m.flight.Do(ctx, "calendar-sync", func(fctx context.Context) (any, error) {
+		session, err := m.activeSession()
+		if err != nil {
+			return nil, nil
+		}
+		events, err := m.aoc.FetchEvents(fctx, session)
+		if err != nil {
+			if errors.Is(err, aoc.ErrAuthExpired) {
+				m.tripCircuitBreaker(fctx)
+				return nil, ErrSessionExpired
+			}
+			return nil, err
+		}
+		return nil, m.syncCalendarsFromEvents(fctx, session, events)
+	})
+	return syncErr
+}
+
+// NextEligiblePuzzle ensures hydration (and performs an initial coalesced star sync
+// when the session is VALID and no calendar has synced yet), returning the next
+// eligible puzzle (if any), current SessionState, and reason string.
+func (m *Manager) NextEligiblePuzzle(ctx context.Context) (*pb.PuzzleKey, pb.SessionState, string, error) {
+	if err := m.ensureHydrated(ctx); err != nil {
+		return nil, pb.SessionState_SESSION_STATE_UNCONFIGURED, "", err
+	}
+
+	if syncErr := m.syncCalendarsIfNeeded(ctx, false); syncErr != nil && !errors.Is(syncErr, ErrSessionExpired) {
+		m.mu.RLock()
+		state := m.sessionStatusLocked().GetState()
+		m.mu.RUnlock()
+		return nil, state, "", syncErr
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	state := m.sessionStatusLocked().GetState()
+	next := m.nextPuzzleStatusLocked()
+	return next.GetPuzzle(), state, next.GetReason(), nil
+}
+
+// IsPuzzleSolved reports whether the cached star calendar records (year, day, part) as solved.
+func (m *Manager) IsPuzzleSolved(year, day, part int32) bool {
+	if err := puzzle.ValidateAoCKey(year, day, part); err != nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.calendars[year].GetDayStars()[day] >= part
+}
+
+// SubmitAnswer validates coordinates, ensures hydration and an active session,
+// submits the answer to AoC, and trips the circuit breaker on expired auth.
+func (m *Manager) SubmitAnswer(ctx context.Context, year, day, part int32, answer string) (*aoc.SubmitResult, error) {
+	if err := puzzle.ValidateAoCKey(year, day, part); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidPuzzleKey, err)
+	}
+	if err := m.ensureHydrated(ctx); err != nil {
+		return nil, err
+	}
+	session, err := m.activeSession()
+	if err != nil {
+		return nil, err
+	}
+
+	res, err := m.aoc.SubmitAnswer(ctx, session, year, day, part, answer)
+	if err != nil {
+		if errors.Is(err, aoc.ErrAuthExpired) {
+			m.tripCircuitBreaker(ctx)
+			return nil, ErrSessionExpired
+		}
+		return nil, err
+	}
+	if res != nil && res.Outcome == aoc.OutcomeAuthExpired {
+		m.tripCircuitBreaker(ctx)
+		return nil, ErrSessionExpired
+	}
+	return res, nil
+}
+
+// RecordSolvedStar records a newly earned star for (year, day, part), persists the
+// updated calendar to pstore, and updates the in-memory calendar immediately.
+func (m *Manager) RecordSolvedStar(ctx context.Context, year, day, part int32) error {
+	if err := puzzle.ValidateAoCKey(year, day, part); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidPuzzleKey, err)
+	}
+	if m.store == nil {
+		return ErrStorageUnavailable
+	}
+	if err := m.ensureHydrated(ctx); err != nil {
+		return err
+	}
+
+	m.mu.RLock()
+	dayStars := maps.Clone(m.calendars[year].GetDayStars())
+	m.mu.RUnlock()
+	if dayStars == nil {
+		dayStars = make(map[int32]int32)
+	}
+	if part > dayStars[day] {
+		dayStars[day] = part
+	}
+
+	nextCal := buildStoredCalendar(year, dayStars, m.now().Unix())
+	if err := m.writeCalendar(ctx, year, nextCal); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	m.calendars[year] = nextCal
+	m.mu.Unlock()
+	return nil
+}
+
+// ResyncYear fetches the star calendar for year from AoC, persists it to pstore,
+// and updates the in-memory calendar.
+func (m *Manager) ResyncYear(ctx context.Context, year int32) error {
+	if puzzle.DaysInYear(year) <= 0 {
+		return fmt.Errorf("%w: unsupported year %d", ErrInvalidPuzzleKey, year)
+	}
+	if m.store == nil {
+		return ErrStorageUnavailable
+	}
+	if err := m.ensureHydrated(ctx); err != nil {
+		return err
+	}
+	session, err := m.activeSession()
+	if err != nil {
+		return err
+	}
+
+	fetched, err := m.aoc.FetchStars(ctx, session, year)
+	if err != nil {
+		if errors.Is(err, aoc.ErrAuthExpired) {
+			m.tripCircuitBreaker(ctx)
+			return ErrSessionExpired
+		}
+		return err
+	}
+
+	var dayMap map[int32]int32
+	if fetched != nil {
+		dayMap = fetched.Stars
+	}
+	nextCal := buildStoredCalendar(year, dayMap, m.now().Unix())
+	if err := m.writeCalendar(ctx, year, nextCal); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	m.calendars[year] = nextCal
+	m.mu.Unlock()
+	return nil
 }
 
 func (m *Manager) tripCircuitBreaker(ctx context.Context) {

@@ -14,6 +14,12 @@ const (
 	// KeyStuck stores the serialized StoredStuckMap in pstore.
 	KeyStuck = "adventofcode-agentic/state/stuck"
 
+	// KeyActiveIssue stores the serialized StoredActiveIssue in pstore.
+	KeyActiveIssue = "adventofcode-agentic/state/active_issue"
+
+	// KeySolutions stores the serialized StoredSolutionsMap in pstore.
+	KeySolutions = "adventofcode-agentic/state/solutions"
+
 	// AlertIssueTitle is the canonical GitHub alert issue title for expired cookies.
 	AlertIssueTitle = "Refresh AoC session cookie"
 )
