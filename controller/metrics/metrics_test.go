@@ -3,6 +3,7 @@ package metrics
 import (
 	"fmt"
 	"maps"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -432,6 +433,382 @@ func TestCollector_AoCMetrics_ConcurrentScrapes(t *testing.T) {
 						},
 					})
 				} else {
+					if _, err := reg.Gather(); err != nil {
+						t.Errorf("concurrent Gather() error = %v", err)
+					}
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+type fakeReconcilerMetricsProvider struct {
+	mu   sync.RWMutex
+	snap ReconcilerMetricsSnapshot
+}
+
+func (f *fakeReconcilerMetricsProvider) Set(snap ReconcilerMetricsSnapshot) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.snap = snap
+}
+
+func (f *fakeReconcilerMetricsProvider) ReconcilerMetricsSnapshot() ReconcilerMetricsSnapshot {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.snap
+}
+
+func TestCollector_ActiveIssueAge_NilProviderAndInactive(t *testing.T) {
+	clk := newTestClock(time.Unix(1700000000, 0).UTC())
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, clk.Now)
+
+	for _, tc := range []struct {
+		name string
+		coll *Collector
+	}{
+		{
+			name: "default_no_provider",
+			coll: NewCollector(tracker, "v1.0.0"),
+		},
+		{
+			name: "explicit_nil_provider",
+			coll: NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(nil)),
+		},
+		{
+			name: "inactive_ignores_positive_age",
+			coll: NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(
+				ReconcilerMetricsProviderFunc(func() ReconcilerMetricsSnapshot {
+					return ReconcilerMetricsSnapshot{
+						HasActiveIssue:        false,
+						ActiveIssueAgeSeconds: 120,
+					}
+				}),
+			)),
+		},
+		{
+			name: "active_negative_age_clamped",
+			coll: NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(
+				ReconcilerMetricsProviderFunc(func() ReconcilerMetricsSnapshot {
+					return ReconcilerMetricsSnapshot{
+						HasActiveIssue:        true,
+						ActiveIssueAgeSeconds: -5,
+					}
+				}),
+			)),
+		},
+		{
+			name: "active_nan_age_clamped",
+			coll: NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(
+				ReconcilerMetricsProviderFunc(func() ReconcilerMetricsSnapshot {
+					return ReconcilerMetricsSnapshot{
+						HasActiveIssue:        true,
+						ActiveIssueAgeSeconds: math.NaN(),
+					}
+				}),
+			)),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			if err := reg.Register(tc.coll); err != nil {
+				t.Fatalf("Register() error = %v", err)
+			}
+			families, err := reg.Gather()
+			if err != nil {
+				t.Fatalf("Gather() error = %v", err)
+			}
+			assertSingleGauge(t, families, "aoc_agentic_active_issue_age_seconds", 0)
+		})
+	}
+}
+
+func TestCollector_ActiveIssueAge_ActiveAndTransitions(t *testing.T) {
+	clk := newTestClock(time.Unix(1700000000, 0).UTC())
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, clk.Now)
+	provider := &fakeReconcilerMetricsProvider{}
+	provider.Set(ReconcilerMetricsSnapshot{
+		HasActiveIssue:        true,
+		ActiveIssueAgeSeconds: 42.5,
+	})
+
+	collector := NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(provider))
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(collector); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather() error = %v", err)
+	}
+	assertSingleGauge(t, families, "aoc_agentic_active_issue_age_seconds", 42.5)
+
+	mf := findMetricFamily(t, families, "aoc_agentic_active_issue_age_seconds")
+	if mf == nil {
+		t.Fatalf("expected aoc_agentic_active_issue_age_seconds metric family")
+	}
+
+	// Transition to larger age.
+	provider.Set(ReconcilerMetricsSnapshot{
+		HasActiveIssue:        true,
+		ActiveIssueAgeSeconds: 180,
+	})
+	expectedActive := fmt.Sprintf(`
+# HELP %s %s
+# TYPE %s gauge
+aoc_agentic_active_issue_age_seconds 180
+`, "aoc_agentic_active_issue_age_seconds", mf.GetHelp(), "aoc_agentic_active_issue_age_seconds")
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(expectedActive), "aoc_agentic_active_issue_age_seconds"); err != nil {
+		t.Fatalf("GatherAndCompare(active) error = %v", err)
+	}
+
+	// Transition back to inactive.
+	provider.Set(ReconcilerMetricsSnapshot{
+		HasActiveIssue:        false,
+		ActiveIssueAgeSeconds: 0,
+	})
+	expectedInactive := fmt.Sprintf(`
+# HELP %s %s
+# TYPE %s gauge
+aoc_agentic_active_issue_age_seconds 0
+`, "aoc_agentic_active_issue_age_seconds", mf.GetHelp(), "aoc_agentic_active_issue_age_seconds")
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(expectedInactive), "aoc_agentic_active_issue_age_seconds"); err != nil {
+		t.Fatalf("GatherAndCompare(inactive) error = %v", err)
+	}
+
+	// Also verify ReconcilerMetricsProviderFunc directly.
+	fnReg := prometheus.NewRegistry()
+	fnColl := NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(
+		ReconcilerMetricsProviderFunc(func() ReconcilerMetricsSnapshot {
+			return ReconcilerMetricsSnapshot{
+				HasActiveIssue:        true,
+				ActiveIssueAgeSeconds: 7.25,
+			}
+		}),
+	))
+	if err := fnReg.Register(fnColl); err != nil {
+		t.Fatalf("Register(fnColl) error = %v", err)
+	}
+	fnFamilies, err := fnReg.Gather()
+	if err != nil {
+		t.Fatalf("Gather(fnColl) error = %v", err)
+	}
+	assertSingleGauge(t, fnFamilies, "aoc_agentic_active_issue_age_seconds", 7.25)
+}
+
+func TestRecorder_SubmissionsAndSolveDuration(t *testing.T) {
+	if SolveResultOK != "ok" {
+		t.Fatalf("SolveResultOK = %q, want %q", SolveResultOK, "ok")
+	}
+	if SolveResultError != "error" {
+		t.Fatalf("SolveResultError = %q, want %q", SolveResultError, "error")
+	}
+	if SolveResultTimeout != "timeout" {
+		t.Fatalf("SolveResultTimeout = %q, want %q", SolveResultTimeout, "timeout")
+	}
+	if SolveResultEmptyAnswer != "empty_answer" {
+		t.Fatalf("SolveResultEmptyAnswer = %q, want %q", SolveResultEmptyAnswer, "empty_answer")
+	}
+
+	rec := NewRecorder()
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(rec); err != nil {
+		t.Fatalf("Register(rec) error = %v", err)
+	}
+
+	rec.RecordSubmission("correct")
+	rec.RecordSubmission("correct")
+	rec.RecordSubmission("wrong")
+	rec.RecordSubmission("   ")
+
+	rec.ObserveSolveDuration(SolveResultOK, 12*time.Millisecond)
+	rec.ObserveSolveDuration(SolveResultOK, 1500*time.Millisecond)
+	rec.ObserveSolveDuration(SolveResultTimeout, 60*time.Second)
+	rec.ObserveSolveDuration(SolveResultEmptyAnswer, 500*time.Microsecond)
+	rec.ObserveSolveDuration(SolveResultError, -5*time.Millisecond)
+	rec.ObserveSolveDuration(" ", 10*time.Millisecond)
+
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather() error = %v", err)
+	}
+
+	subMF := findMetricFamily(t, families, "aoc_agentic_submissions_total")
+	if subMF == nil {
+		t.Fatalf("metric family aoc_agentic_submissions_total not found")
+	}
+	wantSubmissions := map[string]float64{
+		"correct": 2,
+		"wrong":   1,
+		"unknown": 1,
+	}
+	if len(subMF.GetMetric()) != len(wantSubmissions) {
+		t.Fatalf("submissions series count = %d, want %d", len(subMF.GetMetric()), len(wantSubmissions))
+	}
+	for _, m := range subMF.GetMetric() {
+		var outcome string
+		for _, lp := range m.GetLabel() {
+			if lp.GetName() == "outcome" {
+				outcome = lp.GetValue()
+			}
+		}
+		want, ok := wantSubmissions[outcome]
+		if !ok {
+			t.Fatalf("unexpected submission outcome label %q", outcome)
+		}
+		if got := m.GetCounter().GetValue(); got != want {
+			t.Fatalf("aoc_agentic_submissions_total{outcome=%q} = %v, want %v", outcome, got, want)
+		}
+	}
+
+	durMF := findMetricFamily(t, families, "aoc_agentic_solve_duration_ms")
+	if durMF == nil {
+		t.Fatalf("metric family aoc_agentic_solve_duration_ms not found")
+	}
+	wantBuckets := []float64{1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000}
+
+	byResult := make(map[string]*dto.Histogram)
+	for _, m := range durMF.GetMetric() {
+		var res string
+		for _, lp := range m.GetLabel() {
+			if lp.GetName() == "result" {
+				res = lp.GetValue()
+			}
+		}
+		byResult[res] = m.GetHistogram()
+	}
+
+	for _, res := range []string{SolveResultOK, SolveResultTimeout, SolveResultEmptyAnswer, SolveResultError, "unknown"} {
+		h, ok := byResult[res]
+		if !ok {
+			t.Fatalf("missing histogram series for result=%q", res)
+		}
+		if len(h.GetBucket()) != len(wantBuckets) {
+			t.Fatalf("result=%q bucket count = %d, want %d", res, len(h.GetBucket()), len(wantBuckets))
+		}
+		for i, b := range h.GetBucket() {
+			if b.GetUpperBound() != wantBuckets[i] {
+				t.Fatalf("result=%q bucket[%d] upper bound = %v, want %v", res, i, b.GetUpperBound(), wantBuckets[i])
+			}
+		}
+	}
+
+	okHist := byResult[SolveResultOK]
+	if okHist.GetSampleCount() != 2 {
+		t.Fatalf("ok sample count = %d, want 2", okHist.GetSampleCount())
+	}
+	if math.Abs(okHist.GetSampleSum()-1512) > 1e-6 {
+		t.Fatalf("ok sample sum = %v, want 1512", okHist.GetSampleSum())
+	}
+	bucketCount := func(h *dto.Histogram, le float64) uint64 {
+		for _, b := range h.GetBucket() {
+			if b.GetUpperBound() == le {
+				return b.GetCumulativeCount()
+			}
+		}
+		t.Fatalf("bucket le=%v not found", le)
+		return 0
+	}
+	if got := bucketCount(okHist, 10); got != 0 {
+		t.Fatalf("ok bucket le=10 count = %d, want 0", got)
+	}
+	if got := bucketCount(okHist, 25); got != 1 {
+		t.Fatalf("ok bucket le=25 count = %d, want 1", got)
+	}
+	if got := bucketCount(okHist, 1000); got != 1 {
+		t.Fatalf("ok bucket le=1000 count = %d, want 1", got)
+	}
+	if got := bucketCount(okHist, 2500); got != 2 {
+		t.Fatalf("ok bucket le=2500 count = %d, want 2", got)
+	}
+
+	emptyHist := byResult[SolveResultEmptyAnswer]
+	if emptyHist.GetSampleCount() != 1 {
+		t.Fatalf("empty_answer sample count = %d, want 1", emptyHist.GetSampleCount())
+	}
+	if got := bucketCount(emptyHist, 1); got != 1 {
+		t.Fatalf("empty_answer bucket le=1 count = %d, want 1", got)
+	}
+
+	errHist := byResult[SolveResultError]
+	if errHist.GetSampleCount() != 1 || errHist.GetSampleSum() != 0 {
+		t.Fatalf("error histogram count=%d sum=%v, want count=1 sum=0", errHist.GetSampleCount(), errHist.GetSampleSum())
+	}
+}
+
+func TestRecorder_NilAndZeroValueSafe(t *testing.T) {
+	var nilRec *Recorder
+	nilRec.RecordSubmission("correct")
+	nilRec.ObserveSolveDuration(SolveResultOK, 10*time.Millisecond)
+
+	descCh := make(chan *prometheus.Desc, 8)
+	nilRec.Describe(descCh)
+	close(descCh)
+	if len(descCh) != 0 {
+		t.Fatalf("nil Recorder.Describe emitted %d descs, want 0", len(descCh))
+	}
+
+	metricCh := make(chan prometheus.Metric, 8)
+	nilRec.Collect(metricCh)
+	close(metricCh)
+	if len(metricCh) != 0 {
+		t.Fatalf("nil Recorder.Collect emitted %d metrics, want 0", len(metricCh))
+	}
+
+	zeroRec := &Recorder{}
+	zeroRec.RecordSubmission("wrong")
+	zeroRec.ObserveSolveDuration(SolveResultError, 5*time.Millisecond)
+
+	zeroDescCh := make(chan *prometheus.Desc, 8)
+	zeroRec.Describe(zeroDescCh)
+	close(zeroDescCh)
+	if len(zeroDescCh) != 0 {
+		t.Fatalf("zero Recorder.Describe emitted %d descs, want 0", len(zeroDescCh))
+	}
+
+	zeroMetricCh := make(chan prometheus.Metric, 8)
+	zeroRec.Collect(zeroMetricCh)
+	close(zeroMetricCh)
+	if len(zeroMetricCh) != 0 {
+		t.Fatalf("zero Recorder.Collect emitted %d metrics, want 0", len(zeroMetricCh))
+	}
+}
+
+func TestCollectorAndRecorder_ConcurrentUse(t *testing.T) {
+	clk := newTestClock(time.Unix(1700000000, 0).UTC())
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, clk.Now)
+	recProvider := &fakeReconcilerMetricsProvider{}
+	collector := NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(recProvider))
+	recorder := NewRecorder()
+
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(collector); err != nil {
+		t.Fatalf("Register(collector) error = %v", err)
+	}
+	if err := reg.Register(recorder); err != nil {
+		t.Fatalf("Register(recorder) error = %v", err)
+	}
+
+	const goroutines = 8
+	const iterations = 50
+	var wg sync.WaitGroup
+	wg.Add(goroutines)
+	for g := 0; g < goroutines; g++ {
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				switch (id + i) % 3 {
+				case 0:
+					recProvider.Set(ReconcilerMetricsSnapshot{
+						HasActiveIssue:        i%2 == 0,
+						ActiveIssueAgeSeconds: float64(i + 1),
+					})
+				case 1:
+					recorder.RecordSubmission("correct")
+					recorder.ObserveSolveDuration(SolveResultOK, time.Duration(i+1)*time.Millisecond)
+				case 2:
 					if _, err := reg.Gather(); err != nil {
 						t.Errorf("concurrent Gather() error = %v", err)
 					}

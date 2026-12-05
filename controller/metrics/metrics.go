@@ -3,9 +3,11 @@
 package metrics
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -33,6 +35,25 @@ func (f AoCMetricsProviderFunc) AoCMetricsSnapshot() AoCMetricsSnapshot {
 	return f()
 }
 
+// ReconcilerMetricsSnapshot captures active puzzle issue state exported by Collector.
+type ReconcilerMetricsSnapshot struct {
+	HasActiveIssue        bool
+	ActiveIssueAgeSeconds float64
+}
+
+// ReconcilerMetricsProvider supplies a lock-safe ReconcilerMetricsSnapshot during Prometheus scrapes.
+type ReconcilerMetricsProvider interface {
+	ReconcilerMetricsSnapshot() ReconcilerMetricsSnapshot
+}
+
+// ReconcilerMetricsProviderFunc adapts a function into a ReconcilerMetricsProvider.
+type ReconcilerMetricsProviderFunc func() ReconcilerMetricsSnapshot
+
+// ReconcilerMetricsSnapshot invokes f and returns its snapshot.
+func (f ReconcilerMetricsProviderFunc) ReconcilerMetricsSnapshot() ReconcilerMetricsSnapshot {
+	return f()
+}
+
 // Option configures optional Collector dependencies.
 type Option func(*Collector)
 
@@ -43,13 +64,21 @@ func WithAoCMetricsProvider(p AoCMetricsProvider) Option {
 	}
 }
 
+// WithReconcilerMetricsProvider wires a ReconcilerMetricsProvider into Collector.
+func WithReconcilerMetricsProvider(p ReconcilerMetricsProvider) Option {
+	return func(c *Collector) {
+		c.reconcilerProvider = p
+	}
+}
+
 // Collector implements prometheus.Collector to export live solver health,
 // heartbeat recency, capability count, AoC session validity, per-year stars,
-// and active build_version metrics without retaining stale label series.
+// active issue age, and active build_version metrics without retaining stale label series.
 type Collector struct {
-	tracker           *state.Tracker
-	aocProvider       AoCMetricsProvider
-	controllerVersion string
+	tracker            *state.Tracker
+	aocProvider        AoCMetricsProvider
+	reconcilerProvider ReconcilerMetricsProvider
+	controllerVersion  string
 
 	solverRegisteredDesc    *prometheus.Desc
 	solverHealthyDesc       *prometheus.Desc
@@ -60,6 +89,7 @@ type Collector struct {
 	controllerInfoDesc      *prometheus.Desc
 	sessionValidDesc        *prometheus.Desc
 	starsTotalDesc          *prometheus.Desc
+	activeIssueAgeDesc      *prometheus.Desc
 }
 
 // NewCollector builds a Collector backed by tracker and controllerVersion.
@@ -118,6 +148,11 @@ func NewCollector(tracker *state.Tracker, controllerVersion string, opts ...Opti
 			"Total verified Advent of Code stars earned per year.",
 			[]string{"year"}, nil,
 		),
+		activeIssueAgeDesc: prometheus.NewDesc(
+			"aoc_agentic_active_issue_age_seconds",
+			"Seconds elapsed since the currently active puzzle GitHub issue was opened (0 when no active issue).",
+			nil, nil,
+		),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -138,6 +173,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.controllerInfoDesc
 	ch <- c.sessionValidDesc
 	ch <- c.starsTotalDesc
+	ch <- c.activeIssueAgeDesc
 }
 
 // Collect reads atomic snapshots from the tracker and AoC provider and emits
@@ -226,6 +262,19 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			)
 		}
 	}
+
+	var activeIssueAge float64
+	if c.reconcilerProvider != nil {
+		recSnap := c.reconcilerProvider.ReconcilerMetricsSnapshot()
+		if recSnap.HasActiveIssue && !math.IsNaN(recSnap.ActiveIssueAgeSeconds) && !math.IsInf(recSnap.ActiveIssueAgeSeconds, 0) && recSnap.ActiveIssueAgeSeconds > 0 {
+			activeIssueAge = recSnap.ActiveIssueAgeSeconds
+		}
+	}
+	ch <- prometheus.MustNewConstMetric(
+		c.activeIssueAgeDesc,
+		prometheus.GaugeValue,
+		activeIssueAge,
+	)
 }
 
 func boolToFloat(b bool) float64 {
@@ -233,4 +282,105 @@ func boolToFloat(b bool) float64 {
 		return 1
 	}
 	return 0
+}
+
+// Low-cardinality result label values for aoc_agentic_solve_duration_ms.
+const (
+	SolveResultOK          = "ok"
+	SolveResultError       = "error"
+	SolveResultTimeout     = "timeout"
+	SolveResultEmptyAnswer = "empty_answer"
+)
+
+var solveDurationBucketsMs = []float64{
+	1, 5, 10, 25, 50, 100, 250, 500,
+	1000, 2500, 5000, 10000, 30000, 60000, 120000,
+}
+
+var _ prometheus.Collector = (*Recorder)(nil)
+
+// Recorder records low-cardinality AoC submission outcomes and Super Solver
+// solve durations as Prometheus metrics. All methods are nil-safe.
+type Recorder struct {
+	submissionsTotal *prometheus.CounterVec
+	solveDurationMs  *prometheus.HistogramVec
+}
+
+// NewRecorder constructs a Recorder exporting aoc_agentic_submissions_total and
+// aoc_agentic_solve_duration_ms.
+func NewRecorder() *Recorder {
+	return &Recorder{
+		submissionsTotal: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "aoc_agentic_submissions_total",
+				Help: "Total Advent of Code answer submissions partitioned by outcome.",
+			},
+			[]string{"outcome"},
+		),
+		solveDurationMs: prometheus.NewHistogramVec(
+			prometheus.HistogramOpts{
+				Name:    "aoc_agentic_solve_duration_ms",
+				Help:    "Super Solver execution duration in milliseconds partitioned by result.",
+				Buckets: slices.Clone(solveDurationBucketsMs),
+			},
+			[]string{"result"},
+		),
+	}
+}
+
+// Describe sends all metric descriptors emitted by Recorder to ch.
+func (r *Recorder) Describe(ch chan<- *prometheus.Desc) {
+	if r == nil {
+		return
+	}
+	if r.submissionsTotal != nil {
+		r.submissionsTotal.Describe(ch)
+	}
+	if r.solveDurationMs != nil {
+		r.solveDurationMs.Describe(ch)
+	}
+}
+
+// Collect sends all recorded Prometheus metrics to ch.
+func (r *Recorder) Collect(ch chan<- prometheus.Metric) {
+	if r == nil {
+		return
+	}
+	if r.submissionsTotal != nil {
+		r.submissionsTotal.Collect(ch)
+	}
+	if r.solveDurationMs != nil {
+		r.solveDurationMs.Collect(ch)
+	}
+}
+
+// RecordSubmission increments aoc_agentic_submissions_total for outcome.
+// Empty or whitespace outcomes are normalized to "unknown".
+func (r *Recorder) RecordSubmission(outcome string) {
+	if r == nil || r.submissionsTotal == nil {
+		return
+	}
+	outcome = strings.TrimSpace(outcome)
+	if outcome == "" {
+		outcome = "unknown"
+	}
+	r.submissionsTotal.WithLabelValues(outcome).Inc()
+}
+
+// ObserveSolveDuration records a Super Solver execution duration in milliseconds
+// under aoc_agentic_solve_duration_ms for result. Negative durations clamp to 0
+// and empty or whitespace results normalize to "unknown".
+func (r *Recorder) ObserveSolveDuration(result string, d time.Duration) {
+	if r == nil || r.solveDurationMs == nil {
+		return
+	}
+	result = strings.TrimSpace(result)
+	if result == "" {
+		result = "unknown"
+	}
+	ms := float64(d) / float64(time.Millisecond)
+	if ms < 0 {
+		ms = 0
+	}
+	r.solveDurationMs.WithLabelValues(result).Observe(ms)
 }
