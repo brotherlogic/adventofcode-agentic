@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
 	pb "github.com/brotherlogic/adventofcode-agentic/proto"
 )
@@ -50,6 +52,47 @@ func ValidateAoCKey(year, day, part int32) error {
 // KeyString formats a puzzle coordinate as "{year}-{day}-{part}".
 func KeyString(year, day, part int32) string {
 	return fmt.Sprintf("%d-%d-%d", year, day, part)
+}
+
+// IsFinalDayPart2 reports whether (year, day, part) is the final-day Part 2
+// puzzle for a valid AoC year (Day 25 Part 2 for 2015-2024, Day 12 Part 2 for 2025+).
+func IsFinalDayPart2(year, day, part int32) bool {
+	days := DaysInYear(year)
+	return days > 0 && day == days && part == 2
+}
+
+// FormatIssueTitle formats the canonical GitHub issue title for a puzzle.
+func FormatIssueTitle(year, day, part int32) string {
+	return fmt.Sprintf("Solve %d Day %d Part %d", year, day, part)
+}
+
+// ParseIssueTitle strictly parses a canonical "Solve <Year> Day <Day> Part <Part>"
+// issue title (no trailing text or non-canonical tokens) and validates it via ValidateAoCKey.
+func ParseIssueTitle(title string) (*pb.PuzzleKey, bool) {
+	parts := strings.Split(title, " ")
+	if len(parts) != 6 || parts[0] != "Solve" || parts[2] != "Day" || parts[4] != "Part" {
+		return nil, false
+	}
+	year, err := strconv.ParseInt(parts[1], 10, 32)
+	if err != nil {
+		return nil, false
+	}
+	day, err := strconv.ParseInt(parts[3], 10, 32)
+	if err != nil {
+		return nil, false
+	}
+	part, err := strconv.ParseInt(parts[5], 10, 32)
+	if err != nil {
+		return nil, false
+	}
+	y, d, p := int32(year), int32(day), int32(part)
+	if err := ValidateAoCKey(y, d, p); err != nil {
+		return nil, false
+	}
+	if FormatIssueTitle(y, d, p) != title {
+		return nil, false
+	}
+	return &pb.PuzzleKey{Year: y, Day: d, Part: p}, true
 }
 
 // ValidateKey checks whether key represents a valid Advent of Code puzzle

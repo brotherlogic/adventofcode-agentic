@@ -40,3 +40,28 @@ message StoredStuckMap {
   // Key format: "{year}-{day}-{part}", e.g., "2015-1-1"
   map<string, StuckEntry> entries = 1;
 }
+
+// Stored under: adventofcode-agentic/state/active_issue
+message StoredActiveIssue {
+  int64 issue_id = 1;
+  PuzzleKey puzzle = 2;
+  int64 opened_at_unix = 3;
+  string last_tested_version = 4;
+  string last_dry_run_version = 5;
+  ActiveIssuePhase phase = 6;
+  int64 updated_at_unix = 7;
+}
+
+message VerifiedSolution {
+  PuzzleKey puzzle = 1;
+  string answer = 2;
+  int64 solved_at_unix = 3;
+  string build_version = 4;
+  int64 duration_ms = 5;
+}
+
+// Stored under: adventofcode-agentic/state/solutions
+message StoredSolutionsMap {
+  // Key format: "{year}-{day}-{part}", e.g., "2015-1-1"
+  map<string, VerifiedSolution> entries = 1;
+}

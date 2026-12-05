@@ -320,3 +320,137 @@ func TestKeyString(t *testing.T) {
 		}
 	}
 }
+
+func TestIsFinalDayPart2(t *testing.T) {
+	cases := []struct {
+		name string
+		year int32
+		day  int32
+		part int32
+		want bool
+	}{
+		// True cases
+		{name: "2015 day 25 part 2", year: 2015, day: 25, part: 2, want: true},
+		{name: "2020 day 25 part 2", year: 2020, day: 25, part: 2, want: true},
+		{name: "2024 day 25 part 2", year: 2024, day: 25, part: 2, want: true},
+		{name: "2025 day 12 part 2", year: 2025, day: 12, part: 2, want: true},
+		{name: "2026 day 12 part 2", year: 2026, day: 12, part: 2, want: true},
+
+		// Part 1 on final day
+		{name: "2015 day 25 part 1", year: 2015, day: 25, part: 1, want: false},
+		{name: "2024 day 25 part 1", year: 2024, day: 25, part: 1, want: false},
+		{name: "2025 day 12 part 1", year: 2025, day: 12, part: 1, want: false},
+		{name: "2026 day 12 part 1", year: 2026, day: 12, part: 1, want: false},
+
+		// Non-final days Part 2
+		{name: "2015 day 12 part 2", year: 2015, day: 12, part: 2, want: false},
+		{name: "2024 day 24 part 2", year: 2024, day: 24, part: 2, want: false},
+		{name: "2025 day 11 part 2", year: 2025, day: 11, part: 2, want: false},
+		{name: "2025 day 25 part 2 out of range", year: 2025, day: 25, part: 2, want: false},
+
+		// Invalid years / smoke puzzle / invalid parts
+		{name: "smoke puzzle part 2", year: 0, day: 0, part: 2, want: false},
+		{name: "year 2014 day 25 part 2", year: 2014, day: 25, part: 2, want: false},
+		{name: "negative year day 25 part 2", year: -1, day: 25, part: 2, want: false},
+		{name: "2015 day 25 part 0", year: 2015, day: 25, part: 0, want: false},
+		{name: "2015 day 25 part 3", year: 2015, day: 25, part: 3, want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsFinalDayPart2(tc.year, tc.day, tc.part); got != tc.want {
+				t.Errorf("IsFinalDayPart2(%d, %d, %d) = %v, want %v", tc.year, tc.day, tc.part, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFormatIssueTitle(t *testing.T) {
+	cases := []struct {
+		year int32
+		day  int32
+		part int32
+		want string
+	}{
+		{year: 2015, day: 1, part: 1, want: "Solve 2015 Day 1 Part 1"},
+		{year: 2024, day: 25, part: 2, want: "Solve 2024 Day 25 Part 2"},
+		{year: 2025, day: 12, part: 2, want: "Solve 2025 Day 12 Part 2"},
+	}
+
+	for _, tc := range cases {
+		if got := FormatIssueTitle(tc.year, tc.day, tc.part); got != tc.want {
+			t.Errorf("FormatIssueTitle(%d, %d, %d) = %q, want %q", tc.year, tc.day, tc.part, got, tc.want)
+		}
+	}
+}
+
+func TestParseIssueTitle(t *testing.T) {
+	valid := []struct {
+		title string
+		want  *pb.PuzzleKey
+	}{
+		{title: "Solve 2015 Day 1 Part 1", want: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}},
+		{title: "Solve 2015 Day 25 Part 2", want: &pb.PuzzleKey{Year: 2015, Day: 25, Part: 2}},
+		{title: "Solve 2024 Day 25 Part 2", want: &pb.PuzzleKey{Year: 2024, Day: 25, Part: 2}},
+		{title: "Solve 2025 Day 12 Part 1", want: &pb.PuzzleKey{Year: 2025, Day: 12, Part: 1}},
+		{title: "Solve 2025 Day 12 Part 2", want: &pb.PuzzleKey{Year: 2025, Day: 12, Part: 2}},
+		{title: "Solve 2026 Day 1 Part 2", want: &pb.PuzzleKey{Year: 2026, Day: 1, Part: 2}},
+	}
+
+	for _, tc := range valid {
+		t.Run("valid/"+tc.title, func(t *testing.T) {
+			got, ok := ParseIssueTitle(tc.title)
+			if !ok || !proto.Equal(got, tc.want) {
+				t.Fatalf("ParseIssueTitle(%q) = (%v, %v), want (%v, true)", tc.title, got, ok, tc.want)
+			}
+			formatted := FormatIssueTitle(tc.want.Year, tc.want.Day, tc.want.Part)
+			gotRT, okRT := ParseIssueTitle(formatted)
+			if !okRT || !proto.Equal(gotRT, tc.want) {
+				t.Fatalf("ParseIssueTitle(FormatIssueTitle(%v)) = (%v, %v), want (%v, true)", tc.want, gotRT, okRT, tc.want)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name  string
+		title string
+	}{
+		{name: "empty string", title: ""},
+		{name: "smoke puzzle", title: "Solve 0 Day 0 Part 1"},
+		{name: "pre-2015 year", title: "Solve 2014 Day 1 Part 1"},
+		{name: "negative year", title: "Solve -2015 Day 1 Part 1"},
+		{name: "negative day", title: "Solve 2015 Day -1 Part 1"},
+		{name: "negative part", title: "Solve 2015 Day 1 Part -1"},
+		{name: "2015 day 0", title: "Solve 2015 Day 0 Part 1"},
+		{name: "2015 day 26", title: "Solve 2015 Day 26 Part 1"},
+		{name: "2025 day 13", title: "Solve 2025 Day 13 Part 1"},
+		{name: "2025 day 25", title: "Solve 2025 Day 25 Part 1"},
+		{name: "part 0", title: "Solve 2015 Day 1 Part 0"},
+		{name: "part 3", title: "Solve 2015 Day 1 Part 3"},
+		{name: "extra trailing paren", title: "Solve 2015 Day 1 Part 1 (retry)"},
+		{name: "extra trailing word", title: "Solve 2015 Day 1 Part 1 extra"},
+		{name: "trailing space", title: "Solve 2015 Day 1 Part 1 "},
+		{name: "leading space", title: " Solve 2015 Day 1 Part 1"},
+		{name: "trailing newline", title: "Solve 2015 Day 1 Part 1\n"},
+		{name: "double space", title: "Solve  2015 Day 1 Part 1"},
+		{name: "leading zero day", title: "Solve 2015 Day 01 Part 1"},
+		{name: "leading zero year", title: "Solve 02015 Day 1 Part 1"},
+		{name: "leading zero part", title: "Solve 2015 Day 1 Part 01"},
+		{name: "plus sign year", title: "Solve +2015 Day 1 Part 1"},
+		{name: "plus sign day", title: "Solve 2015 Day +1 Part 1"},
+		{name: "lowercase solve", title: "solve 2015 Day 1 Part 1"},
+		{name: "lowercase day and part", title: "Solve 2015 day 1 part 1"},
+		{name: "missing part", title: "Solve 2015 Day 1"},
+		{name: "non-numeric day", title: "Solve 2015 Day One Part 1"},
+		{name: "overflow year", title: "Solve 99999999999999999999 Day 1 Part 1"},
+	}
+
+	for _, tc := range invalid {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			got, ok := ParseIssueTitle(tc.title)
+			if ok || got != nil {
+				t.Fatalf("ParseIssueTitle(%q) = (%v, %v), want (nil, false)", tc.title, got, ok)
+			}
+		})
+	}
+}

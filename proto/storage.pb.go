@@ -326,6 +326,221 @@ func (x *StoredStuckMap) GetEntries() map[string]*StuckEntry {
 	return nil
 }
 
+// Stored under: adventofcode-agentic/state/active_issue
+type StoredActiveIssue struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	IssueId           int64                  `protobuf:"varint,1,opt,name=issue_id,json=issueId,proto3" json:"issue_id,omitempty"`
+	Puzzle            *PuzzleKey             `protobuf:"bytes,2,opt,name=puzzle,proto3" json:"puzzle,omitempty"`
+	OpenedAtUnix      int64                  `protobuf:"varint,3,opt,name=opened_at_unix,json=openedAtUnix,proto3" json:"opened_at_unix,omitempty"`
+	LastTestedVersion string                 `protobuf:"bytes,4,opt,name=last_tested_version,json=lastTestedVersion,proto3" json:"last_tested_version,omitempty"`
+	LastDryRunVersion string                 `protobuf:"bytes,5,opt,name=last_dry_run_version,json=lastDryRunVersion,proto3" json:"last_dry_run_version,omitempty"`
+	Phase             ActiveIssuePhase       `protobuf:"varint,6,opt,name=phase,proto3,enum=aocagentic.v1.ActiveIssuePhase" json:"phase,omitempty"`
+	UpdatedAtUnix     int64                  `protobuf:"varint,7,opt,name=updated_at_unix,json=updatedAtUnix,proto3" json:"updated_at_unix,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *StoredActiveIssue) Reset() {
+	*x = StoredActiveIssue{}
+	mi := &file_proto_storage_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StoredActiveIssue) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StoredActiveIssue) ProtoMessage() {}
+
+func (x *StoredActiveIssue) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_storage_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StoredActiveIssue.ProtoReflect.Descriptor instead.
+func (*StoredActiveIssue) Descriptor() ([]byte, []int) {
+	return file_proto_storage_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *StoredActiveIssue) GetIssueId() int64 {
+	if x != nil {
+		return x.IssueId
+	}
+	return 0
+}
+
+func (x *StoredActiveIssue) GetPuzzle() *PuzzleKey {
+	if x != nil {
+		return x.Puzzle
+	}
+	return nil
+}
+
+func (x *StoredActiveIssue) GetOpenedAtUnix() int64 {
+	if x != nil {
+		return x.OpenedAtUnix
+	}
+	return 0
+}
+
+func (x *StoredActiveIssue) GetLastTestedVersion() string {
+	if x != nil {
+		return x.LastTestedVersion
+	}
+	return ""
+}
+
+func (x *StoredActiveIssue) GetLastDryRunVersion() string {
+	if x != nil {
+		return x.LastDryRunVersion
+	}
+	return ""
+}
+
+func (x *StoredActiveIssue) GetPhase() ActiveIssuePhase {
+	if x != nil {
+		return x.Phase
+	}
+	return ActiveIssuePhase_ACTIVE_ISSUE_PHASE_UNSPECIFIED
+}
+
+func (x *StoredActiveIssue) GetUpdatedAtUnix() int64 {
+	if x != nil {
+		return x.UpdatedAtUnix
+	}
+	return 0
+}
+
+type VerifiedSolution struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Puzzle        *PuzzleKey             `protobuf:"bytes,1,opt,name=puzzle,proto3" json:"puzzle,omitempty"`
+	Answer        string                 `protobuf:"bytes,2,opt,name=answer,proto3" json:"answer,omitempty"`
+	SolvedAtUnix  int64                  `protobuf:"varint,3,opt,name=solved_at_unix,json=solvedAtUnix,proto3" json:"solved_at_unix,omitempty"`
+	BuildVersion  string                 `protobuf:"bytes,4,opt,name=build_version,json=buildVersion,proto3" json:"build_version,omitempty"`
+	DurationMs    int64                  `protobuf:"varint,5,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifiedSolution) Reset() {
+	*x = VerifiedSolution{}
+	mi := &file_proto_storage_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifiedSolution) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifiedSolution) ProtoMessage() {}
+
+func (x *VerifiedSolution) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_storage_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifiedSolution.ProtoReflect.Descriptor instead.
+func (*VerifiedSolution) Descriptor() ([]byte, []int) {
+	return file_proto_storage_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *VerifiedSolution) GetPuzzle() *PuzzleKey {
+	if x != nil {
+		return x.Puzzle
+	}
+	return nil
+}
+
+func (x *VerifiedSolution) GetAnswer() string {
+	if x != nil {
+		return x.Answer
+	}
+	return ""
+}
+
+func (x *VerifiedSolution) GetSolvedAtUnix() int64 {
+	if x != nil {
+		return x.SolvedAtUnix
+	}
+	return 0
+}
+
+func (x *VerifiedSolution) GetBuildVersion() string {
+	if x != nil {
+		return x.BuildVersion
+	}
+	return ""
+}
+
+func (x *VerifiedSolution) GetDurationMs() int64 {
+	if x != nil {
+		return x.DurationMs
+	}
+	return 0
+}
+
+// Stored under: adventofcode-agentic/state/solutions
+type StoredSolutionsMap struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Key format: "{year}-{day}-{part}", e.g., "2015-1-1"
+	Entries       map[string]*VerifiedSolution `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StoredSolutionsMap) Reset() {
+	*x = StoredSolutionsMap{}
+	mi := &file_proto_storage_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StoredSolutionsMap) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StoredSolutionsMap) ProtoMessage() {}
+
+func (x *StoredSolutionsMap) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_storage_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StoredSolutionsMap.ProtoReflect.Descriptor instead.
+func (*StoredSolutionsMap) Descriptor() ([]byte, []int) {
+	return file_proto_storage_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *StoredSolutionsMap) GetEntries() map[string]*VerifiedSolution {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
 var File_proto_storage_proto protoreflect.FileDescriptor
 
 const file_proto_storage_proto_rawDesc = "" +
@@ -358,7 +573,27 @@ const file_proto_storage_proto_rawDesc = "" +
 	"\aentries\x18\x01 \x03(\v2*.aocagentic.v1.StoredStuckMap.EntriesEntryR\aentries\x1aU\n" +
 	"\fEntriesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12/\n" +
-	"\x05value\x18\x02 \x01(\v2\x19.aocagentic.v1.StuckEntryR\x05value:\x028\x01BAZ?github.com/brotherlogic/adventofcode-agentic/proto;aocagenticpbb\x06proto3"
+	"\x05value\x18\x02 \x01(\v2\x19.aocagentic.v1.StuckEntryR\x05value:\x028\x01\"\xc6\x02\n" +
+	"\x11StoredActiveIssue\x12\x19\n" +
+	"\bissue_id\x18\x01 \x01(\x03R\aissueId\x120\n" +
+	"\x06puzzle\x18\x02 \x01(\v2\x18.aocagentic.v1.PuzzleKeyR\x06puzzle\x12$\n" +
+	"\x0eopened_at_unix\x18\x03 \x01(\x03R\fopenedAtUnix\x12.\n" +
+	"\x13last_tested_version\x18\x04 \x01(\tR\x11lastTestedVersion\x12/\n" +
+	"\x14last_dry_run_version\x18\x05 \x01(\tR\x11lastDryRunVersion\x125\n" +
+	"\x05phase\x18\x06 \x01(\x0e2\x1f.aocagentic.v1.ActiveIssuePhaseR\x05phase\x12&\n" +
+	"\x0fupdated_at_unix\x18\a \x01(\x03R\rupdatedAtUnix\"\xc8\x01\n" +
+	"\x10VerifiedSolution\x120\n" +
+	"\x06puzzle\x18\x01 \x01(\v2\x18.aocagentic.v1.PuzzleKeyR\x06puzzle\x12\x16\n" +
+	"\x06answer\x18\x02 \x01(\tR\x06answer\x12$\n" +
+	"\x0esolved_at_unix\x18\x03 \x01(\x03R\fsolvedAtUnix\x12#\n" +
+	"\rbuild_version\x18\x04 \x01(\tR\fbuildVersion\x12\x1f\n" +
+	"\vduration_ms\x18\x05 \x01(\x03R\n" +
+	"durationMs\"\xbb\x01\n" +
+	"\x12StoredSolutionsMap\x12H\n" +
+	"\aentries\x18\x01 \x03(\v2..aocagentic.v1.StoredSolutionsMap.EntriesEntryR\aentries\x1a[\n" +
+	"\fEntriesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.aocagentic.v1.VerifiedSolutionR\x05value:\x028\x01BAZ?github.com/brotherlogic/adventofcode-agentic/proto;aocagenticpbb\x06proto3"
 
 var (
 	file_proto_storage_proto_rawDescOnce sync.Once
@@ -372,29 +607,39 @@ func file_proto_storage_proto_rawDescGZIP() []byte {
 	return file_proto_storage_proto_rawDescData
 }
 
-var file_proto_storage_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_proto_storage_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_proto_storage_proto_goTypes = []any{
 	(*StoredCookieState)(nil),   // 0: aocagentic.v1.StoredCookieState
 	(*StoredThrottleState)(nil), // 1: aocagentic.v1.StoredThrottleState
 	(*StoredStarCalendar)(nil),  // 2: aocagentic.v1.StoredStarCalendar
 	(*StuckEntry)(nil),          // 3: aocagentic.v1.StuckEntry
 	(*StoredStuckMap)(nil),      // 4: aocagentic.v1.StoredStuckMap
-	nil,                         // 5: aocagentic.v1.StoredStarCalendar.DayStarsEntry
-	nil,                         // 6: aocagentic.v1.StoredStuckMap.EntriesEntry
-	(SessionState)(0),           // 7: aocagentic.v1.SessionState
-	(*PuzzleKey)(nil),           // 8: aocagentic.v1.PuzzleKey
+	(*StoredActiveIssue)(nil),   // 5: aocagentic.v1.StoredActiveIssue
+	(*VerifiedSolution)(nil),    // 6: aocagentic.v1.VerifiedSolution
+	(*StoredSolutionsMap)(nil),  // 7: aocagentic.v1.StoredSolutionsMap
+	nil,                         // 8: aocagentic.v1.StoredStarCalendar.DayStarsEntry
+	nil,                         // 9: aocagentic.v1.StoredStuckMap.EntriesEntry
+	nil,                         // 10: aocagentic.v1.StoredSolutionsMap.EntriesEntry
+	(SessionState)(0),           // 11: aocagentic.v1.SessionState
+	(*PuzzleKey)(nil),           // 12: aocagentic.v1.PuzzleKey
+	(ActiveIssuePhase)(0),       // 13: aocagentic.v1.ActiveIssuePhase
 }
 var file_proto_storage_proto_depIdxs = []int32{
-	7, // 0: aocagentic.v1.StoredCookieState.state:type_name -> aocagentic.v1.SessionState
-	5, // 1: aocagentic.v1.StoredStarCalendar.day_stars:type_name -> aocagentic.v1.StoredStarCalendar.DayStarsEntry
-	8, // 2: aocagentic.v1.StuckEntry.puzzle:type_name -> aocagentic.v1.PuzzleKey
-	6, // 3: aocagentic.v1.StoredStuckMap.entries:type_name -> aocagentic.v1.StoredStuckMap.EntriesEntry
-	3, // 4: aocagentic.v1.StoredStuckMap.EntriesEntry.value:type_name -> aocagentic.v1.StuckEntry
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	11, // 0: aocagentic.v1.StoredCookieState.state:type_name -> aocagentic.v1.SessionState
+	8,  // 1: aocagentic.v1.StoredStarCalendar.day_stars:type_name -> aocagentic.v1.StoredStarCalendar.DayStarsEntry
+	12, // 2: aocagentic.v1.StuckEntry.puzzle:type_name -> aocagentic.v1.PuzzleKey
+	9,  // 3: aocagentic.v1.StoredStuckMap.entries:type_name -> aocagentic.v1.StoredStuckMap.EntriesEntry
+	12, // 4: aocagentic.v1.StoredActiveIssue.puzzle:type_name -> aocagentic.v1.PuzzleKey
+	13, // 5: aocagentic.v1.StoredActiveIssue.phase:type_name -> aocagentic.v1.ActiveIssuePhase
+	12, // 6: aocagentic.v1.VerifiedSolution.puzzle:type_name -> aocagentic.v1.PuzzleKey
+	10, // 7: aocagentic.v1.StoredSolutionsMap.entries:type_name -> aocagentic.v1.StoredSolutionsMap.EntriesEntry
+	3,  // 8: aocagentic.v1.StoredStuckMap.EntriesEntry.value:type_name -> aocagentic.v1.StuckEntry
+	6,  // 9: aocagentic.v1.StoredSolutionsMap.EntriesEntry.value:type_name -> aocagentic.v1.VerifiedSolution
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_proto_storage_proto_init() }
@@ -409,7 +654,7 @@ func file_proto_storage_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_storage_proto_rawDesc), len(file_proto_storage_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
