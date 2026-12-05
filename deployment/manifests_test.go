@@ -120,6 +120,8 @@ func TestKubernetesManifests(t *testing.T) {
 			"app: controller",
 			`image: ghcr.io/brotherlogic/adventofcode-agentic-controller:0.1.0 # {"$imagepolicy": "flux-system:adventofcode-agentic-controller"}`,
 			"--solver-addr=solver:50052",
+			"--dry-run-submit=true",
+			"--reconcile-interval=30s",
 			"name: grpc",
 			"containerPort: 50051",
 			"name: metrics",

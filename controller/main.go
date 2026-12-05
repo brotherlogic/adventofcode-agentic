@@ -20,6 +20,8 @@ import (
 
 	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
 	"github.com/brotherlogic/adventofcode-agentic/controller/github"
+	"github.com/brotherlogic/adventofcode-agentic/controller/metrics"
+	"github.com/brotherlogic/adventofcode-agentic/controller/reconciler"
 	"github.com/brotherlogic/adventofcode-agentic/controller/server"
 	"github.com/brotherlogic/adventofcode-agentic/controller/solverclient"
 	"github.com/brotherlogic/adventofcode-agentic/controller/state"
@@ -44,6 +46,8 @@ type config struct {
 	githubOwner        string
 	githubRepo         string
 	githubCaller       string
+	dryRunSubmit       bool
+	reconcileInterval  time.Duration
 }
 
 func parseConfig(args []string) (config, error) {
@@ -61,6 +65,8 @@ func parseConfig(args []string) (config, error) {
 	fs.StringVar(&cfg.githubOwner, "github-owner", "brotherlogic", "GitHub repository owner for alert issues")
 	fs.StringVar(&cfg.githubRepo, "github-repo", "adventofcode-agentic", "GitHub repository name for alert issues")
 	fs.StringVar(&cfg.githubCaller, "github-caller", "adventofcode-agentic-controller", "GitHubridge caller identifier")
+	fs.BoolVar(&cfg.dryRunSubmit, "dry-run-submit", true, "Execute full solve and throttle checks without submitting answers live to AoC")
+	fs.DurationVar(&cfg.reconcileInterval, "reconcile-interval", reconciler.DefaultReconcileInterval, "Interval between periodic puzzle reconciliation ticks")
 
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
@@ -100,6 +106,9 @@ func parseConfig(args []string) (config, error) {
 	}
 	if strings.TrimSpace(cfg.githubCaller) == "" {
 		return config{}, errors.New("--github-caller must not be empty")
+	}
+	if cfg.reconcileInterval <= 0 {
+		return config{}, errors.New("--reconcile-interval must be positive")
 	}
 	return cfg, nil
 }
@@ -142,12 +151,6 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 	})
 	vaultMgr := vault.NewManager(st, aocClient, ghClient, nil)
 
-	hydrateCtx, hydrateCancel := context.WithTimeout(ctx, hydrateTimeout)
-	if err := vaultMgr.Hydrate(hydrateCtx); err != nil {
-		log.Printf("warning: initial pstore hydration deferred: %v", err)
-	}
-	hydrateCancel()
-
 	solverClient, err := solverclient.NewGRPCClient(cfg.solverAddr, solverclient.WithMaxMsgSize(cfg.maxMsgBytes))
 	if err != nil {
 		return fmt.Errorf("creating solver client: %w", err)
@@ -157,6 +160,30 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 			log.Printf("error closing solver client: %v", closeErr)
 		}
 	}()
+
+	recorder := metrics.NewRecorder()
+	rec := reconciler.New(reconciler.Deps{
+		Store:    st,
+		Vault:    vaultMgr,
+		Throttle: throttle,
+		GitHub:   ghClient,
+		Tracker:  tracker,
+		Solver:   solverClient,
+	}, reconciler.Config{
+		DryRunSubmit:      cfg.dryRunSubmit,
+		ReconcileInterval: cfg.reconcileInterval,
+		SolveTimeout:      cfg.solveTimeout,
+		Recorder:          recorder,
+	})
+
+	hydrateCtx, hydrateCancel := context.WithTimeout(ctx, hydrateTimeout)
+	if err := vaultMgr.Hydrate(hydrateCtx); err != nil {
+		log.Printf("warning: initial vault pstore hydration deferred: %v", err)
+	}
+	if err := rec.Hydrate(hydrateCtx); err != nil {
+		log.Printf("warning: initial reconciler pstore hydration deferred: %v", err)
+	}
+	hydrateCancel()
 
 	grpcLis, err := net.Listen("tcp", cfg.grpcAddr)
 	if err != nil {
@@ -172,10 +199,22 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 		grpc.MaxRecvMsgSize(cfg.maxMsgBytes),
 		grpc.MaxSendMsgSize(cfg.maxMsgBytes),
 	)
-	pb.RegisterControllerServiceServer(grpcSrv, server.New(tracker, solverClient, cfg.solveTimeout, server.WithVault(vaultMgr)))
+	pb.RegisterControllerServiceServer(grpcSrv, server.New(
+		tracker,
+		solverClient,
+		cfg.solveTimeout,
+		server.WithVault(vaultMgr),
+		server.WithReconciler(rec),
+	))
 
 	httpSrv := &http.Server{
-		Handler:           server.NewHTTPHandler(tracker, version.Get(), server.WithHTTPVault(vaultMgr)),
+		Handler: server.NewHTTPHandler(
+			tracker,
+			version.Get(),
+			server.WithHTTPVault(vaultMgr),
+			server.WithHTTPReconciler(rec),
+			server.WithMetricsRecorder(recorder),
+		),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -183,9 +222,12 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 		onReady(grpcLis.Addr().String(), httpLis.Addr().String())
 	}
 
+	reconcileCtx, reconcileCancel := context.WithCancel(ctx)
+	defer reconcileCancel()
+
 	serveErrCh := make(chan error, 2)
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 
 	go func() {
 		defer wg.Done()
@@ -201,11 +243,17 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 		}
 	}()
 
+	go func() {
+		defer wg.Done()
+		rec.Run(reconcileCtx)
+	}()
+
 	var runErr error
 	select {
 	case <-ctx.Done():
 	case runErr = <-serveErrCh:
 	}
+	reconcileCancel()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -263,8 +311,8 @@ func main() {
 	defer stop()
 
 	onReady := func(grpcAddr, metricsAddr string) {
-		log.Printf("controller starting (version=%s, grpc=%s, metrics=%s, solver=%s)",
-			version.Get(), grpcAddr, metricsAddr, cfg.solverAddr)
+		log.Printf("controller starting (version=%s, grpc=%s, metrics=%s, solver=%s, dry_run=%t, reconcile_interval=%s)",
+			version.Get(), grpcAddr, metricsAddr, cfg.solverAddr, cfg.dryRunSubmit, cfg.reconcileInterval)
 	}
 	if err := run(ctx, cfg, onReady); err != nil {
 		log.Fatalf("controller exited with error: %v", err)
