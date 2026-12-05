@@ -1,0 +1,1299 @@
+package reconciler
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
+	"github.com/brotherlogic/adventofcode-agentic/controller/github"
+	"github.com/brotherlogic/adventofcode-agentic/controller/metrics"
+	"github.com/brotherlogic/adventofcode-agentic/controller/solverclient"
+	"github.com/brotherlogic/adventofcode-agentic/controller/state"
+	"github.com/brotherlogic/adventofcode-agentic/controller/store"
+	"github.com/brotherlogic/adventofcode-agentic/controller/vault"
+	"github.com/brotherlogic/adventofcode-agentic/internal/puzzle"
+	pb "github.com/brotherlogic/adventofcode-agentic/proto"
+)
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newFakeClock(initial time.Time) *fakeClock {
+	return &fakeClock{now: initial}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+type hookGitHubClient struct {
+	*github.FakeClient
+	createFn   func(ctx context.Context, req github.CreateIssueRequest) (int64, error)
+	getFn      func(ctx context.Context, issueNumber int64) (*github.Issue, error)
+	addLabelFn func(ctx context.Context, issueNumber int64, label string) error
+	closeFn    func(ctx context.Context, issueNumber int64) error
+}
+
+func (h *hookGitHubClient) CreateIssue(ctx context.Context, req github.CreateIssueRequest) (int64, error) {
+	if h.createFn != nil {
+		return h.createFn(ctx, req)
+	}
+	return h.FakeClient.CreateIssue(ctx, req)
+}
+
+func (h *hookGitHubClient) GetIssue(ctx context.Context, issueNumber int64) (*github.Issue, error) {
+	if h.getFn != nil {
+		return h.getFn(ctx, issueNumber)
+	}
+	return h.FakeClient.GetIssue(ctx, issueNumber)
+}
+
+func (h *hookGitHubClient) AddLabel(ctx context.Context, issueNumber int64, label string) error {
+	if h.addLabelFn != nil {
+		return h.addLabelFn(ctx, issueNumber, label)
+	}
+	return h.FakeClient.AddLabel(ctx, issueNumber, label)
+}
+
+func (h *hookGitHubClient) CloseIssue(ctx context.Context, issueNumber int64) error {
+	if h.closeFn != nil {
+		return h.closeFn(ctx, issueNumber)
+	}
+	return h.FakeClient.CloseIssue(ctx, issueNumber)
+}
+
+type testEnv struct {
+	st       *store.MemoryStore
+	aoc      *aoc.FakeClient
+	throttle *aoc.Throttle
+	gh       *hookGitHubClient
+	vault    *vault.Manager
+	tracker  *state.Tracker
+	solver   *solverclient.FakeClient
+	recorder *metrics.Recorder
+	clock    *fakeClock
+	rec      *Reconciler
+}
+
+func newTestEnv(t *testing.T, dryRun bool) *testEnv {
+	t.Helper()
+	clk := newFakeClock(time.Date(2026, time.January, 15, 12, 0, 0, 0, time.UTC))
+	st := store.NewMemoryStore()
+	aocFake := aoc.NewFakeClient()
+	aocFake.SetValidSession("test-session")
+	aocFake.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 0}})
+	aocFake.SetInput(2015, 1, []byte("((()\n"))
+
+	throttle := aoc.NewThrottle(st, time.Nanosecond, clk.Now)
+	gh := &hookGitHubClient{FakeClient: github.NewFakeClient()}
+	v := vault.NewManager(st, aocFake, gh, clk.Now)
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, clk.Now)
+	solver := solverclient.NewFakeClient()
+	rec := metrics.NewRecorder()
+
+	r := New(Deps{
+		Store:    st,
+		Vault:    v,
+		Throttle: throttle,
+		GitHub:   gh,
+		Tracker:  tracker,
+		Solver:   solver,
+	}, Config{
+		DryRunSubmit: dryRun,
+		Now:          clk.Now,
+		Recorder:     rec,
+	})
+
+	return &testEnv{
+		st:       st,
+		aoc:      aocFake,
+		throttle: throttle,
+		gh:       gh,
+		vault:    v,
+		tracker:  tracker,
+		solver:   solver,
+		recorder: rec,
+		clock:    clk,
+		rec:      r,
+	}
+}
+
+func (e *testEnv) seedValidCookie(t *testing.T) {
+	t.Helper()
+	if _, err := e.vault.SetCookie(context.Background(), "test-session"); err != nil {
+		t.Fatalf("SetCookie() error = %v", err)
+	}
+}
+
+func (e *testEnv) newReconciler(dryRun bool, cfgOverrides ...func(*Config)) *Reconciler {
+	cfg := Config{
+		DryRunSubmit: dryRun,
+		Now:          e.clock.Now,
+		Recorder:     e.recorder,
+	}
+	for _, fn := range cfgOverrides {
+		fn(&cfg)
+	}
+	return New(Deps{
+		Store:    e.st,
+		Vault:    e.vault,
+		Throttle: e.throttle,
+		GitHub:   e.gh,
+		Tracker:  e.tracker,
+		Solver:   e.solver,
+	}, cfg)
+}
+
+func readActiveIssueFromStore(t *testing.T, st store.Store) (*pb.StoredActiveIssue, bool) {
+	t.Helper()
+	raw, err := st.Read(context.Background(), vault.KeyActiveIssue)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, false
+	}
+	if err != nil {
+		t.Fatalf("Read(KeyActiveIssue) error = %v", err)
+	}
+	var out pb.StoredActiveIssue
+	if err := proto.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("Unmarshal(StoredActiveIssue) error = %v", err)
+	}
+	return &out, true
+}
+
+func readSolutionsFromStore(t *testing.T, st store.Store) *pb.StoredSolutionsMap {
+	t.Helper()
+	raw, err := st.Read(context.Background(), vault.KeySolutions)
+	if errors.Is(err, store.ErrNotFound) {
+		return &pb.StoredSolutionsMap{Entries: map[string]*pb.VerifiedSolution{}}
+	}
+	if err != nil {
+		t.Fatalf("Read(KeySolutions) error = %v", err)
+	}
+	var out pb.StoredSolutionsMap
+	if err := proto.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("Unmarshal(StoredSolutionsMap) error = %v", err)
+	}
+	return &out
+}
+
+func gatherMetricValue(t *testing.T, rec *metrics.Recorder, name, labelName, labelVal string) (float64, uint64, bool) {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(rec); err != nil {
+		t.Fatalf("Register(rec) error = %v", err)
+	}
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather() error = %v", err)
+	}
+	for _, mf := range families {
+		if mf.GetName() != name {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == labelName && lp.GetValue() == labelVal {
+					switch mf.GetType() {
+					case dto.MetricType_COUNTER:
+						return m.GetCounter().GetValue(), 0, true
+					case dto.MetricType_HISTOGRAM:
+						return 0, m.GetHistogram().GetSampleCount(), true
+					}
+				}
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func TestSessionGuard(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	if err := env.rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+
+	// Unconfigured session: ReconcileOnce idles; PostNextProblem returns ErrSessionUnconfigured.
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(unconfigured) error = %v", err)
+	}
+	if _, err := env.rec.PostNextProblem(ctx); !errors.Is(err, vault.ErrSessionUnconfigured) {
+		t.Fatalf("PostNextProblem(unconfigured) err = %v, want ErrSessionUnconfigured", err)
+	}
+	issues, err := env.gh.ListOpenIssues(ctx)
+	if err != nil {
+		t.Fatalf("ListOpenIssues() error = %v", err)
+	}
+	if len(issues) != 0 {
+		t.Fatalf("expected 0 open issues, got %d", len(issues))
+	}
+
+	// Trip circuit breaker to EXPIRED.
+	env.seedValidCookie(t)
+	env.aoc.SetError(aoc.ErrAuthExpired)
+	if _, err := env.vault.Status(ctx, true); !errors.Is(err, vault.ErrSessionExpired) {
+		t.Fatalf("Status(forceSync) err = %v, want ErrSessionExpired", err)
+	}
+	env.aoc.SetError(nil)
+
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(expired) error = %v", err)
+	}
+	if _, err := env.rec.PostNextProblem(ctx); !errors.Is(err, vault.ErrSessionExpired) {
+		t.Fatalf("PostNextProblem(expired) err = %v, want ErrSessionExpired", err)
+	}
+}
+
+func TestConcurrentReconcileAndPostNextProblem(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, true)
+	env.seedValidCookie(t)
+	if err := env.rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+
+	const workers = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*2)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if idx%2 == 0 {
+				if err := env.rec.ReconcileOnce(ctx); err != nil {
+					errs <- err
+				}
+			} else {
+				resp, err := env.rec.PostNextProblem(ctx)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED &&
+					resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ALREADY_ACTIVE {
+					errs <- fmt.Errorf("unexpected action %v", resp.GetAction())
+				}
+			}
+			_, _, _ = env.rec.Status()
+			_ = env.rec.MetricsSnapshot()
+			_ = env.rec.ReconcilerMetricsSnapshot()
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent call failed: %v", err)
+	}
+
+	issues, err := env.gh.ListOpenIssues(ctx)
+	if err != nil {
+		t.Fatalf("ListOpenIssues() error = %v", err)
+	}
+	if len(issues) != 1 {
+		t.Fatalf("expected exactly 1 open issue, got %d", len(issues))
+	}
+	iss := issues[0]
+	if iss.Title != "Solve 2015 Day 1 Part 1" {
+		t.Fatalf("Title = %q, want %q", iss.Title, "Solve 2015 Day 1 Part 1")
+	}
+	if !slices.Equal(iss.Assignees, []string{DefaultAssignee}) {
+		t.Fatalf("Assignees = %v, want [%s]", iss.Assignees, DefaultAssignee)
+	}
+	if !slices.Equal(iss.Labels, []string{DefaultSolverLabel}) {
+		t.Fatalf("Labels = %v, want [%s]", iss.Labels, DefaultSolverLabel)
+	}
+	if !strings.Contains(iss.Body, "aocctl spec --year 2015 --day 1 --part 1") {
+		t.Fatalf("Body missing spec pointer: %s", iss.Body)
+	}
+	if !strings.Contains(iss.Body, "Refs #") {
+		t.Fatalf("Body missing Refs #<N> workflow note: %s", iss.Body)
+	}
+	if strings.Contains(iss.Body, "((()") || strings.Contains(iss.Body, "test-session") {
+		t.Fatalf("Body leaked input or cookie: %s", iss.Body)
+	}
+}
+
+func TestDriftAdoption(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, true)
+	env.seedValidCookie(t)
+
+	// Pre-create an open matching issue without seraphine-solver (already removed by contributor)
+	// and verify OpenedAtUnix == 0 falls back to now.Unix().
+	var preID int64
+	env.gh.getFn = func(ctx context.Context, issueNumber int64) (*github.Issue, error) {
+		iss, err := env.gh.FakeClient.GetIssue(ctx, issueNumber)
+		if err == nil {
+			iss.OpenedAtUnix = 0
+		}
+		return iss, err
+	}
+	env.gh.FakeClient.CreateIssue(ctx, github.CreateIssueRequest{
+		Title:     "Solve 2015 Day 1 Part 1",
+		Body:      "pre-existing issue",
+		Labels:    []string{"custom-label"},
+		Assignees: []string{DefaultAssignee},
+	})
+	openList, _ := env.gh.ListOpenIssues(ctx)
+	preID = openList[0].Number
+
+	// Wrap ListOpenIssues via a custom GH client to simulate OpenedAtUnix == 0 on ListOpenIssues too.
+	zeroOpenGH := &zeroOpenedAtGitHub{GitHubClient: env.gh.FakeClient}
+	r := New(Deps{
+		Store:    env.st,
+		Vault:    env.vault,
+		Throttle: env.throttle,
+		GitHub:   zeroOpenGH,
+		Tracker:  env.tracker,
+		Solver:   env.solver,
+	}, Config{DryRunSubmit: true, Now: env.clock.Now, Recorder: env.recorder})
+
+	if err := r.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+	resp, err := r.PostNextProblem(ctx)
+	if err != nil {
+		t.Fatalf("PostNextProblem() error = %v", err)
+	}
+	if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ADOPTED {
+		t.Fatalf("Action = %v, want ADOPTED", resp.GetAction())
+	}
+	if resp.GetActiveIssue().GetIssueId() != preID {
+		t.Fatalf("ActiveIssue.IssueId = %d, want %d", resp.GetActiveIssue().GetIssueId(), preID)
+	}
+	if resp.GetActiveIssue().GetOpenedAtUnix() != env.clock.Now().Unix() {
+		t.Fatalf("OpenedAtUnix = %d, want fallback %d", resp.GetActiveIssue().GetOpenedAtUnix(), env.clock.Now().Unix())
+	}
+
+	// Ensure no duplicate issue was created and existing labels were preserved (no seraphine-solver re-added).
+	issues, _ := env.gh.ListOpenIssues(ctx)
+	if len(issues) != 1 {
+		t.Fatalf("expected 1 open issue, got %d", len(issues))
+	}
+	if slices.Contains(issues[0].Labels, DefaultSolverLabel) {
+		t.Fatalf("expected seraphine-solver NOT to be re-added on adoption, labels = %v", issues[0].Labels)
+	}
+	if !slices.Contains(issues[0].Labels, "custom-label") {
+		t.Fatalf("expected custom-label preserved, labels = %v", issues[0].Labels)
+	}
+
+	stored, ok := readActiveIssueFromStore(t, env.st)
+	if !ok || stored.GetIssueId() != preID {
+		t.Fatalf("StoredActiveIssue = (%v, %v), want issue %d", stored, ok, preID)
+	}
+}
+
+type zeroOpenedAtGitHub struct {
+	github.GitHubClient
+}
+
+func (z *zeroOpenedAtGitHub) ListOpenIssues(ctx context.Context) ([]*github.Issue, error) {
+	issues, err := z.GitHubClient.ListOpenIssues(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, iss := range issues {
+		iss.OpenedAtUnix = 0
+	}
+	return issues, nil
+}
+
+func TestManualCloseAndNotFoundRecovery(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, true)
+	env.seedValidCookie(t)
+	if err := env.rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+
+	resp, err := env.rec.PostNextProblem(ctx)
+	if err != nil {
+		t.Fatalf("PostNextProblem() error = %v", err)
+	}
+	firstID := resp.GetActiveIssue().GetIssueId()
+
+	// Case 1: Manually closed on GitHub.
+	if err := env.gh.CloseIssue(ctx, firstID); err != nil {
+		t.Fatalf("CloseIssue() error = %v", err)
+	}
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(closed) error = %v", err)
+	}
+	if _, ok := readActiveIssueFromStore(t, env.st); ok {
+		t.Fatalf("expected active_issue cleared after manual close")
+	}
+
+	// Next tick opens a fresh issue.
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(reopen) error = %v", err)
+	}
+	stored, ok := readActiveIssueFromStore(t, env.st)
+	if !ok || stored.GetIssueId() == firstID {
+		t.Fatalf("expected fresh issue opened, got (%v, %v)", stored, ok)
+	}
+	secondID := stored.GetIssueId()
+
+	// Case 2: ErrIssueNotFound from GetIssue.
+	env.gh.getFn = func(ctx context.Context, issueNumber int64) (*github.Issue, error) {
+		if issueNumber == secondID {
+			return nil, github.ErrIssueNotFound
+		}
+		return env.gh.FakeClient.GetIssue(ctx, issueNumber)
+	}
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(not found) error = %v", err)
+	}
+	if _, ok := readActiveIssueFromStore(t, env.st); ok {
+		t.Fatalf("expected active_issue cleared after ErrIssueNotFound")
+	}
+}
+
+func TestTransientAddLabelFailureRecovery(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, true)
+	env.seedValidCookie(t)
+
+	var createCount int
+	env.gh.createFn = func(ctx context.Context, req github.CreateIssueRequest) (int64, error) {
+		createCount++
+		reqNoLabel := req
+		reqNoLabel.Labels = nil
+		id, err := env.gh.FakeClient.CreateIssue(ctx, reqNoLabel)
+		if err != nil {
+			return 0, err
+		}
+		return id, errors.New("transient add label failed")
+	}
+
+	if err := env.rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+	if err := env.rec.ReconcileOnce(ctx); err == nil {
+		t.Fatalf("expected ReconcileOnce() to surface transient AddLabel error")
+	}
+
+	stored, ok := readActiveIssueFromStore(t, env.st)
+	if !ok || stored.GetIssueId() == 0 {
+		t.Fatalf("expected StoredActiveIssue persisted despite transient AddLabel error")
+	}
+	id := stored.GetIssueId()
+
+	// Second tick repairs missing seraphine-solver label without creating a duplicate or invoking solver.
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(repair) error = %v", err)
+	}
+	if createCount != 1 {
+		t.Fatalf("CreateIssue called %d times, want 1", createCount)
+	}
+	iss, err := env.gh.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatalf("GetIssue() error = %v", err)
+	}
+	if !slices.Contains(iss.Labels, DefaultSolverLabel) {
+		t.Fatalf("expected %s repaired onto issue, labels = %v", DefaultSolverLabel, iss.Labels)
+	}
+	if len(env.solver.SolveCalls()) != 0 {
+		t.Fatalf("expected solver not invoked during label repair")
+	}
+}
+
+func TestBatonPassAndReadinessGate(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.seedValidCookie(t)
+	if err := env.rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+
+	// Open issue -> phase CODING.
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(open) error = %v", err)
+	}
+	st, _, _ := env.rec.Status()
+	if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING {
+		t.Fatalf("phase = %v, want CODING", st.GetPhase())
+	}
+
+	// Remove seraphine-solver while solver unregistered -> WAITING_FOR_DEPLOY.
+	if err := env.gh.RemoveLabel(ctx, st.GetIssueId(), DefaultSolverLabel); err != nil {
+		t.Fatalf("RemoveLabel() error = %v", err)
+	}
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(unregistered) error = %v", err)
+	}
+	st, _, _ = env.rec.Status()
+	if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY {
+		t.Fatalf("phase = %v, want WAITING_FOR_DEPLOY", st.GetPhase())
+	}
+
+	// Register solver without capability (2015,1,1) -> WAITING_FOR_DEPLOY.
+	env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 0, Day: 0, Part: 1}})
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(missing cap) error = %v", err)
+	}
+	st, _, _ = env.rec.Status()
+	if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY {
+		t.Fatalf("phase = %v, want WAITING_FOR_DEPLOY", st.GetPhase())
+	}
+
+	// Register with capability then advance clock past staleness threshold -> WAITING_FOR_DEPLOY.
+	env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	env.clock.Advance(state.DefaultStalenessThreshold + time.Second)
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(stale) error = %v", err)
+	}
+	st, _, _ = env.rec.Status()
+	if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY {
+		t.Fatalf("phase = %v, want WAITING_FOR_DEPLOY", st.GetPhase())
+	}
+	if len(env.solver.SolveCalls()) != 0 {
+		t.Fatalf("expected 0 Solve calls while waiting for deploy")
+	}
+
+	// Fresh heartbeat with capability -> Solve invoked!
+	env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "42", DurationMs: 5, BuildVersion: "v1"})
+	env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(ready) error = %v", err)
+	}
+	if len(env.solver.SolveCalls()) != 1 {
+		t.Fatalf("SolveCalls = %d, want 1", len(env.solver.SolveCalls()))
+	}
+}
+
+func TestDryRunDedupThenLiveSubmit(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, true)
+	env.seedValidCookie(t)
+	if err := env.rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+	resp, err := env.rec.PostNextProblem(ctx)
+	if err != nil {
+		t.Fatalf("PostNextProblem() error = %v", err)
+	}
+	id := resp.GetActiveIssue().GetIssueId()
+	if err := env.gh.RemoveLabel(ctx, id, DefaultSolverLabel); err != nil {
+		t.Fatalf("RemoveLabel() error = %v", err)
+	}
+
+	env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "232", DurationMs: 7, BuildVersion: "v1"})
+
+	// First dry-run tick runs solver once, skips AoC & comments.
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(dry-run 1) error = %v", err)
+	}
+	if len(env.solver.SolveCalls()) != 1 {
+		t.Fatalf("SolveCalls = %d, want 1", len(env.solver.SolveCalls()))
+	}
+	if len(env.aoc.Submissions()) != 0 {
+		t.Fatalf("expected 0 AoC submissions in dry-run")
+	}
+	st, dryRun, _ := env.rec.Status()
+	if !dryRun || st.GetLastDryRunVersion() != "v1" || st.GetLastTestedVersion() != "" {
+		t.Fatalf("unexpected dry-run status: st=%v dryRun=%v", st, dryRun)
+	}
+
+	// Second dry-run tick on same v1 is deduped.
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(dry-run 2) error = %v", err)
+	}
+	if len(env.solver.SolveCalls()) != 1 {
+		t.Fatalf("expected SolveCalls still 1 (deduped), got %d", len(env.solver.SolveCalls()))
+	}
+
+	// Flip --dry-run-submit=false with same deployed v1 -> immediately submits live!
+	liveRec := env.newReconciler(false)
+	if err := liveRec.Hydrate(ctx); err != nil {
+		t.Fatalf("live Hydrate() error = %v", err)
+	}
+	env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeWrong, WaitDuration: time.Minute})
+	if err := liveRec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("live ReconcileOnce(v1) error = %v", err)
+	}
+	if len(env.solver.SolveCalls()) != 2 {
+		t.Fatalf("expected SolveCalls = 2 after flip to live, got %d", len(env.solver.SolveCalls()))
+	}
+	if len(env.aoc.Submissions()) != 1 {
+		t.Fatalf("expected 1 live AoC submission on v1, got %d", len(env.aoc.Submissions()))
+	}
+
+	// Advance past cooldown: still v1 -> skipped because LastTestedVersion == "v1".
+	env.clock.Advance(2 * time.Minute)
+	if err := liveRec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("live ReconcileOnce(v1 repeat) error = %v", err)
+	}
+	if len(env.solver.SolveCalls()) != 2 {
+		t.Fatalf("expected SolveCalls still 2 for already-tested v1, got %d", len(env.solver.SolveCalls()))
+	}
+
+	// Deploy v2 -> triggers fresh solve and live submit.
+	env.tracker.Register("v2", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "233", DurationMs: 4, BuildVersion: "v2"})
+	env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+	if err := liveRec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("live ReconcileOnce(v2) error = %v", err)
+	}
+	if len(env.solver.SolveCalls()) != 3 {
+		t.Fatalf("expected SolveCalls = 3 for v2, got %d", len(env.solver.SolveCalls()))
+	}
+	if len(env.aoc.Submissions()) != 2 {
+		t.Fatalf("expected 2 AoC submissions, got %d", len(env.aoc.Submissions()))
+	}
+}
+
+func TestCorrectSubmissionAdvancesToPart2(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.seedValidCookie(t)
+	if err := env.rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+
+	resp, err := env.rec.PostNextProblem(ctx)
+	if err != nil {
+		t.Fatalf("PostNextProblem() error = %v", err)
+	}
+	p1ID := resp.GetActiveIssue().GetIssueId()
+	if err := env.gh.RemoveLabel(ctx, p1ID, DefaultSolverLabel); err != nil {
+		t.Fatalf("RemoveLabel() error = %v", err)
+	}
+
+	env.tracker.Register("v1.0.1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "  280 \n", DurationMs: 12, BuildVersion: "v1.0.1"})
+	env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce() error = %v", err)
+	}
+
+	// Trimmed answer submitted.
+	subs := env.aoc.Submissions()
+	if len(subs) != 1 || subs[0].Answer != "280" {
+		t.Fatalf("Submissions = %+v, want trimmed '280'", subs)
+	}
+
+	// Solution persisted.
+	sols := readSolutionsFromStore(t, env.st)
+	sol := sols.GetEntries()[puzzle.KeyString(2015, 1, 1)]
+	if sol == nil || sol.GetAnswer() != "280" || sol.GetBuildVersion() != "v1.0.1" {
+		t.Fatalf("VerifiedSolution = %v, want answer=280 build=v1.0.1", sol)
+	}
+
+	// Star recorded in vault.
+	if !env.vault.IsPuzzleSolved(2015, 1, 1) {
+		t.Fatalf("expected IsPuzzleSolved(2015, 1, 1) == true")
+	}
+
+	// Metrics recorded.
+	if val, _, ok := gatherMetricValue(t, env.recorder, "aoc_agentic_submissions_total", "outcome", string(aoc.OutcomeCorrect)); !ok || val != 1 {
+		t.Fatalf("submissions_total{outcome=correct} = (%v, %v), want 1", val, ok)
+	}
+	if _, cnt, ok := gatherMetricValue(t, env.recorder, "aoc_agentic_solve_duration_ms", "result", metrics.SolveResultOK); !ok || cnt != 1 {
+		t.Fatalf("solve_duration_ms{result=ok} count = (%v, %v), want 1", cnt, ok)
+	}
+
+	// Part 1 issue commented and closed.
+	p1Iss, err := env.gh.GetIssue(ctx, p1ID)
+	if err != nil {
+		t.Fatalf("GetIssue(p1) error = %v", err)
+	}
+	if p1Iss.State != github.IssueStateClosed {
+		t.Fatalf("p1 State = %v, want closed", p1Iss.State)
+	}
+	if len(p1Iss.Comments) != 1 || !strings.Contains(p1Iss.Comments[0].Body, "v1.0.1") || strings.Contains(p1Iss.Comments[0].Body, "((()") {
+		t.Fatalf("unexpected p1 comments: %+v", p1Iss.Comments)
+	}
+
+	// Immediately opened Part 2 issue.
+	openIssues, err := env.gh.ListOpenIssues(ctx)
+	if err != nil {
+		t.Fatalf("ListOpenIssues() error = %v", err)
+	}
+	if len(openIssues) != 1 || openIssues[0].Title != "Solve 2015 Day 1 Part 2" {
+		t.Fatalf("openIssues = %+v, want Solve 2015 Day 1 Part 2", openIssues)
+	}
+	if !slices.Contains(openIssues[0].Labels, DefaultSolverLabel) || !slices.Contains(openIssues[0].Assignees, DefaultAssignee) {
+		t.Fatalf("Part 2 issue missing label/assignee: %+v", openIssues[0])
+	}
+}
+
+func TestAlreadySolvedAndCrashRecovery(t *testing.T) {
+	ctx := context.Background()
+
+	// Case A: Crash recovery guard when vault already knows puzzle is solved.
+	t.Run("crash_recovery_guard", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		p1ID := resp.GetActiveIssue().GetIssueId()
+
+		if err := env.vault.RecordSolvedStar(ctx, 2015, 1, 1); err != nil {
+			t.Fatalf("RecordSolvedStar() error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce() error = %v", err)
+		}
+		p1Iss, _ := env.gh.GetIssue(ctx, p1ID)
+		if p1Iss.State != github.IssueStateClosed {
+			t.Fatalf("expected p1 closed via crash-recovery guard")
+		}
+		if len(env.solver.SolveCalls()) != 0 || len(env.aoc.Submissions()) != 0 {
+			t.Fatalf("expected no solver or AoC submit calls on crash-recovery guard")
+		}
+		openIssues, _ := env.gh.ListOpenIssues(ctx)
+		if len(openIssues) != 1 || openIssues[0].Title != "Solve 2015 Day 1 Part 2" {
+			t.Fatalf("expected advancement to Part 2, openIssues = %+v", openIssues)
+		}
+	})
+
+	// Case B: AoC returns ALREADY_SOLVED -> ResyncYear, brief comment, close, advance to Part 2.
+	t.Run("already_solved_outcome", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		p1ID := resp.GetActiveIssue().GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, p1ID, DefaultSolverLabel)
+
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "42", DurationMs: 2, BuildVersion: "v1"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeAlreadySolved})
+		env.aoc.SetStars(2015, &aoc.StarCalendar{Year: 2015, Stars: map[int32]int32{1: 1}})
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce() error = %v", err)
+		}
+		if env.aoc.StarsCalls() < 1 {
+			t.Fatalf("expected ResyncYear to invoke FetchStars")
+		}
+		p1Iss, _ := env.gh.GetIssue(ctx, p1ID)
+		if p1Iss.State != github.IssueStateClosed || len(p1Iss.Comments) != 1 {
+			t.Fatalf("expected p1 closed with 1 comment, got state=%v comments=%d", p1Iss.State, len(p1Iss.Comments))
+		}
+		openIssues, _ := env.gh.ListOpenIssues(ctx)
+		if len(openIssues) != 1 || openIssues[0].Title != "Solve 2015 Day 1 Part 2" {
+			t.Fatalf("expected Part 2 opened, openIssues = %+v", openIssues)
+		}
+	})
+}
+
+func TestRateLimitedCooldownPersistenceAndRetry(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.seedValidCookie(t)
+	if err := env.rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+	resp, err := env.rec.PostNextProblem(ctx)
+	if err != nil {
+		t.Fatalf("PostNextProblem() error = %v", err)
+	}
+	id := resp.GetActiveIssue().GetIssueId()
+	_ = env.gh.RemoveLabel(ctx, id, DefaultSolverLabel)
+
+	env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "42", DurationMs: 3, BuildVersion: "v1"})
+	env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{
+		Outcome:      aoc.OutcomeRateLimited,
+		WaitDuration: 90 * time.Second,
+	})
+
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(rate limited) error = %v", err)
+	}
+	st, _, allowUnix := env.rec.Status()
+	if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_COOLDOWN {
+		t.Fatalf("phase = %v, want WAITING_COOLDOWN", st.GetPhase())
+	}
+	if st.GetLastTestedVersion() != "" {
+		t.Fatalf("LastTestedVersion = %q, want empty on RATE_LIMITED", st.GetLastTestedVersion())
+	}
+	if allowUnix != env.clock.Now().Add(90*time.Second).Unix() {
+		t.Fatalf("nextSubmitAllowedUnix = %d, want %d", allowUnix, env.clock.Now().Add(90*time.Second).Unix())
+	}
+
+	// Restart simulation with fresh Reconciler over same store: skips solver during cooldown.
+	restarted := env.newReconciler(false)
+	if err := restarted.Hydrate(ctx); err != nil {
+		t.Fatalf("restarted.Hydrate() error = %v", err)
+	}
+	_, _, rAllow := restarted.Status()
+	if rAllow != allowUnix {
+		t.Fatalf("restarted nextSubmitAllowedUnix = %d, want %d", rAllow, allowUnix)
+	}
+	if err := restarted.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("restarted.ReconcileOnce(during cooldown) error = %v", err)
+	}
+	if len(env.solver.SolveCalls()) != 1 {
+		t.Fatalf("expected solver skipped during cooldown, SolveCalls = %d", len(env.solver.SolveCalls()))
+	}
+
+	// Advance past 90s (keeping solver heartbeat fresh) -> retries v1 and succeeds.
+	env.clock.Advance(91 * time.Second)
+	env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+	if err := restarted.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("restarted.ReconcileOnce(after cooldown) error = %v", err)
+	}
+	if len(env.solver.SolveCalls()) != 2 {
+		t.Fatalf("expected solver invoked after cooldown, SolveCalls = %d", len(env.solver.SolveCalls()))
+	}
+	if !env.vault.IsPuzzleSolved(2015, 1, 1) {
+		t.Fatalf("expected puzzle solved after cooldown retry")
+	}
+}
+
+func TestAuthExpiredCircuitBreaker(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("submit_auth_expired", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		_ = env.rec.Hydrate(ctx)
+		resp, _ := env.rec.PostNextProblem(ctx)
+		id := resp.GetActiveIssue().GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, id, DefaultSolverLabel)
+
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "42", DurationMs: 2, BuildVersion: "v1"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeAuthExpired})
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(auth expired) error = %v", err)
+		}
+		if _, ok := readActiveIssueFromStore(t, env.st); !ok {
+			t.Fatalf("expected active issue preserved on AUTH_EXPIRED")
+		}
+		iss, _ := env.gh.GetIssue(ctx, id)
+		if iss.State != github.IssueStateOpen {
+			t.Fatalf("expected issue kept open on AUTH_EXPIRED")
+		}
+		st, _, _ := env.rec.Status()
+		if st.GetLastTestedVersion() != "" {
+			t.Fatalf("LastTestedVersion = %q, want empty on AUTH_EXPIRED", st.GetLastTestedVersion())
+		}
+	})
+
+	t.Run("input_fetch_auth_expired", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		_ = env.rec.Hydrate(ctx)
+		resp, _ := env.rec.PostNextProblem(ctx)
+		id := resp.GetActiveIssue().GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, id, DefaultSolverLabel)
+
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.aoc.SetError(aoc.ErrAuthExpired)
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(input auth expired) error = %v", err)
+		}
+		if _, ok := readActiveIssueFromStore(t, env.st); !ok {
+			t.Fatalf("expected active issue preserved when input fetch hits ErrSessionExpired")
+		}
+	})
+}
+
+func TestInterimErrorHandlingAndSanitization(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("wrong_too_high_too_low", func(t *testing.T) {
+		for _, outcome := range []aoc.SubmitOutcome{aoc.OutcomeWrong, aoc.OutcomeTooHigh, aoc.OutcomeTooLow} {
+			t.Run(string(outcome), func(t *testing.T) {
+				env := newTestEnv(t, false)
+				env.seedValidCookie(t)
+				_ = env.rec.Hydrate(ctx)
+				resp, _ := env.rec.PostNextProblem(ctx)
+				id := resp.GetActiveIssue().GetIssueId()
+				_ = env.gh.RemoveLabel(ctx, id, DefaultSolverLabel)
+
+				env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+				env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "99", DurationMs: 5, BuildVersion: "v1"})
+				env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: outcome})
+
+				if err := env.rec.ReconcileOnce(ctx); err != nil {
+					t.Fatalf("ReconcileOnce(%s) error = %v", outcome, err)
+				}
+				st, _, allowUnix := env.rec.Status()
+				if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_MANUAL_FOLLOWUP {
+					t.Fatalf("phase = %v, want MANUAL_FOLLOWUP", st.GetPhase())
+				}
+				if st.GetLastTestedVersion() != "v1" {
+					t.Fatalf("LastTestedVersion = %q, want v1", st.GetLastTestedVersion())
+				}
+				if allowUnix != env.clock.Now().Add(aoc.DefaultSubmitCooldown).Unix() {
+					t.Fatalf("cooldown = %d, want DefaultSubmitCooldown", allowUnix)
+				}
+				iss, _ := env.gh.GetIssue(ctx, id)
+				if iss.State != github.IssueStateOpen || len(iss.Comments) != 1 {
+					t.Fatalf("expected open issue with 1 comment, state=%v comments=%d", iss.State, len(iss.Comments))
+				}
+				if slices.Contains(iss.Labels, DefaultSolverLabel) || slices.Contains(iss.Labels, "stuck") {
+					t.Fatalf("unexpected labels %v", iss.Labels)
+				}
+			})
+		}
+	})
+
+	t.Run("timeout_error_empty_answer_and_sanitization", func(t *testing.T) {
+		secretCookie := "session=" + strings.Repeat("a", 64)
+		rawInputLine := "secret-puzzle-input-line-12345"
+
+		cases := []struct {
+			name       string
+			dryRun     bool
+			setup      func(env *testEnv)
+			wantResult string
+		}{
+			{
+				name:   "solver_timeout_live",
+				dryRun: false,
+				setup: func(env *testEnv) {
+					env.solver.SetBlockUntilCancel(true)
+				},
+				wantResult: metrics.SolveResultTimeout,
+			},
+			{
+				name:   "solver_error_sanitized_live",
+				dryRun: false,
+				setup: func(env *testEnv) {
+					env.solver.SetSolveError(fmt.Errorf("failed on input %s with %s and Authorization: Bearer supersecret\x00\x1b[31m", rawInputLine, secretCookie))
+				},
+				wantResult: metrics.SolveResultError,
+			},
+			{
+				name:   "empty_whitespace_answer_live",
+				dryRun: false,
+				setup: func(env *testEnv) {
+					env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: " \t\n ", DurationMs: 1, BuildVersion: "v1"})
+				},
+				wantResult: metrics.SolveResultEmptyAnswer,
+			},
+			{
+				name:   "empty_answer_dry_run",
+				dryRun: true,
+				setup: func(env *testEnv) {
+					env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "   ", DurationMs: 1, BuildVersion: "v1"})
+				},
+				wantResult: metrics.SolveResultEmptyAnswer,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				env := newTestEnv(t, tc.dryRun)
+				env.aoc.SetInput(2015, 1, []byte(rawInputLine+"\nother-line\n"))
+				env.rec = env.newReconciler(tc.dryRun, func(c *Config) {
+					c.SolveTimeout = 25 * time.Millisecond
+				})
+				env.seedValidCookie(t)
+				_ = env.rec.Hydrate(ctx)
+				resp, _ := env.rec.PostNextProblem(ctx)
+				id := resp.GetActiveIssue().GetIssueId()
+				_ = env.gh.RemoveLabel(ctx, id, DefaultSolverLabel)
+
+				env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+				tc.setup(env)
+
+				if err := env.rec.ReconcileOnce(ctx); err != nil {
+					t.Fatalf("ReconcileOnce() error = %v", err)
+				}
+				if len(env.aoc.Submissions()) != 0 {
+					t.Fatalf("expected 0 AoC submissions, got %d", len(env.aoc.Submissions()))
+				}
+				if _, cnt, ok := gatherMetricValue(t, env.recorder, "aoc_agentic_solve_duration_ms", "result", tc.wantResult); !ok || cnt != 1 {
+					t.Fatalf("solve_duration_ms{result=%s} = (%d, %v), want 1", tc.wantResult, cnt, ok)
+				}
+
+				st, _, _ := env.rec.Status()
+				iss, _ := env.gh.GetIssue(ctx, id)
+				if tc.dryRun {
+					if st.GetLastDryRunVersion() != "v1" || len(iss.Comments) != 0 {
+						t.Fatalf("dry-run expected LastDryRunVersion=v1 and 0 comments, got st=%v comments=%d", st, len(iss.Comments))
+					}
+				} else {
+					if st.GetLastTestedVersion() != "v1" || st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_MANUAL_FOLLOWUP {
+						t.Fatalf("live expected LastTestedVersion=v1 and MANUAL_FOLLOWUP, got st=%v", st)
+					}
+					if len(iss.Comments) != 1 || iss.State != github.IssueStateOpen {
+						t.Fatalf("expected open issue with 1 comment, state=%v comments=%d", iss.State, len(iss.Comments))
+					}
+					body := iss.Comments[0].Body
+					if strings.Contains(body, rawInputLine) || strings.Contains(body, secretCookie) || strings.Contains(body, "supersecret") || strings.ContainsAny(body, "\x00\x1b") {
+						t.Fatalf("comment leaked sensitive data or control chars: %q", body)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("transient_unavailable_and_parse_error_backoff", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		_ = env.rec.Hydrate(ctx)
+		resp, _ := env.rec.PostNextProblem(ctx)
+		id := resp.GetActiveIssue().GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, id, DefaultSolverLabel)
+
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveError(status.Error(codes.Unavailable, "pod restarting"))
+
+		if err := env.rec.ReconcileOnce(ctx); err == nil {
+			t.Fatalf("expected error on codes.Unavailable")
+		}
+		st, _, _ := env.rec.Status()
+		iss, _ := env.gh.GetIssue(ctx, id)
+		if st.GetLastTestedVersion() != "" || len(iss.Comments) != 0 {
+			t.Fatalf("expected no version bump or comment on Unavailable, got st=%v comments=%d", st, len(iss.Comments))
+		}
+
+		// Clear solver error, inject malformed HTML from AoC -> 60s DefaultErrorBackoff, version untouched.
+		env.solver.SetSolveError(nil)
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "42", DurationMs: 2, BuildVersion: "v1"})
+		env.aoc.SetSubmitFunc(func(ctx context.Context, year, day, part int32, answer string) (*aoc.SubmitResult, error) {
+			return nil, aoc.ErrParseFailed
+		})
+
+		if err := env.rec.ReconcileOnce(ctx); err == nil {
+			t.Fatalf("expected error on ErrParseFailed")
+		}
+		st, _, allowUnix := env.rec.Status()
+		if st.GetLastTestedVersion() != "" {
+			t.Fatalf("LastTestedVersion = %q, want empty on ErrParseFailed", st.GetLastTestedVersion())
+		}
+		if allowUnix != env.clock.Now().Add(aoc.DefaultErrorBackoff).Unix() {
+			t.Fatalf("backoff = %d, want DefaultErrorBackoff", allowUnix)
+		}
+
+		// Advance past 60s backoff and succeed.
+		env.clock.Advance(aoc.DefaultErrorBackoff + time.Second)
+		env.aoc.SetSubmitFunc(nil)
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(after backoff) error = %v", err)
+		}
+		if !env.vault.IsPuzzleSolved(2015, 1, 1) {
+			t.Fatalf("expected puzzle solved after backoff")
+		}
+	})
+}
+
+func TestFinalDayPart2AutoClaim(t *testing.T) {
+	ctx := context.Background()
+
+	seedCompleteYear := func(aocFake *aoc.FakeClient, year int32, skipFinalPart2 bool) {
+		days := puzzle.DaysInYear(year)
+		dayMap := make(map[int32]int32, days)
+		var total int32
+		for d := int32(1); d <= days; d++ {
+			stars := int32(2)
+			if skipFinalPart2 && d == days {
+				stars = 1
+			}
+			dayMap[d] = stars
+			total += stars
+		}
+		aocFake.SetStars(year, &aoc.StarCalendar{Year: year, Stars: dayMap})
+	}
+
+	t.Run("2015_day25_part2_dry_run_cooldown_and_live", func(t *testing.T) {
+		env := newTestEnv(t, true)
+		seedCompleteYear(env.aoc, 2015, true)
+		env.aoc.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 49}})
+		env.seedValidCookie(t)
+		_ = env.rec.Hydrate(ctx)
+
+		// Dry-run auto-claim returns NONE ("dry_run_auto_claim") and skips POST /answer and GitHub issue creation.
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(dry-run auto-claim) error = %v", err)
+		}
+		if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_NONE || resp.GetReason() != "dry_run_auto_claim" {
+			t.Fatalf("resp = %v, want NONE/dry_run_auto_claim", resp)
+		}
+		// Repeated tick dedupes dry-run log and still makes 0 submissions / 0 issues.
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(dry-run repeat) error = %v", err)
+		}
+		if len(env.aoc.Submissions()) != 0 {
+			t.Fatalf("expected 0 submissions in dry-run auto-claim")
+		}
+		issues, _ := env.gh.ListOpenIssues(ctx)
+		if len(issues) != 0 {
+			t.Fatalf("expected 0 GitHub issues for final-day Part 2")
+		}
+
+		// Live with active cooldown defers.
+		liveRec := env.newReconciler(false)
+		_ = liveRec.Hydrate(ctx)
+		_, _ = env.throttle.SetSubmitCooldown(ctx, 30*time.Second)
+		resp, err = liveRec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(cooldown) error = %v", err)
+		}
+		if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_NONE || resp.GetReason() != "cooldown_active" {
+			t.Fatalf("resp = %v, want NONE/cooldown_active", resp)
+		}
+
+		// Advance past cooldown -> live auto-claim submits "0", records star 50, persists auto-claim solution.
+		env.clock.Advance(31 * time.Second)
+		env.aoc.SetSubmitResult(2015, 25, 2, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+		resp, err = liveRec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(live auto-claim) error = %v", err)
+		}
+		if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_AUTO_CLAIMED {
+			t.Fatalf("Action = %v, want AUTO_CLAIMED", resp.GetAction())
+		}
+		if cp := resp.GetClaimedPuzzle(); cp.GetYear() != 2015 || cp.GetDay() != 25 || cp.GetPart() != 2 {
+			t.Fatalf("ClaimedPuzzle = %v, want (2015,25,2)", cp)
+		}
+		subs := env.aoc.Submissions()
+		if len(subs) != 1 || subs[0].Year != 2015 || subs[0].Day != 25 || subs[0].Part != 2 || subs[0].Answer != "0" {
+			t.Fatalf("Submissions = %+v, want (2015,25,2,'0')", subs)
+		}
+		if !env.vault.IsPuzzleSolved(2015, 25, 2) {
+			t.Fatalf("expected (2015,25,2) recorded as solved")
+		}
+		sols := readSolutionsFromStore(t, env.st)
+		sol := sols.GetEntries()[puzzle.KeyString(2015, 25, 2)]
+		if sol == nil || sol.GetBuildVersion() != AutoClaimBuildVersion {
+			t.Fatalf("VerifiedSolution = %v, want BuildVersion=%q", sol, AutoClaimBuildVersion)
+		}
+		if val, _, ok := gatherMetricValue(t, env.recorder, "aoc_agentic_submissions_total", "outcome", string(aoc.OutcomeCorrect)); !ok || val != 1 {
+			t.Fatalf("submissions_total{outcome=correct} = (%v, %v), want 1", val, ok)
+		}
+	})
+
+	t.Run("2025_day12_part2_already_solved_and_rate_limit", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		events := &aoc.EventSummary{YearStars: make(map[int32]int32)}
+		for y := int32(2015); y <= 2024; y++ {
+			seedCompleteYear(env.aoc, y, false)
+			events.YearStars[y] = puzzle.MaxStarsInYear(y)
+		}
+		seedCompleteYear(env.aoc, 2025, true)
+		events.YearStars[2025] = 23
+		env.aoc.SetEvents(events)
+		env.seedValidCookie(t)
+		_ = env.rec.Hydrate(ctx)
+
+		// First attempt returns RATE_LIMITED -> persists cooldown.
+		env.aoc.SetSubmitResult(2025, 12, 2, &aoc.SubmitResult{
+			Outcome:      aoc.OutcomeRateLimited,
+			WaitDuration: 45 * time.Second,
+		})
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(rate limited) error = %v", err)
+		}
+		if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_NONE {
+			t.Fatalf("Action = %v, want NONE", resp.GetAction())
+		}
+
+		// Advance clock, return ALREADY_SOLVED -> ResyncYear + AUTO_CLAIMED.
+		env.clock.Advance(46 * time.Second)
+		env.aoc.SetSubmitResult(2025, 12, 2, &aoc.SubmitResult{Outcome: aoc.OutcomeAlreadySolved})
+		seedCompleteYear(env.aoc, 2025, false)
+
+		resp, err = env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(2025 auto-claim already solved) error = %v", err)
+		}
+		if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_AUTO_CLAIMED {
+			t.Fatalf("Action = %v, want AUTO_CLAIMED", resp.GetAction())
+		}
+		if cp := resp.GetClaimedPuzzle(); cp.GetYear() != 2025 || cp.GetDay() != 12 || cp.GetPart() != 2 {
+			t.Fatalf("ClaimedPuzzle = %v, want (2025,12,2)", cp)
+		}
+		if !env.vault.IsPuzzleSolved(2025, 12, 2) {
+			t.Fatalf("expected (2025,12,2) solved after ResyncYear")
+		}
+	})
+}
+
+func TestRunLifecycleAndMetricsSnapshot(t *testing.T) {
+	env := newTestEnv(t, true)
+	env.seedValidCookie(t)
+	env.rec = env.newReconciler(true, func(c *Config) {
+		c.ReconcileInterval = 15 * time.Millisecond
+	})
+	if err := env.rec.Hydrate(context.Background()); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+
+	snap := env.rec.MetricsSnapshot()
+	if snap.HasActiveIssue {
+		t.Fatalf("expected HasActiveIssue=false before Run")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		env.rec.Run(ctx)
+		close(done)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		snap = env.rec.ReconcilerMetricsSnapshot()
+		if snap.HasActiveIssue {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatalf("timed out waiting for Run() immediate startup tick to open active issue")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	env.clock.Advance(42 * time.Second)
+	snap = env.rec.ReconcilerMetricsSnapshot()
+	if !snap.HasActiveIssue || snap.ActiveIssueAgeSeconds < 42 {
+		t.Fatalf("ReconcilerMetricsSnapshot() = %+v, want age >= 42s", snap)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Run() did not exit cleanly after context cancellation")
+	}
+}
