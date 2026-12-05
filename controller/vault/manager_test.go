@@ -1129,3 +1129,355 @@ func TestManagerStatusUnsyncedTriggersCoalescedSync(t *testing.T) {
 			fakeAoC.EventsCalls(), fakeAoC.StarsCalls())
 	}
 }
+
+func TestManagerNextEligiblePuzzleAndInitialSync(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+
+	// 1. Unconfigured session.
+	st, fakeAoC, gh, mgr := newConfiguredTestSetup(t, now)
+	key, state, reason, err := mgr.NextEligiblePuzzle(ctx)
+	if err != nil {
+		t.Fatalf("NextEligiblePuzzle(unconfigured) err = %v", err)
+	}
+	if key != nil || state != pb.SessionState_SESSION_STATE_UNCONFIGURED || reason != "session_unconfigured" {
+		t.Fatalf("NextEligiblePuzzle(unconfigured) = (%v, %v, %q), want (nil, UNCONFIGURED, session_unconfigured)", key, state, reason)
+	}
+
+	// 2. Expired session.
+	expiredBytes, _ := proto.Marshal(&pb.StoredCookieState{
+		State:         pb.SessionState_SESSION_STATE_EXPIRED,
+		UpdatedAtUnix: now.Unix(),
+	})
+	_ = st.Write(ctx, KeyAuthCookie, expiredBytes)
+	mgrExpired := NewManager(st, fakeAoC, gh, func() time.Time { return now })
+	key, state, reason, err = mgrExpired.NextEligiblePuzzle(ctx)
+	if err != nil {
+		t.Fatalf("NextEligiblePuzzle(expired) err = %v", err)
+	}
+	if key != nil || state != pb.SessionState_SESSION_STATE_EXPIRED || reason != "session_expired" {
+		t.Fatalf("NextEligiblePuzzle(expired) = (%v, %v, %q), want (nil, EXPIRED, session_expired)", key, state, reason)
+	}
+
+	// 3. Valid session with unsynced calendars triggers initial coalesced sync.
+	st3, fakeAoC3, gh3, _ := newConfiguredTestSetup(t, now)
+	validBytes, _ := proto.Marshal(&pb.StoredCookieState{
+		Session:       testValidToken,
+		State:         pb.SessionState_SESSION_STATE_VALID,
+		UpdatedAtUnix: now.Unix(),
+	})
+	_ = st3.Write(ctx, KeyAuthCookie, validBytes)
+	fakeAoC3.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 2}})
+	fakeAoC3.SetStars(2015, &aoc.StarCalendar{Year: 2015, Stars: map[int32]int32{1: 2}})
+
+	mgr3 := NewManager(st3, fakeAoC3, gh3, func() time.Time { return now })
+	key, state, reason, err = mgr3.NextEligiblePuzzle(ctx)
+	if err != nil {
+		t.Fatalf("NextEligiblePuzzle(valid unsynced) err = %v", err)
+	}
+	if state != pb.SessionState_SESSION_STATE_VALID || reason != "eligible" {
+		t.Fatalf("state/reason = (%v, %q), want (VALID, eligible)", state, reason)
+	}
+	if key.GetYear() != 2015 || key.GetDay() != 2 || key.GetPart() != 1 {
+		t.Fatalf("NextEligiblePuzzle() = %v, want 2015-2-1", key)
+	}
+	if fakeAoC3.EventsCalls() != 1 || fakeAoC3.StarsCalls() != 1 {
+		t.Fatalf("expected 1 FetchEvents and 1 FetchStars, got %d / %d", fakeAoC3.EventsCalls(), fakeAoC3.StarsCalls())
+	}
+
+	// Calling again when LastSyncedUnix > 0 must NOT re-call FetchEvents.
+	key, state, reason, err = mgr3.NextEligiblePuzzle(ctx)
+	if err != nil {
+		t.Fatalf("NextEligiblePuzzle(already synced) err = %v", err)
+	}
+	if fakeAoC3.EventsCalls() != 1 {
+		t.Fatalf("expected FetchEvents calls to stay 1, got %d", fakeAoC3.EventsCalls())
+	}
+	if key.GetYear() != 2015 || key.GetDay() != 2 || key.GetPart() != 1 || state != pb.SessionState_SESSION_STATE_VALID || reason != "eligible" {
+		t.Fatalf("unexpected second result: (%v, %v, %q)", key, state, reason)
+	}
+
+	// 4. Initial sync hitting ErrAuthExpired trips circuit breaker and returns SESSION_STATE_EXPIRED.
+	st4, fakeAoC4, gh4, _ := newConfiguredTestSetup(t, now)
+	_ = st4.Write(ctx, KeyAuthCookie, validBytes)
+	fakeAoC4.SetValidSession("different-token")
+	mgr4 := NewManager(st4, fakeAoC4, gh4, func() time.Time { return now })
+	key, state, reason, err = mgr4.NextEligiblePuzzle(ctx)
+	if err != nil {
+		t.Fatalf("NextEligiblePuzzle(auth expired sync) err = %v", err)
+	}
+	if key != nil || state != pb.SessionState_SESSION_STATE_EXPIRED || reason != "session_expired" {
+		t.Fatalf("NextEligiblePuzzle(auth expired sync) = (%v, %v, %q), want (nil, EXPIRED, session_expired)", key, state, reason)
+	}
+	openIssues, _ := gh4.ListOpenIssues(ctx)
+	if len(openIssues) != 1 {
+		t.Fatalf("expected circuit breaker alert issue, got %v", openIssues)
+	}
+}
+
+func TestManagerIsPuzzleSolvedAndRecordSolvedStar(t *testing.T) {
+	ctx := context.Background()
+	cur := est(t, 2024, 12, 10, 12, 0, 0)
+	st := newFaultStore()
+	fakeAoC := newHookAoCClient()
+	fakeAoC.SetValidSession(testValidToken)
+	fakeAoC.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 0}})
+	gh := newFaultGitHub()
+	mgr := NewManager(st, fakeAoC, gh, func() time.Time { return cur })
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+
+	// Invalid coordinates and absent stars return false.
+	if mgr.IsPuzzleSolved(2015, 1, 0) || mgr.IsPuzzleSolved(2014, 1, 1) || mgr.IsPuzzleSolved(2025, 25, 1) {
+		t.Fatal("expected false for invalid coordinates")
+	}
+	if mgr.IsPuzzleSolved(2015, 1, 1) || mgr.IsPuzzleSolved(2015, 1, 2) {
+		t.Fatal("expected false before stars are recorded")
+	}
+
+	// Invalid key rejected by RecordSolvedStar.
+	if err := mgr.RecordSolvedStar(ctx, 2015, 0, 1); !errors.Is(err, ErrInvalidPuzzleKey) {
+		t.Fatalf("RecordSolvedStar(invalid) err = %v, want ErrInvalidPuzzleKey", err)
+	}
+
+	// Record Part 1: updates Snapshot, IsPuzzleSolved, NextEligiblePuzzle, and pstore.
+	cur = cur.Add(10 * time.Second)
+	if err := mgr.RecordSolvedStar(ctx, 2015, 1, 1); err != nil {
+		t.Fatalf("RecordSolvedStar(2015, 1, 1): %v", err)
+	}
+	if !mgr.IsPuzzleSolved(2015, 1, 1) || mgr.IsPuzzleSolved(2015, 1, 2) {
+		t.Fatalf("after Part 1: solved(1)=%v solved(2)=%v, want true/false", mgr.IsPuzzleSolved(2015, 1, 1), mgr.IsPuzzleSolved(2015, 1, 2))
+	}
+	if snap := mgr.Snapshot(); snap.YearStars[2015] != 1 {
+		t.Fatalf("Snapshot().YearStars[2015] = %d, want 1", snap.YearStars[2015])
+	}
+	nextKey, _, _, err := mgr.NextEligiblePuzzle(ctx)
+	if err != nil || nextKey.GetYear() != 2015 || nextKey.GetDay() != 1 || nextKey.GetPart() != 2 {
+		t.Fatalf("NextEligiblePuzzle after Part 1 = (%v, %v), want 2015-1-2", nextKey, err)
+	}
+
+	// Record Part 2: updates TotalStars, LastSyncedUnix, and advances NextEligiblePuzzle to Day 2 Part 1.
+	cur = cur.Add(10 * time.Second)
+	if err := mgr.RecordSolvedStar(ctx, 2015, 1, 2); err != nil {
+		t.Fatalf("RecordSolvedStar(2015, 1, 2): %v", err)
+	}
+	if !mgr.IsPuzzleSolved(2015, 1, 1) || !mgr.IsPuzzleSolved(2015, 1, 2) {
+		t.Fatal("expected both Part 1 and Part 2 solved")
+	}
+	if snap := mgr.Snapshot(); snap.YearStars[2015] != 2 {
+		t.Fatalf("Snapshot().YearStars[2015] = %d, want 2", snap.YearStars[2015])
+	}
+	nextKey, _, _, err = mgr.NextEligiblePuzzle(ctx)
+	if err != nil || nextKey.GetYear() != 2015 || nextKey.GetDay() != 2 || nextKey.GetPart() != 1 {
+		t.Fatalf("NextEligiblePuzzle after Part 2 = (%v, %v), want 2015-2-1", nextKey, err)
+	}
+
+	// Never downgrades an already-earned 2-star day when recording Part 1 again.
+	if err := mgr.RecordSolvedStar(ctx, 2015, 1, 1); err != nil {
+		t.Fatalf("RecordSolvedStar(downgrade check): %v", err)
+	}
+	if !mgr.IsPuzzleSolved(2015, 1, 2) || mgr.Snapshot().YearStars[2015] != 2 {
+		t.Fatal("RecordSolvedStar downgraded existing 2 stars")
+	}
+
+	// Verify persistence across restart via fresh Manager.Hydrate.
+	restarted := NewManager(st, fakeAoC, gh, func() time.Time { return cur })
+	if err := restarted.Hydrate(ctx); err != nil {
+		t.Fatalf("restarted.Hydrate: %v", err)
+	}
+	if !restarted.IsPuzzleSolved(2015, 1, 2) || restarted.Snapshot().YearStars[2015] != 2 {
+		t.Fatalf("restarted state = solved:%v stars:%d, want true / 2",
+			restarted.IsPuzzleSolved(2015, 1, 2), restarted.Snapshot().YearStars[2015])
+	}
+	status, err := restarted.Status(ctx, false)
+	if err != nil || status.Stars.GetLastSyncedUnix() != cur.Unix() {
+		t.Fatalf("restarted Status LastSyncedUnix = %d, want %d (err=%v)", status.Stars.GetLastSyncedUnix(), cur.Unix(), err)
+	}
+
+	// Storage write failure leaves in-memory state uncorrupted.
+	st.setKeyWriteErr(KeyCalendar(2015), errors.New("disk full"))
+	if err := mgr.RecordSolvedStar(ctx, 2015, 2, 1); !errors.Is(err, ErrStorageUnavailable) {
+		t.Fatalf("RecordSolvedStar(write err) = %v, want ErrStorageUnavailable", err)
+	}
+	if mgr.IsPuzzleSolved(2015, 2, 1) || mgr.Snapshot().YearStars[2015] != 2 {
+		t.Fatal("in-memory calendar mutated despite pstore write error")
+	}
+}
+
+func TestManagerResyncYear(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	st, fakeAoC, gh, mgr := newConfiguredTestSetup(t, now)
+
+	// Invalid year & unconfigured session.
+	if err := mgr.ResyncYear(ctx, 2014); !errors.Is(err, ErrInvalidPuzzleKey) {
+		t.Fatalf("ResyncYear(2014) err = %v, want ErrInvalidPuzzleKey", err)
+	}
+	if err := mgr.ResyncYear(ctx, 2015); !errors.Is(err, ErrSessionUnconfigured) {
+		t.Fatalf("ResyncYear(unconfigured) err = %v, want ErrSessionUnconfigured", err)
+	}
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+
+	fakeAoC.SetStars(2015, &aoc.StarCalendar{
+		Year:  2015,
+		Stars: map[int32]int32{1: 2, 2: 1},
+	})
+	if err := mgr.ResyncYear(ctx, 2015); err != nil {
+		t.Fatalf("ResyncYear(2015): %v", err)
+	}
+	if !mgr.IsPuzzleSolved(2015, 1, 2) || !mgr.IsPuzzleSolved(2015, 2, 1) || mgr.IsPuzzleSolved(2015, 2, 2) {
+		t.Fatal("unexpected solved state after ResyncYear")
+	}
+	if snap := mgr.Snapshot(); snap.YearStars[2015] != 3 {
+		t.Fatalf("Snapshot().YearStars[2015] = %d, want 3", snap.YearStars[2015])
+	}
+
+	// Verify persisted to pstore.
+	restarted := NewManager(st, fakeAoC, gh, func() time.Time { return now })
+	if err := restarted.Hydrate(ctx); err != nil {
+		t.Fatalf("restarted.Hydrate: %v", err)
+	}
+	if restarted.Snapshot().YearStars[2015] != 3 {
+		t.Fatalf("restarted Snapshot().YearStars[2015] = %d, want 3", restarted.Snapshot().YearStars[2015])
+	}
+
+	// ErrAuthExpired trips circuit breaker and returns ErrSessionExpired.
+	fakeAoC.SetValidSession("rotated-token")
+	if err := mgr.ResyncYear(ctx, 2015); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("ResyncYear(auth expired) err = %v, want ErrSessionExpired", err)
+	}
+	if mgr.Snapshot().SessionValid {
+		t.Fatal("expected circuit breaker to mark session invalid")
+	}
+	openIssues, _ := gh.ListOpenIssues(ctx)
+	if len(openIssues) != 1 {
+		t.Fatalf("expected 1 alert issue, got %v", openIssues)
+	}
+}
+
+func TestManagerSubmitAnswerAndCircuitBreaker(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+
+	// Case 1: Validation, unconfigured check, success path, and ErrAuthExpired error trip.
+	st, fakeAoC, gh, mgr := newConfiguredTestSetup(t, now)
+	if _, err := mgr.SubmitAnswer(ctx, 2015, 1, 3, "42"); !errors.Is(err, ErrInvalidPuzzleKey) {
+		t.Fatalf("SubmitAnswer(invalid part) err = %v, want ErrInvalidPuzzleKey", err)
+	}
+	if _, err := mgr.SubmitAnswer(ctx, 2015, 1, 1, "42"); !errors.Is(err, ErrSessionUnconfigured) {
+		t.Fatalf("SubmitAnswer(unconfigured) err = %v, want ErrSessionUnconfigured", err)
+	}
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+	fakeAoC.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{
+		Outcome:    aoc.OutcomeCorrect,
+		RawMessage: "That's the right answer!",
+	})
+	res, err := mgr.SubmitAnswer(ctx, 2015, 1, 1, "42")
+	if err != nil {
+		t.Fatalf("SubmitAnswer(valid): %v", err)
+	}
+	if res.Outcome != aoc.OutcomeCorrect {
+		t.Fatalf("SubmitAnswer Outcome = %v, want OutcomeCorrect", res.Outcome)
+	}
+
+	// Trip breaker via aoc.ErrAuthExpired error.
+	fakeAoC.SetValidSession("other-token")
+	if _, err := mgr.SubmitAnswer(ctx, 2015, 1, 1, "42"); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("SubmitAnswer(ErrAuthExpired) err = %v, want ErrSessionExpired", err)
+	}
+	if mgr.Snapshot().SessionValid {
+		t.Fatal("expected circuit breaker to invalidate session on ErrAuthExpired")
+	}
+	openIssues, _ := gh.ListOpenIssues(ctx)
+	if len(openIssues) != 1 {
+		t.Fatalf("expected 1 alert issue after ErrAuthExpired, got %v", openIssues)
+	}
+	_ = st
+
+	// Case 2: Trip breaker via OutcomeAuthExpired in non-nil SubmitResult with nil error.
+	st2, fakeAoC2, gh2, mgr2 := newConfiguredTestSetup(t, now)
+	if _, err := mgr2.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie 2: %v", err)
+	}
+	fakeAoC2.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{
+		Outcome:    aoc.OutcomeAuthExpired,
+		RawMessage: "Please log in",
+	})
+	if _, err := mgr2.SubmitAnswer(ctx, 2015, 1, 1, "42"); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("SubmitAnswer(OutcomeAuthExpired) err = %v, want ErrSessionExpired", err)
+	}
+	if mgr2.Snapshot().SessionValid {
+		t.Fatal("expected circuit breaker to invalidate session on OutcomeAuthExpired")
+	}
+	openIssues2, _ := gh2.ListOpenIssues(ctx)
+	if len(openIssues2) != 1 {
+		t.Fatalf("expected 1 alert issue after OutcomeAuthExpired, got %v", openIssues2)
+	}
+	rawCookie, err := st2.Read(ctx, KeyAuthCookie)
+	if err != nil {
+		t.Fatalf("Read cookie state: %v", err)
+	}
+	var stored pb.StoredCookieState
+	_ = proto.Unmarshal(rawCookie, &stored)
+	if stored.GetState() != pb.SessionState_SESSION_STATE_EXPIRED {
+		t.Fatalf("persisted cookie state = %v, want EXPIRED", stored.GetState())
+	}
+}
+
+func TestManagerPart1ToPart2UnlockAfterRecordSolvedStar(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	st, fakeAoC, _, mgr := newConfiguredTestSetup(t, now)
+
+	part2Prose := "## Part Two\n\nUnlocked Part 2 prose."
+	var unlocked atomic.Bool
+	fakeAoC.fetchSpecFn = func(fctx context.Context, session string, year, day, part int32, next func(context.Context, string, int32, int32, int32) (*aoc.Spec, error)) (*aoc.Spec, error) {
+		if part == 2 && !unlocked.Load() {
+			return nil, aoc.ErrPart2Locked
+		}
+		return next(fctx, session, year, day, part)
+	}
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+
+	// Initially Part 2 is locked and ErrPart2Locked must not be cached in pstore.
+	if _, _, err := mgr.GetPuzzleSpec(ctx, 2015, 1, 2); !errors.Is(err, ErrPart2Locked) {
+		t.Fatalf("locked GetPuzzleSpec(2015, 1, 2) err = %v, want ErrPart2Locked", err)
+	}
+	if _, rerr := st.Read(ctx, KeySpec(2015, 1, 2)); !errors.Is(rerr, store.ErrNotFound) {
+		t.Fatalf("locked Part 2 cached unexpectedly: %v", rerr)
+	}
+
+	// Record Part 1 solved and unlock Part 2 on AoC.
+	if err := mgr.RecordSolvedStar(ctx, 2015, 1, 1); err != nil {
+		t.Fatalf("RecordSolvedStar: %v", err)
+	}
+	unlocked.Store(true)
+	fakeAoC.SetSpec(2015, 1, 2, &aoc.Spec{Year: 2015, Day: 1, Part: 2, Prose: part2Prose})
+
+	nextKey, _, _, err := mgr.NextEligiblePuzzle(ctx)
+	if err != nil || nextKey.GetYear() != 2015 || nextKey.GetDay() != 1 || nextKey.GetPart() != 2 {
+		t.Fatalf("NextEligiblePuzzle = (%v, %v), want 2015-1-2", nextKey, err)
+	}
+
+	got2, fromCache, err := mgr.GetPuzzleSpec(ctx, 2015, 1, 2)
+	if err != nil || fromCache || got2 != part2Prose {
+		t.Fatalf("unlocked GetPuzzleSpec = (%q, %v, %v), want (%q, false, nil)", got2, fromCache, err, part2Prose)
+	}
+
+	// Subsequent call hits write-once cache.
+	got2Cached, fromCache2, err := mgr.GetPuzzleSpec(ctx, 2015, 1, 2)
+	if err != nil || !fromCache2 || got2Cached != part2Prose {
+		t.Fatalf("cached GetPuzzleSpec = (%q, %v, %v), want (%q, true, nil)", got2Cached, fromCache2, err, part2Prose)
+	}
+}

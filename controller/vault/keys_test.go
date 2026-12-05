@@ -12,6 +12,12 @@ func TestCanonicalKeysAndConstants(t *testing.T) {
 	if KeyStuck != "adventofcode-agentic/state/stuck" {
 		t.Errorf("KeyStuck = %q, want %q", KeyStuck, "adventofcode-agentic/state/stuck")
 	}
+	if KeyActiveIssue != "adventofcode-agentic/state/active_issue" {
+		t.Errorf("KeyActiveIssue = %q, want %q", KeyActiveIssue, "adventofcode-agentic/state/active_issue")
+	}
+	if KeySolutions != "adventofcode-agentic/state/solutions" {
+		t.Errorf("KeySolutions = %q, want %q", KeySolutions, "adventofcode-agentic/state/solutions")
+	}
 	if AlertIssueTitle != "Refresh AoC session cookie" {
 		t.Errorf("AlertIssueTitle = %q, want %q", AlertIssueTitle, "Refresh AoC session cookie")
 	}

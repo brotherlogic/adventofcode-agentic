@@ -33,6 +33,15 @@ func SelectNextPuzzle(now time.Time, calendars map[int32]*pb.StoredStarCalendar,
 				}
 				// Part 1 is parked, so Part 2 is not eligible; skip to the next day.
 			case stars == 1:
+				if puzzle.IsFinalDayPart2(year, day, 2) {
+					var yearStars int32
+					for d := int32(1); d <= days; d++ {
+						yearStars += dayStars[d]
+					}
+					if yearStars != puzzle.MaxStarsInYear(year)-1 {
+						continue
+					}
+				}
 				if _, parked := stuckEntries[puzzle.KeyString(year, day, 2)]; !parked {
 					return &pb.PuzzleKey{Year: year, Day: day, Part: 2}, true
 				}
