@@ -67,12 +67,53 @@ message SolverStatus {
   double heartbeat_age_seconds = 6;
 }
 
+enum ActiveIssuePhase {
+  ACTIVE_ISSUE_PHASE_UNSPECIFIED = 0;
+  ACTIVE_ISSUE_PHASE_CODING = 1;
+  ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY = 2;
+  ACTIVE_ISSUE_PHASE_WAITING_COOLDOWN = 3;
+  ACTIVE_ISSUE_PHASE_VALIDATING = 4;
+  ACTIVE_ISSUE_PHASE_MANUAL_FOLLOWUP = 5;
+}
+
+message ActiveIssueStatus {
+  bool has_active = 1;
+  int64 issue_id = 2;
+  PuzzleKey puzzle = 3;
+  ActiveIssuePhase phase = 4;
+  int64 opened_at_unix = 5;
+  string last_tested_version = 6;
+  string last_dry_run_version = 7;
+  double age_seconds = 8;
+}
+
 message GetStatusResponse {
   string controller_build_version = 1;
   SolverStatus solver = 2;
   SessionStatus session = 3;
   StarSummary stars = 4;
   NextPuzzleStatus next_puzzle = 5;
+  ActiveIssueStatus active_issue = 6;
+  bool dry_run_submit = 7;
+  int64 next_submit_allowed_unix = 8;
+}
+
+enum PostNextProblemAction {
+  POST_NEXT_PROBLEM_ACTION_UNSPECIFIED = 0;
+  POST_NEXT_PROBLEM_ACTION_CREATED = 1;
+  POST_NEXT_PROBLEM_ACTION_ALREADY_ACTIVE = 2;
+  POST_NEXT_PROBLEM_ACTION_ADOPTED = 3;
+  POST_NEXT_PROBLEM_ACTION_AUTO_CLAIMED = 4;
+  POST_NEXT_PROBLEM_ACTION_NONE = 5;
+}
+
+message PostNextProblemRequest {}
+
+message PostNextProblemResponse {
+  PostNextProblemAction action = 1;
+  ActiveIssueStatus active_issue = 2;
+  PuzzleKey claimed_puzzle = 3;
+  string reason = 4;
 }
 
 message GetPuzzleSpecRequest {
@@ -113,6 +154,7 @@ service ControllerService {
   rpc SolvePuzzle(SolvePuzzleRequest) returns (SolvePuzzleResponse);
   rpc GetPuzzleSpec(GetPuzzleSpecRequest) returns (GetPuzzleSpecResponse);
   rpc SetCookie(SetCookieRequest) returns (SetCookieResponse);
+  rpc PostNextProblem(PostNextProblemRequest) returns (PostNextProblemResponse);
 }
 
 // --- SolverService ---

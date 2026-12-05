@@ -19,11 +19,12 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ControllerService_RegisterSolver_FullMethodName = "/aocagentic.v1.ControllerService/RegisterSolver"
-	ControllerService_GetStatus_FullMethodName      = "/aocagentic.v1.ControllerService/GetStatus"
-	ControllerService_SolvePuzzle_FullMethodName    = "/aocagentic.v1.ControllerService/SolvePuzzle"
-	ControllerService_GetPuzzleSpec_FullMethodName  = "/aocagentic.v1.ControllerService/GetPuzzleSpec"
-	ControllerService_SetCookie_FullMethodName      = "/aocagentic.v1.ControllerService/SetCookie"
+	ControllerService_RegisterSolver_FullMethodName  = "/aocagentic.v1.ControllerService/RegisterSolver"
+	ControllerService_GetStatus_FullMethodName       = "/aocagentic.v1.ControllerService/GetStatus"
+	ControllerService_SolvePuzzle_FullMethodName     = "/aocagentic.v1.ControllerService/SolvePuzzle"
+	ControllerService_GetPuzzleSpec_FullMethodName   = "/aocagentic.v1.ControllerService/GetPuzzleSpec"
+	ControllerService_SetCookie_FullMethodName       = "/aocagentic.v1.ControllerService/SetCookie"
+	ControllerService_PostNextProblem_FullMethodName = "/aocagentic.v1.ControllerService/PostNextProblem"
 )
 
 // ControllerServiceClient is the client API for ControllerService service.
@@ -35,6 +36,7 @@ type ControllerServiceClient interface {
 	SolvePuzzle(ctx context.Context, in *SolvePuzzleRequest, opts ...grpc.CallOption) (*SolvePuzzleResponse, error)
 	GetPuzzleSpec(ctx context.Context, in *GetPuzzleSpecRequest, opts ...grpc.CallOption) (*GetPuzzleSpecResponse, error)
 	SetCookie(ctx context.Context, in *SetCookieRequest, opts ...grpc.CallOption) (*SetCookieResponse, error)
+	PostNextProblem(ctx context.Context, in *PostNextProblemRequest, opts ...grpc.CallOption) (*PostNextProblemResponse, error)
 }
 
 type controllerServiceClient struct {
@@ -95,6 +97,16 @@ func (c *controllerServiceClient) SetCookie(ctx context.Context, in *SetCookieRe
 	return out, nil
 }
 
+func (c *controllerServiceClient) PostNextProblem(ctx context.Context, in *PostNextProblemRequest, opts ...grpc.CallOption) (*PostNextProblemResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PostNextProblemResponse)
+	err := c.cc.Invoke(ctx, ControllerService_PostNextProblem_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ControllerServiceServer is the server API for ControllerService service.
 // All implementations must embed UnimplementedControllerServiceServer
 // for forward compatibility.
@@ -104,6 +116,7 @@ type ControllerServiceServer interface {
 	SolvePuzzle(context.Context, *SolvePuzzleRequest) (*SolvePuzzleResponse, error)
 	GetPuzzleSpec(context.Context, *GetPuzzleSpecRequest) (*GetPuzzleSpecResponse, error)
 	SetCookie(context.Context, *SetCookieRequest) (*SetCookieResponse, error)
+	PostNextProblem(context.Context, *PostNextProblemRequest) (*PostNextProblemResponse, error)
 	mustEmbedUnimplementedControllerServiceServer()
 }
 
@@ -128,6 +141,9 @@ func (UnimplementedControllerServiceServer) GetPuzzleSpec(context.Context, *GetP
 }
 func (UnimplementedControllerServiceServer) SetCookie(context.Context, *SetCookieRequest) (*SetCookieResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetCookie not implemented")
+}
+func (UnimplementedControllerServiceServer) PostNextProblem(context.Context, *PostNextProblemRequest) (*PostNextProblemResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PostNextProblem not implemented")
 }
 func (UnimplementedControllerServiceServer) mustEmbedUnimplementedControllerServiceServer() {}
 func (UnimplementedControllerServiceServer) testEmbeddedByValue()                           {}
@@ -240,6 +256,24 @@ func _ControllerService_SetCookie_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ControllerService_PostNextProblem_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PostNextProblemRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControllerServiceServer).PostNextProblem(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ControllerService_PostNextProblem_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControllerServiceServer).PostNextProblem(ctx, req.(*PostNextProblemRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ControllerService_ServiceDesc is the grpc.ServiceDesc for ControllerService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -266,6 +300,10 @@ var ControllerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetCookie",
 			Handler:    _ControllerService_SetCookie_Handler,
+		},
+		{
+			MethodName: "PostNextProblem",
+			Handler:    _ControllerService_PostNextProblem_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
