@@ -20,10 +20,11 @@ import (
 type fakeControllerClient struct {
 	pb.ControllerServiceClient
 
-	getStatusFn     func(ctx context.Context, in *pb.GetStatusRequest) (*pb.GetStatusResponse, error)
-	solvePuzzleFn   func(ctx context.Context, in *pb.SolvePuzzleRequest) (*pb.SolvePuzzleResponse, error)
-	getPuzzleSpecFn func(ctx context.Context, in *pb.GetPuzzleSpecRequest) (*pb.GetPuzzleSpecResponse, error)
-	setCookieFn     func(ctx context.Context, in *pb.SetCookieRequest) (*pb.SetCookieResponse, error)
+	getStatusFn       func(ctx context.Context, in *pb.GetStatusRequest) (*pb.GetStatusResponse, error)
+	solvePuzzleFn     func(ctx context.Context, in *pb.SolvePuzzleRequest) (*pb.SolvePuzzleResponse, error)
+	getPuzzleSpecFn   func(ctx context.Context, in *pb.GetPuzzleSpecRequest) (*pb.GetPuzzleSpecResponse, error)
+	setCookieFn       func(ctx context.Context, in *pb.SetCookieRequest) (*pb.SetCookieResponse, error)
+	postNextProblemFn func(ctx context.Context, in *pb.PostNextProblemRequest) (*pb.PostNextProblemResponse, error)
 
 	lastStatusCtx context.Context
 	lastStatusReq *pb.GetStatusRequest
@@ -33,6 +34,8 @@ type fakeControllerClient struct {
 	lastSpecReq   *pb.GetPuzzleSpecRequest
 	lastCookieCtx context.Context
 	lastCookieReq *pb.SetCookieRequest
+	lastNextCtx   context.Context
+	lastNextReq   *pb.PostNextProblemRequest
 }
 
 func (f *fakeControllerClient) GetStatus(ctx context.Context, in *pb.GetStatusRequest, _ ...grpc.CallOption) (*pb.GetStatusResponse, error) {
@@ -69,6 +72,15 @@ func (f *fakeControllerClient) SetCookie(ctx context.Context, in *pb.SetCookieRe
 		return f.setCookieFn(ctx, in)
 	}
 	return &pb.SetCookieResponse{}, nil
+}
+
+func (f *fakeControllerClient) PostNextProblem(ctx context.Context, in *pb.PostNextProblemRequest, _ ...grpc.CallOption) (*pb.PostNextProblemResponse, error) {
+	f.lastNextCtx = ctx
+	f.lastNextReq = in
+	if f.postNextProblemFn != nil {
+		return f.postNextProblemFn(ctx, in)
+	}
+	return &pb.PostNextProblemResponse{}, nil
 }
 
 func newTestApp(client *fakeControllerClient, dialErr error, env map[string]string, stdin string) (*App, *bytes.Buffer, *bytes.Buffer, *string) {
@@ -216,7 +228,7 @@ func TestApp_GlobalFlagsAndDefaults(t *testing.T) {
 			t.Fatalf("help exit code = %d, stderr = %q", code, stderr.String())
 		}
 		out := stdout.String()
-		for _, sub := range []string{"status", "solve", "spec", "cookie"} {
+		for _, sub := range []string{"status", "solve", "spec", "cookie", "next"} {
 			if !strings.Contains(out, sub) {
 				t.Errorf("help output missing %q:\n%s", sub, out)
 			}
@@ -227,7 +239,7 @@ func TestApp_GlobalFlagsAndDefaults(t *testing.T) {
 			t.Fatalf("--help exit code = %d, stdout = %q", code, stdout.String())
 		}
 		errOut := stderr.String()
-		for _, sub := range []string{"status", "solve", "spec", "cookie"} {
+		for _, sub := range []string{"status", "solve", "spec", "cookie", "next"} {
 			if !strings.Contains(errOut, sub) {
 				t.Errorf("--help output missing %q:\n%s", sub, errOut)
 			}
@@ -928,6 +940,329 @@ func TestApp_Cookie(t *testing.T) {
 		}
 		if !strings.Contains(strings.ToLower(stderr.String()), "authentication") {
 			t.Fatalf("stderr = %q, want formatted authentication error", stderr.String())
+		}
+	})
+}
+
+func TestApp_Next(t *testing.T) {
+	t.Run("default timeout is 30s and supports --timeout override", func(t *testing.T) {
+		client := &fakeControllerClient{
+			postNextProblemFn: func(_ context.Context, _ *pb.PostNextProblemRequest) (*pb.PostNextProblemResponse, error) {
+				return &pb.PostNextProblemResponse{
+					Action: pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_NONE,
+					Reason: "no_eligible_puzzle",
+				}, nil
+			},
+		}
+
+		app, _, stderr, _ := newTestApp(client, nil, nil, "")
+		if code := app.Run(context.Background(), []string{"next"}); code != 0 {
+			t.Fatalf("next exit code = %d, stderr = %q", code, stderr.String())
+		}
+		dl, ok := client.lastNextCtx.Deadline()
+		if !ok {
+			t.Fatalf("expected deadline on next RPC context")
+		}
+		if rem := time.Until(dl); rem < 28*time.Second || rem > DefaultNextTimeout+time.Second {
+			t.Fatalf("next timeout remaining = %v, want ~%v", rem, DefaultNextTimeout)
+		}
+
+		for _, args := range [][]string{
+			{"--timeout", "5s", "next"},
+			{"next", "--timeout", "5s"},
+		} {
+			app, _, stderr, _ = newTestApp(client, nil, nil, "")
+			if code := app.Run(context.Background(), args); code != 0 {
+				t.Fatalf("args=%v exit code = %d, stderr = %q", args, code, stderr.String())
+			}
+			dl, ok = client.lastNextCtx.Deadline()
+			if !ok {
+				t.Fatalf("args=%v expected deadline on next RPC context", args)
+			}
+			if rem := time.Until(dl); rem < 3*time.Second || rem > 6*time.Second {
+				t.Fatalf("args=%v timeout remaining = %v, want ~5s", args, rem)
+			}
+		}
+	})
+
+	t.Run("renders all five PostNextProblemAction variants", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			resp    *pb.PostNextProblemResponse
+			wants   []string
+			forbids []string
+		}{
+			{
+				name: "created",
+				resp: &pb.PostNextProblemResponse{
+					Action: pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED,
+					ActiveIssue: &pb.ActiveIssueStatus{
+						HasActive: true,
+						IssueId:   101,
+						Puzzle:    &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+						Phase:     pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+					},
+					Reason: "created",
+				},
+				wants: []string{
+					"Action: created",
+					"Issue: #101",
+					"Puzzle: 2015 Day 1 Part 1",
+					"Reason: created",
+				},
+			},
+			{
+				name: "already_active",
+				resp: &pb.PostNextProblemResponse{
+					Action: pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ALREADY_ACTIVE,
+					ActiveIssue: &pb.ActiveIssueStatus{
+						HasActive: true,
+						IssueId:   101,
+						Puzzle:    &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+						Phase:     pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY,
+					},
+					Reason: "active_issue_exists",
+				},
+				wants: []string{
+					"Action: already_active",
+					"Issue: #101",
+					"Puzzle: 2015 Day 1 Part 1",
+					"Reason: active_issue_exists",
+				},
+			},
+			{
+				name: "adopted",
+				resp: &pb.PostNextProblemResponse{
+					Action: pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ADOPTED,
+					ActiveIssue: &pb.ActiveIssueStatus{
+						HasActive: true,
+						IssueId:   77,
+						Puzzle:    &pb.PuzzleKey{Year: 2015, Day: 2, Part: 1},
+						Phase:     pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+					},
+					Reason: "adopted_existing_issue",
+				},
+				wants: []string{
+					"Action: adopted",
+					"Issue: #77",
+					"Puzzle: 2015 Day 2 Part 1",
+					"Reason: adopted_existing_issue",
+				},
+			},
+			{
+				name: "auto_claimed",
+				resp: &pb.PostNextProblemResponse{
+					Action:        pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_AUTO_CLAIMED,
+					ClaimedPuzzle: &pb.PuzzleKey{Year: 2015, Day: 25, Part: 2},
+					Reason:        "final_day_part2_auto_claimed",
+				},
+				wants: []string{
+					"Action: auto_claimed",
+					"Puzzle: 2015 Day 25 Part 2",
+					"Reason: final_day_part2_auto_claimed",
+				},
+				forbids: []string{"Issue:"},
+			},
+			{
+				name: "none",
+				resp: &pb.PostNextProblemResponse{
+					Action: pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_NONE,
+					Reason: "no_eligible_puzzle",
+				},
+				wants: []string{
+					"Action: none",
+					"Reason: no_eligible_puzzle",
+				},
+				forbids: []string{"Issue:", "Puzzle:"},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				client := &fakeControllerClient{
+					postNextProblemFn: func(_ context.Context, _ *pb.PostNextProblemRequest) (*pb.PostNextProblemResponse, error) {
+						return tc.resp, nil
+					},
+				}
+				app, stdout, stderr, _ := newTestApp(client, nil, nil, "")
+				code := app.Run(context.Background(), []string{"next"})
+				if code != 0 {
+					t.Fatalf("next exit code = %d, stderr = %q", code, stderr.String())
+				}
+				out := stdout.String()
+				for _, w := range tc.wants {
+					if !strings.Contains(out, w) {
+						t.Errorf("stdout missing %q\nfull output:\n%s", w, out)
+					}
+				}
+				for _, f := range tc.forbids {
+					if strings.Contains(out, f) {
+						t.Errorf("stdout unexpectedly contains %q\nfull output:\n%s", f, out)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("formats FailedPrecondition error with exit code 1", func(t *testing.T) {
+		client := &fakeControllerClient{
+			postNextProblemFn: func(_ context.Context, _ *pb.PostNextProblemRequest) (*pb.PostNextProblemResponse, error) {
+				return nil, status.Error(codes.FailedPrecondition, "session expired")
+			},
+		}
+		app, _, stderr, _ := newTestApp(client, nil, nil, "")
+		code := app.Run(context.Background(), []string{"next"})
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+		errOut := stderr.String()
+		if !strings.Contains(errOut, "precondition not met") || !strings.Contains(errOut, "session expired") {
+			t.Fatalf("unexpected stderr = %q", errOut)
+		}
+	})
+
+	t.Run("rejects invalid positional args and unknown flags with exit code 2", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"next", "extra"},
+			{"next", "--bogus"},
+		} {
+			dialed := false
+			client := &fakeControllerClient{}
+			app, _, stderr, _ := newTestApp(client, nil, nil, "")
+			origDial := app.Dial
+			app.Dial = func(ctx context.Context, addr string) (pb.ControllerServiceClient, func() error, error) {
+				dialed = true
+				return origDial(ctx, addr)
+			}
+			code := app.Run(context.Background(), args)
+			if code != 2 {
+				t.Fatalf("args=%v exit code = %d, want 2 (stderr=%q)", args, code, stderr.String())
+			}
+			if strings.TrimSpace(stderr.String()) == "" {
+				t.Fatalf("args=%v expected error output on stderr", args)
+			}
+			if dialed || client.lastNextReq != nil {
+				t.Fatalf("args=%v expected no RPC dial on local validation error", args)
+			}
+		}
+	})
+
+	t.Run("next --help exits 0", func(t *testing.T) {
+		app, _, _, _ := newTestApp(&fakeControllerClient{}, nil, nil, "")
+		if code := app.Run(context.Background(), []string{"next", "--help"}); code != 0 {
+			t.Fatalf("next --help exit code = %d, want 0", code)
+		}
+	})
+}
+
+func TestApp_StatusM3Fields(t *testing.T) {
+	fixedNow := time.Date(2026, time.January, 15, 12, 0, 0, 0, time.UTC)
+
+	t.Run("renders dry-run true, active issue, and active cooldown", func(t *testing.T) {
+		client := &fakeControllerClient{
+			getStatusFn: func(_ context.Context, _ *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
+				return &pb.GetStatusResponse{
+					ControllerBuildVersion: "v0.18.0",
+					Solver:                 &pb.SolverStatus{},
+					Session:                &pb.SessionStatus{State: pb.SessionState_SESSION_STATE_VALID},
+					Stars:                  &pb.StarSummary{TotalStars: 0},
+					NextPuzzle:             &pb.NextPuzzleStatus{HasNext: true, Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}},
+					DryRunSubmit:           true,
+					ActiveIssue: &pb.ActiveIssueStatus{
+						HasActive:  true,
+						IssueId:    42,
+						Puzzle:     &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+						Phase:      pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+						AgeSeconds: 125,
+					},
+					NextSubmitAllowedUnix: fixedNow.Add(90 * time.Second).Unix(),
+				}, nil
+			},
+		}
+		app, stdout, stderr, _ := newTestApp(client, nil, nil, "")
+		app.Now = func() time.Time { return fixedNow }
+
+		if code := app.Run(context.Background(), []string{"status"}); code != 0 {
+			t.Fatalf("status exit code = %d, stderr = %q", code, stderr.String())
+		}
+		out := stdout.String()
+		for _, want := range []string{
+			"Dry-Run Submit: true",
+			"Active Issue: #42 (2015 Day 1 Part 1, phase=coding, age=2m5s)",
+			"Submit Cooldown: active (1m30s remaining, until 2026-01-15T12:01:30Z)",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("stdout missing %q\nfull output:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("renders dry-run false, no active issue, and no cooldown", func(t *testing.T) {
+		for _, cooldownUnix := range []int64{0, fixedNow.Add(-10 * time.Second).Unix()} {
+			client := &fakeControllerClient{
+				getStatusFn: func(_ context.Context, _ *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
+					return &pb.GetStatusResponse{
+						ControllerBuildVersion: "v0.18.0",
+						Solver:                 &pb.SolverStatus{},
+						DryRunSubmit:           false,
+						NextSubmitAllowedUnix:  cooldownUnix,
+					}, nil
+				},
+			}
+			app, stdout, stderr, _ := newTestApp(client, nil, nil, "")
+			app.Now = func() time.Time { return fixedNow }
+
+			if code := app.Run(context.Background(), []string{"status"}); code != 0 {
+				t.Fatalf("status exit code = %d, stderr = %q", code, stderr.String())
+			}
+			out := stdout.String()
+			for _, want := range []string{
+				"Dry-Run Submit: false",
+				"Active Issue: none",
+				"Submit Cooldown: none",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("cooldownUnix=%d stdout missing %q\nfull output:\n%s", cooldownUnix, want, out)
+				}
+			}
+		}
+	})
+
+	t.Run("renders all remaining active issue phases", func(t *testing.T) {
+		phases := []struct {
+			phase pb.ActiveIssuePhase
+			want  string
+		}{
+			{pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY, "phase=waiting_for_deploy"},
+			{pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_COOLDOWN, "phase=waiting_cooldown"},
+			{pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_VALIDATING, "phase=validating"},
+			{pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_MANUAL_FOLLOWUP, "phase=manual_followup"},
+		}
+		for _, tc := range phases {
+			client := &fakeControllerClient{
+				getStatusFn: func(_ context.Context, _ *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
+					return &pb.GetStatusResponse{
+						ControllerBuildVersion: "v0.18.0",
+						Solver:                 &pb.SolverStatus{},
+						ActiveIssue: &pb.ActiveIssueStatus{
+							HasActive:  true,
+							IssueId:    9,
+							Puzzle:     &pb.PuzzleKey{Year: 2015, Day: 3, Part: 2},
+							Phase:      tc.phase,
+							AgeSeconds: 5,
+						},
+					}, nil
+				},
+			}
+			app, stdout, stderr, _ := newTestApp(client, nil, nil, "")
+			app.Now = func() time.Time { return fixedNow }
+
+			if code := app.Run(context.Background(), []string{"status"}); code != 0 {
+				t.Fatalf("status exit code = %d, stderr = %q", code, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), tc.want) {
+				t.Errorf("stdout missing %q\nfull output:\n%s", tc.want, stdout.String())
+			}
 		}
 	})
 }

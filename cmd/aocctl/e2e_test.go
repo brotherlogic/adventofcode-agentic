@@ -21,6 +21,8 @@ import (
 
 	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
 	"github.com/brotherlogic/adventofcode-agentic/controller/github"
+	"github.com/brotherlogic/adventofcode-agentic/controller/metrics"
+	"github.com/brotherlogic/adventofcode-agentic/controller/reconciler"
 	controllerserver "github.com/brotherlogic/adventofcode-agentic/controller/server"
 	"github.com/brotherlogic/adventofcode-agentic/controller/solverclient"
 	"github.com/brotherlogic/adventofcode-agentic/controller/state"
@@ -589,5 +591,354 @@ func TestE2E_M2AoCVaultAndCLI(t *testing.T) {
 	}
 	if len(openAfter) != 0 {
 		t.Fatalf("open alert issues after recovery = %d, want 0", len(openAfter))
+	}
+}
+
+func TestE2E_M3GitHubIssueLoopAndSubmission(t *testing.T) {
+	const validSession = "valid-m3-e2e-session"
+	const puzzleInput = "(((()\n"
+
+	eventsFresh := readTestdataFixture(t, "events_fresh.html")
+	eventsUnauth := readTestdataFixture(t, "events_unauthenticated.html")
+	day1Part1Only := readTestdataFixture(t, "day_part1_only.html")
+	day1Part1And2 := readTestdataFixture(t, "day_part1_and_part2.html")
+	dayUnauth := readTestdataFixture(t, "day_unauthenticated.html")
+	submitCorrect := readTestdataFixture(t, "submit_correct.html")
+
+	var part1Solved atomic.Bool
+	var submitPosts atomic.Int64
+	aocSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie("session")
+		authenticated := err == nil && cookie.Value == validSession
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/events":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if authenticated {
+				_, _ = w.Write(eventsFresh)
+			} else {
+				_, _ = w.Write(eventsUnauth)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/2015/day/1":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if !authenticated {
+				_, _ = w.Write(dayUnauth)
+				return
+			}
+			if part1Solved.Load() {
+				_, _ = w.Write(day1Part1And2)
+			} else {
+				_, _ = w.Write(day1Part1Only)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/2015/day/1/input":
+			if !authenticated {
+				http.Error(w, "unauthenticated", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.WriteString(w, puzzleInput)
+		case r.Method == http.MethodPost && r.URL.Path == "/2015/day/1/answer":
+			if !authenticated {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write(dayUnauth)
+				return
+			}
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if r.FormValue("level") != "1" || r.FormValue("answer") != "232" {
+				http.Error(w, fmt.Sprintf("unexpected submission level=%q answer=%q", r.FormValue("level"), r.FormValue("answer")), http.StatusBadRequest)
+				return
+			}
+			submitPosts.Add(1)
+			part1Solved.Store(true)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(submitCorrect)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer aocSrv.Close()
+
+	memStore := store.NewMemoryStore()
+	ghFake := github.NewFakeClient()
+	throttle := aoc.NewThrottle(memStore, time.Millisecond, nil)
+	aocClient := aoc.NewHTTPClient(aoc.HTTPConfig{
+		BaseURL:  aocSrv.URL,
+		Contact:  "m3-e2e@example.com",
+		Throttle: throttle,
+	})
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, nil)
+	solverFake := solverclient.NewFakeClient()
+	fixedNow := time.Date(2026, time.January, 15, 12, 0, 0, 0, time.UTC)
+
+	startM3Controller := func(dryRun bool) (string, string, *reconciler.Reconciler, func()) {
+		vaultMgr := vault.NewManager(memStore, aocClient, ghFake, func() time.Time { return fixedNow })
+		if err := vaultMgr.Hydrate(context.Background()); err != nil {
+			t.Fatalf("vault.Hydrate() error = %v", err)
+		}
+		recMetrics := metrics.NewRecorder()
+		rec := reconciler.New(
+			reconciler.Deps{
+				Store:    memStore,
+				Vault:    vaultMgr,
+				Throttle: throttle,
+				GitHub:   ghFake,
+				Tracker:  tracker,
+				Solver:   solverFake,
+			},
+			reconciler.Config{
+				DryRunSubmit:      dryRun,
+				ReconcileInterval: time.Hour,
+				SolveTimeout:      5 * time.Second,
+				Now:               func() time.Time { return fixedNow },
+				Recorder:          recMetrics,
+			},
+		)
+		if err := rec.Hydrate(context.Background()); err != nil {
+			t.Fatalf("reconciler.Hydrate() error = %v", err)
+		}
+
+		grpcLis, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen gRPC: %v", err)
+		}
+		httpLis, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			_ = grpcLis.Close()
+			t.Fatalf("listen HTTP: %v", err)
+		}
+
+		grpcSrv := grpc.NewServer(
+			grpc.MaxRecvMsgSize(solverclient.DefaultMaxMsgSize),
+			grpc.MaxSendMsgSize(solverclient.DefaultMaxMsgSize),
+		)
+		pb.RegisterControllerServiceServer(grpcSrv, controllerserver.New(
+			tracker,
+			solverFake,
+			controllerserver.DefaultSolveTimeout,
+			controllerserver.WithVault(vaultMgr),
+			controllerserver.WithReconciler(rec),
+		))
+		httpSrv := &http.Server{
+			Handler: controllerserver.NewHTTPHandler(
+				tracker,
+				version.Get(),
+				controllerserver.WithHTTPVault(vaultMgr),
+				controllerserver.WithHTTPReconciler(rec),
+				controllerserver.WithMetricsRecorder(recMetrics),
+			),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+
+		grpcDone := make(chan error, 1)
+		go func() { grpcDone <- grpcSrv.Serve(grpcLis) }()
+		httpDone := make(chan error, 1)
+		go func() { httpDone <- httpSrv.Serve(httpLis) }()
+
+		var once sync.Once
+		stop := func() {
+			once.Do(func() {
+				grpcSrv.Stop()
+				<-grpcDone
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = httpSrv.Shutdown(ctx)
+				<-httpDone
+			})
+		}
+		t.Cleanup(stop)
+		return grpcLis.Addr().String(), httpLis.Addr().String(), rec, stop
+	}
+
+	ctx := context.Background()
+
+	// 1. Start dry-run Controller and configure AoC session cookie.
+	dryAddr, _, recDry, stopDry := startM3Controller(true)
+	code, stdout, stderr := runCLIWithStdin(ctx, validSession+"\n", "--addr", dryAddr, "cookie", "-")
+	if code != 0 {
+		t.Fatalf("cookie exit code = %d, stderr = %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "Session Status: valid") {
+		t.Fatalf("unexpected cookie stdout:\n%s", stdout)
+	}
+
+	// 2. `aocctl next` opens metadata-only `Solve 2015 Day 1 Part 1` with `seraphine-solver`.
+	code, stdout, stderr = runCLI(ctx, "--addr", dryAddr, "next")
+	if code != 0 {
+		t.Fatalf("aocctl next exit code = %d, stderr = %q", code, stderr)
+	}
+	for _, want := range []string{
+		"Action: created",
+		"Issue: #1",
+		"Puzzle: 2015 Day 1 Part 1",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("aocctl next stdout missing %q:\n%s", want, stdout)
+		}
+	}
+
+	iss1, err := ghFake.GetIssue(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetIssue(1) error = %v", err)
+	}
+	if iss1.Title != "Solve 2015 Day 1 Part 1" {
+		t.Fatalf("issue #1 title = %q, want %q", iss1.Title, "Solve 2015 Day 1 Part 1")
+	}
+	if len(iss1.Labels) != 1 || iss1.Labels[0] != reconciler.DefaultSolverLabel {
+		t.Fatalf("issue #1 labels = %v, want [%s]", iss1.Labels, reconciler.DefaultSolverLabel)
+	}
+	if len(iss1.Assignees) != 1 || iss1.Assignees[0] != reconciler.DefaultAssignee {
+		t.Fatalf("issue #1 assignees = %v, want [%s]", iss1.Assignees, reconciler.DefaultAssignee)
+	}
+	if strings.Contains(iss1.Body, "Not Quite Lisp") || strings.Contains(iss1.Body, "(((()") {
+		t.Fatalf("issue #1 body leaked puzzle prose or input:\n%s", iss1.Body)
+	}
+
+	// 3. `aocctl status` reports dry-run mode and active issue.
+	code, stdout, stderr = runCLI(ctx, "--addr", dryAddr, "status")
+	if code != 0 {
+		t.Fatalf("dry-run status exit code = %d, stderr = %q", code, stderr)
+	}
+	for _, want := range []string{
+		"Dry-Run Submit: true",
+		"Active Issue: #1 (2015 Day 1 Part 1, phase=coding, age=",
+		"Submit Cooldown: none",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("dry-run status missing %q:\n%s", want, stdout)
+		}
+	}
+
+	// 4. Remove `seraphine-solver` and roll out solver v1.0.0 capability -> dry-run solve only.
+	if err := ghFake.RemoveLabel(ctx, 1, reconciler.DefaultSolverLabel); err != nil {
+		t.Fatalf("RemoveLabel error = %v", err)
+	}
+	tracker.Register("v1.0.0", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	solverFake.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{
+		Answer:       "232",
+		DurationMs:   12,
+		BuildVersion: "v1.0.0",
+	})
+
+	if err := recDry.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("dry-run ReconcileOnce() error = %v", err)
+	}
+	if got := len(solverFake.SolveCalls()); got != 1 {
+		t.Fatalf("SolveCalls after dry-run = %d, want 1", got)
+	}
+	if got := submitPosts.Load(); got != 0 {
+		t.Fatalf("AoC submit POSTs during dry-run = %d, want 0", got)
+	}
+	iss1AfterDry, err := ghFake.GetIssue(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetIssue(1) after dry-run error = %v", err)
+	}
+	if iss1AfterDry.State != github.IssueStateOpen || len(iss1AfterDry.Comments) != 0 {
+		t.Fatalf("issue #1 mutated during dry-run: state=%s comments=%d", iss1AfterDry.State, len(iss1AfterDry.Comments))
+	}
+
+	// Second dry-run tick on same version is deduplicated.
+	if err := recDry.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("second dry-run ReconcileOnce() error = %v", err)
+	}
+	if got := len(solverFake.SolveCalls()); got != 1 {
+		t.Fatalf("SolveCalls after second dry-run = %d, want 1 (dedup)", got)
+	}
+
+	// 5. Switch to live mode (`--dry-run-submit=false`) on the same solver version v1.0.0.
+	stopDry()
+	liveAddr, liveMetricsAddr, recLive, _ := startM3Controller(false)
+
+	code, stdout, stderr = runCLI(ctx, "--addr", liveAddr, "status")
+	if code != 0 {
+		t.Fatalf("live status before reconcile exit code = %d, stderr = %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "Dry-Run Submit: false") || !strings.Contains(stdout, "Active Issue: #1 (2015 Day 1 Part 1,") {
+		t.Fatalf("live status before reconcile unexpected:\n%s", stdout)
+	}
+
+	if err := recLive.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("live ReconcileOnce() error = %v", err)
+	}
+	if got := submitPosts.Load(); got != 1 {
+		t.Fatalf("AoC submit POSTs after live reconcile = %d, want 1", got)
+	}
+	if got := len(solverFake.SolveCalls()); got != 2 {
+		t.Fatalf("SolveCalls after live reconcile = %d, want 2", got)
+	}
+
+	metricsBody := scrapeMetrics(t, liveMetricsAddr)
+	for _, want := range []string{
+		`aoc_agentic_stars_total{year="2015"} 1`,
+		`aoc_agentic_submissions_total{outcome="correct"} 1`,
+		`aoc_agentic_solve_duration_ms_count{result="ok"} 1`,
+	} {
+		if !strings.Contains(metricsBody, want) {
+			t.Fatalf("live /metrics missing %q:\n%s", want, metricsBody)
+		}
+	}
+
+	iss1AfterLive, err := ghFake.GetIssue(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetIssue(1) after live error = %v", err)
+	}
+	if iss1AfterLive.State != github.IssueStateClosed {
+		t.Fatalf("issue #1 state after live = %s, want closed", iss1AfterLive.State)
+	}
+	if len(iss1AfterLive.Comments) != 1 {
+		t.Fatalf("issue #1 comments = %d, want 1", len(iss1AfterLive.Comments))
+	}
+	commentBody := iss1AfterLive.Comments[0].Body
+	if !strings.Contains(commentBody, "v1.0.0") || !strings.Contains(commentBody, "12ms") {
+		t.Fatalf("issue #1 verified comment missing version/duration:\n%s", commentBody)
+	}
+	if strings.Contains(commentBody, "(((()") {
+		t.Fatalf("issue #1 verified comment leaked puzzle input:\n%s", commentBody)
+	}
+
+	openAfterLive, err := ghFake.ListOpenIssues(ctx)
+	if err != nil {
+		t.Fatalf("ListOpenIssues() after live error = %v", err)
+	}
+	if len(openAfterLive) != 1 {
+		t.Fatalf("open issues after live = %d, want 1", len(openAfterLive))
+	}
+	iss2 := openAfterLive[0]
+	if iss2.Number != 2 || iss2.Title != "Solve 2015 Day 1 Part 2" {
+		t.Fatalf("next open issue = #%d %q, want #2 %q", iss2.Number, iss2.Title, "Solve 2015 Day 1 Part 2")
+	}
+	if len(iss2.Labels) != 1 || iss2.Labels[0] != reconciler.DefaultSolverLabel {
+		t.Fatalf("issue #2 labels = %v, want [%s]", iss2.Labels, reconciler.DefaultSolverLabel)
+	}
+	if len(iss2.Assignees) != 1 || iss2.Assignees[0] != reconciler.DefaultAssignee {
+		t.Fatalf("issue #2 assignees = %v, want [%s]", iss2.Assignees, reconciler.DefaultAssignee)
+	}
+	if strings.Contains(iss2.Body, "enter the basement") || strings.Contains(iss2.Body, "(((()") {
+		t.Fatalf("issue #2 body leaked puzzle prose or input:\n%s", iss2.Body)
+	}
+
+	code, stdout, stderr = runCLI(ctx, "--addr", liveAddr, "status")
+	if code != 0 {
+		t.Fatalf("live status after Part 1 exit code = %d, stderr = %q", code, stderr)
+	}
+	for _, want := range []string{
+		"Dry-Run Submit: false",
+		"Active Issue: #2 (2015 Day 1 Part 2, phase=coding, age=",
+		"2015: 1/50",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("live status after Part 1 missing %q:\n%s", want, stdout)
+		}
+	}
+
+	// 6. `aocctl spec --year 2015 --day 1 --part 2` immediately returns unlocked Part 2 prose.
+	code, part2Spec, stderr := runCLI(ctx, "--addr", liveAddr, "spec", "--year", "2015", "--day", "1", "--part", "2")
+	if code != 0 {
+		t.Fatalf("spec part 2 exit code = %d, stderr = %q", code, stderr)
+	}
+	if !strings.Contains(part2Spec, "--- Part Two ---") || !strings.Contains(part2Spec, "enter the basement") {
+		t.Fatalf("unexpected Part 2 spec output:\n%s", part2Spec)
 	}
 }
