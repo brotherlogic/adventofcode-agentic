@@ -3,12 +3,23 @@ package aoc
 import (
 	"bytes"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/brotherlogic/adventofcode-agentic/internal/puzzle"
 	"golang.org/x/net/html"
+)
+
+var (
+	reWaitMinSec    = regexp.MustCompile(`(?i)you have\s+(\d+)\s*m\s+(\d+)\s*s\s+left to wait`)
+	reWaitSec       = regexp.MustCompile(`(?i)you have\s+(\d+)\s*s\s+left to wait`)
+	reWaitMin       = regexp.MustCompile(`(?i)you have\s+(\d+)\s*m\s+left to wait`)
+	reWaitOneMinute = regexp.MustCompile(`(?i)(?:please\s+)?wait\s+one\s+minute\b`)
+	reWaitNMinutes  = regexp.MustCompile(`(?i)\bwait\s+(\d+)\s+minutes?\b`)
+	reWaitNSeconds  = regexp.MustCompile(`(?i)\bwait\s+(\d+)\s+seconds?\b`)
 )
 
 // IsAuthenticatedHTML reports whether a parsed AoC HTML document represents an
@@ -179,6 +190,160 @@ func ParseSpecHTML(year, day, part int32, raw []byte) (*Spec, error) {
 		Part:  part,
 		Prose: prose,
 	}, nil
+}
+
+// ParseSubmitHTML parses an Advent of Code POST /{year}/day/{day}/answer HTML response
+// into a typed SubmitResult and optional cooldown WaitDuration.
+func ParseSubmitHTML(raw []byte) (*SubmitResult, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, fmt.Errorf("%w: empty submit HTML", ErrParseFailed)
+	}
+	doc, err := html.Parse(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrParseFailed, err)
+	}
+
+	var articleNode *html.Node
+	if mainNode := findFirstElement(doc, func(n *html.Node) bool {
+		return n.Data == "main"
+	}); mainNode != nil {
+		articleNode = findFirstElement(mainNode, func(n *html.Node) bool {
+			return n.Data == "article"
+		})
+	}
+	var rawMessage string
+	if articleNode != nil {
+		rawMessage = extractSubmitArticleText(articleNode)
+	}
+
+	if !IsAuthenticatedHTML(doc) {
+		return &SubmitResult{
+			Outcome:    OutcomeAuthExpired,
+			RawMessage: rawMessage,
+		}, nil
+	}
+	if articleNode == nil || rawMessage == "" {
+		return nil, fmt.Errorf("%w: missing main article in submit HTML", ErrParseFailed)
+	}
+
+	lower := strings.ToLower(rawMessage)
+	switch {
+	case strings.Contains(lower, "that's the right answer!"):
+		return &SubmitResult{
+			Outcome:    OutcomeCorrect,
+			RawMessage: rawMessage,
+		}, nil
+	case strings.Contains(lower, "you don't seem to be solving the right level"),
+		strings.Contains(lower, "did you already complete it"):
+		return &SubmitResult{
+			Outcome:    OutcomeAlreadySolved,
+			RawMessage: rawMessage,
+		}, nil
+	case strings.Contains(lower, "you gave an answer too recently"):
+		wait := DefaultSubmitCooldown
+		if parsed, ok := parseWaitDuration(rawMessage); ok {
+			wait = parsed
+		}
+		return &SubmitResult{
+			Outcome:      OutcomeRateLimited,
+			WaitDuration: wait,
+			RawMessage:   rawMessage,
+		}, nil
+	case strings.Contains(lower, "that's not the right answer"):
+		outcome := OutcomeWrong
+		switch {
+		case strings.Contains(lower, "your answer is too high"):
+			outcome = OutcomeTooHigh
+		case strings.Contains(lower, "your answer is too low"):
+			outcome = OutcomeTooLow
+		}
+		wait := DefaultSubmitCooldown
+		if parsed, ok := parseWaitDuration(rawMessage); ok {
+			wait = parsed
+		}
+		return &SubmitResult{
+			Outcome:      outcome,
+			WaitDuration: wait,
+			RawMessage:   rawMessage,
+		}, nil
+	default:
+		return nil, fmt.Errorf("%w: unrecognized submit response", ErrParseFailed)
+	}
+}
+
+func parseWaitDuration(text string) (time.Duration, bool) {
+	if m := reWaitMinSec.FindStringSubmatch(text); len(m) == 3 {
+		mins, err1 := strconv.Atoi(m[1])
+		secs, err2 := strconv.Atoi(m[2])
+		if err1 == nil && err2 == nil {
+			d := time.Duration(mins)*time.Minute + time.Duration(secs)*time.Second
+			if d > 0 {
+				return d, true
+			}
+		}
+	}
+	if m := reWaitSec.FindStringSubmatch(text); len(m) == 2 {
+		if secs, err := strconv.Atoi(m[1]); err == nil {
+			d := time.Duration(secs) * time.Second
+			if d > 0 {
+				return d, true
+			}
+		}
+	}
+	if m := reWaitMin.FindStringSubmatch(text); len(m) == 2 {
+		if mins, err := strconv.Atoi(m[1]); err == nil {
+			d := time.Duration(mins) * time.Minute
+			if d > 0 {
+				return d, true
+			}
+		}
+	}
+	if reWaitOneMinute.MatchString(text) {
+		return time.Minute, true
+	}
+	if m := reWaitNMinutes.FindStringSubmatch(text); len(m) == 2 {
+		if mins, err := strconv.Atoi(m[1]); err == nil {
+			d := time.Duration(mins) * time.Minute
+			if d > 0 {
+				return d, true
+			}
+		}
+	}
+	if m := reWaitNSeconds.FindStringSubmatch(text); len(m) == 2 {
+		if secs, err := strconv.Atoi(m[1]); err == nil {
+			d := time.Duration(secs) * time.Second
+			if d > 0 {
+				return d, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func extractSubmitArticleText(article *html.Node) string {
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n == nil {
+			return
+		}
+		if n.Type == html.ElementNode {
+			if isIgnoredElement(n.Data) {
+				return
+			}
+			switch n.Data {
+			case "p", "div", "li", "h2", "h3", "pre", "blockquote", "br":
+				b.WriteByte(' ')
+			}
+		} else if n.Type == html.TextNode {
+			b.WriteString(n.Data)
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(article)
+	return strings.TrimSpace(collapseInlineWhitespace(b.String()))
 }
 
 func walkDOM(n *html.Node, fn func(*html.Node) bool) {

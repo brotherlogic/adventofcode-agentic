@@ -3,9 +3,11 @@ package aoc
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -136,15 +138,48 @@ func (c *HTTPClient) FetchStars(ctx context.Context, session string, year int32)
 	return ParseCalendarHTML(year, body)
 }
 
-// SubmitAnswer is reserved for Milestone 3 and returns ErrNotImplemented.
-func (c *HTTPClient) SubmitAnswer(ctx context.Context, _ string, _, _, _ int32, _ string) (*SubmitResult, error) {
+// SubmitAnswer submits an answer to POST /{year}/day/{day}/answer with
+// request throttling, session sanitization, and HTML outcome classification.
+func (c *HTTPClient) SubmitAnswer(ctx context.Context, session string, year, day, part int32, answer string) (*SubmitResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return nil, ErrNotImplemented
+	if err := puzzle.ValidateAoCKey(year, day, part); err != nil {
+		return nil, err
+	}
+	trimmedSession := strings.TrimSpace(session)
+	if trimmedSession == "" {
+		return nil, ErrAuthExpired
+	}
+	trimmedAnswer := strings.TrimSpace(answer)
+	if trimmedAnswer == "" {
+		return nil, errors.New("aoc: answer must not be empty")
+	}
+
+	reqPath := fmt.Sprintf("/%d/day/%d/answer", year, day)
+	formBody := fmt.Sprintf("level=%d&answer=%s", part, url.QueryEscape(trimmedAnswer))
+	status, body, err := c.doRequest(
+		ctx,
+		http.MethodPost,
+		trimmedSession,
+		reqPath,
+		"application/x-www-form-urlencoded",
+		[]byte(formBody),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("aoc: unexpected HTTP %d for %s", status, reqPath)
+	}
+	return ParseSubmitHTML(body)
 }
 
 func (c *HTTPClient) doGet(ctx context.Context, session, reqPath string) (int, []byte, error) {
+	return c.doRequest(ctx, http.MethodGet, session, reqPath, "", nil)
+}
+
+func (c *HTTPClient) doRequest(ctx context.Context, method, session, reqPath, contentType string, reqBody []byte) (int, []byte, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, nil, err
 	}
@@ -159,16 +194,23 @@ func (c *HTTPClient) doGet(ctx context.Context, session, reqPath string) (int, [
 		}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+reqPath, nil)
+	var bodyReader io.Reader
+	if reqBody != nil {
+		bodyReader = bytes.NewReader(reqBody)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+reqPath, bodyReader)
 	if err != nil {
 		return 0, nil, sanitizeSessionError(fmt.Errorf("aoc: build request for %s: %w", reqPath, err), trimmedSession)
 	}
 	req.Header.Set("User-Agent", c.userAgent)
 	req.Header.Set("Cookie", "session="+trimmedSession)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return 0, nil, sanitizeSessionError(fmt.Errorf("aoc: GET %s: %w", reqPath, err), trimmedSession)
+		return 0, nil, sanitizeSessionError(fmt.Errorf("aoc: %s %s: %w", method, reqPath, err), trimmedSession)
 	}
 	defer resp.Body.Close()
 

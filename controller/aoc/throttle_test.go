@@ -336,3 +336,193 @@ func TestThrottleFailClosedOnStoreErrors(t *testing.T) {
 		t.Fatal("Wait on corrupt throttle state succeeded, want error")
 	}
 }
+
+func TestThrottleSubmitCooldownLifecycleAndPersistence(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	if DefaultSubmitCooldown != 60*time.Second {
+		t.Fatalf("DefaultSubmitCooldown = %v, want 60s", DefaultSubmitCooldown)
+	}
+	if DefaultErrorBackoff != 60*time.Second {
+		t.Fatalf("DefaultErrorBackoff = %v, want 60s", DefaultErrorBackoff)
+	}
+
+	mem := store.NewMemoryStore()
+	cur := time.Date(2025, 12, 2, 12, 0, 0, 0, time.UTC)
+	th := NewThrottle(mem, 5*time.Second, func() time.Time { return cur })
+
+	// Unset cooldown returns zero time and zero remaining duration.
+	until, err := th.NextSubmitAllowedAt(ctx)
+	if err != nil {
+		t.Fatalf("NextSubmitAllowedAt unset failed: %v", err)
+	}
+	if !until.IsZero() {
+		t.Fatalf("NextSubmitAllowedAt unset = %v, want zero", until)
+	}
+	rem, until, err := th.SubmitCooldownRemaining(ctx)
+	if err != nil {
+		t.Fatalf("SubmitCooldownRemaining unset failed: %v", err)
+	}
+	if rem != 0 || !until.IsZero() {
+		t.Fatalf("SubmitCooldownRemaining unset = (%v, %v), want (0, zero)", rem, until)
+	}
+
+	// Seed a last_request_unix_nano and verify SetSubmitCooldown preserves it.
+	if err := th.Wait(ctx); err != nil {
+		t.Fatalf("Wait failed: %v", err)
+	}
+	initialLastReq := cur.UnixNano()
+
+	// Set 5m cooldown.
+	wantFirstUntil := cur.Add(5 * time.Minute)
+	gotUntil, err := th.SetSubmitCooldown(ctx, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SetSubmitCooldown(5m) failed: %v", err)
+	}
+	if !gotUntil.Equal(wantFirstUntil) {
+		t.Fatalf("SetSubmitCooldown(5m) = %v, want %v", gotUntil, wantFirstUntil)
+	}
+	if got := readThrottleState(t, mem).GetLastRequestUnixNano(); got != initialLastReq {
+		t.Fatalf("LastRequestUnixNano = %d, want preserved %d", got, initialLastReq)
+	}
+
+	// Attempting to set a shorter cooldown (1m) must NOT shorten existing 5m cooldown.
+	cur = cur.Add(10 * time.Second)
+	gotUntil, err = th.SetSubmitCooldown(ctx, 1*time.Minute)
+	if err != nil {
+		t.Fatalf("SetSubmitCooldown(1m) failed: %v", err)
+	}
+	if !gotUntil.Equal(wantFirstUntil) {
+		t.Fatalf("SetSubmitCooldown(1m) shortened cooldown to %v, want %v", gotUntil, wantFirstUntil)
+	}
+
+	// Non-positive cooldown must not shorten or corrupt existing cooldown.
+	gotUntil, err = th.SetSubmitCooldown(ctx, 0)
+	if err != nil {
+		t.Fatalf("SetSubmitCooldown(0) failed: %v", err)
+	}
+	if !gotUntil.Equal(wantFirstUntil) {
+		t.Fatalf("SetSubmitCooldown(0) = %v, want %v", gotUntil, wantFirstUntil)
+	}
+
+	// Extending past existing deadline updates persisted timestamp.
+	wantExtendedUntil := cur.Add(10 * time.Minute)
+	gotUntil, err = th.SetSubmitCooldown(ctx, 10*time.Minute)
+	if err != nil {
+		t.Fatalf("SetSubmitCooldown(10m) failed: %v", err)
+	}
+	if !gotUntil.Equal(wantExtendedUntil) {
+		t.Fatalf("SetSubmitCooldown(10m) = %v, want %v", gotUntil, wantExtendedUntil)
+	}
+
+	// Simulate restart: new Throttle over same store reads persisted deadline.
+	cur = cur.Add(2 * time.Minute)
+	thRestart := NewThrottle(mem, 5*time.Second, func() time.Time { return cur })
+
+	gotNext, err := thRestart.NextSubmitAllowedAt(ctx)
+	if err != nil {
+		t.Fatalf("thRestart.NextSubmitAllowedAt failed: %v", err)
+	}
+	if !gotNext.Equal(wantExtendedUntil) {
+		t.Fatalf("thRestart.NextSubmitAllowedAt = %v, want %v", gotNext, wantExtendedUntil)
+	}
+	rem, until, err = thRestart.SubmitCooldownRemaining(ctx)
+	if err != nil {
+		t.Fatalf("thRestart.SubmitCooldownRemaining failed: %v", err)
+	}
+	if rem != 8*time.Minute || !until.Equal(wantExtendedUntil) {
+		t.Fatalf("thRestart.SubmitCooldownRemaining = (%v, %v), want (8m, %v)", rem, until, wantExtendedUntil)
+	}
+
+	// Wait(ctx) must only enforce minInterval (5s), NOT the 8m submit cooldown.
+	var slept []time.Duration
+	thRestart.sleep = func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		cur = cur.Add(d)
+		return nil
+	}
+	if err := thRestart.Wait(ctx); err != nil {
+		t.Fatalf("thRestart.Wait during active submit cooldown failed: %v", err)
+	}
+	if len(slept) != 0 {
+		t.Fatalf("Wait slept %v during active submit cooldown (>5s since last request), want no sleep", slept)
+	}
+	if got := readThrottleState(t, mem).GetNextSubmitAllowedUnixNano(); got != wantExtendedUntil.UnixNano() {
+		t.Fatalf("Wait altered NextSubmitAllowedUnixNano = %d, want %d", got, wantExtendedUntil.UnixNano())
+	}
+
+	// Advance clock past cooldown expiry -> remaining returns 0.
+	cur = wantExtendedUntil.Add(time.Second)
+	rem, until, err = thRestart.SubmitCooldownRemaining(ctx)
+	if err != nil {
+		t.Fatalf("SubmitCooldownRemaining after expiry failed: %v", err)
+	}
+	if rem != 0 || !until.Equal(wantExtendedUntil) {
+		t.Fatalf("SubmitCooldownRemaining after expiry = (%v, %v), want (0, %v)", rem, until, wantExtendedUntil)
+	}
+}
+
+func TestThrottleSubmitCooldownFailClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+
+	mem := store.NewMemoryStore()
+	th := NewThrottle(mem, time.Second, time.Now)
+	if _, err := th.NextSubmitAllowedAt(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("NextSubmitAllowedAt(canceled) = %v, want context.Canceled", err)
+	}
+	if _, _, err := th.SubmitCooldownRemaining(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SubmitCooldownRemaining(canceled) = %v, want context.Canceled", err)
+	}
+	if _, err := th.SetSubmitCooldown(canceled, time.Minute); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SetSubmitCooldown(canceled) = %v, want context.Canceled", err)
+	}
+
+	nilTh := NewThrottle(nil, time.Second, time.Now)
+	if _, err := nilTh.NextSubmitAllowedAt(ctx); err == nil {
+		t.Fatal("nil store NextSubmitAllowedAt succeeded, want error")
+	}
+	if _, _, err := nilTh.SubmitCooldownRemaining(ctx); err == nil {
+		t.Fatal("nil store SubmitCooldownRemaining succeeded, want error")
+	}
+	if _, err := nilTh.SetSubmitCooldown(ctx, time.Minute); err == nil {
+		t.Fatal("nil store SetSubmitCooldown succeeded, want error")
+	}
+
+	readBoom := errors.New("read failed")
+	fsRead := NewThrottle(&faultStore{inner: store.NewMemoryStore(), readErr: readBoom}, time.Second, time.Now)
+	if _, err := fsRead.NextSubmitAllowedAt(ctx); !errors.Is(err, readBoom) {
+		t.Fatalf("NextSubmitAllowedAt(readErr) = %v, want %v", err, readBoom)
+	}
+	if _, _, err := fsRead.SubmitCooldownRemaining(ctx); !errors.Is(err, readBoom) {
+		t.Fatalf("SubmitCooldownRemaining(readErr) = %v, want %v", err, readBoom)
+	}
+	if _, err := fsRead.SetSubmitCooldown(ctx, time.Minute); !errors.Is(err, readBoom) {
+		t.Fatalf("SetSubmitCooldown(readErr) = %v, want %v", err, readBoom)
+	}
+
+	writeBoom := errors.New("write failed")
+	fsWrite := NewThrottle(&faultStore{inner: store.NewMemoryStore(), writeErr: writeBoom}, time.Second, time.Now)
+	if _, err := fsWrite.SetSubmitCooldown(ctx, time.Minute); !errors.Is(err, writeBoom) {
+		t.Fatalf("SetSubmitCooldown(writeErr) = %v, want %v", err, writeBoom)
+	}
+
+	corruptMem := store.NewMemoryStore()
+	if err := corruptMem.Write(ctx, ThrottleKey, []byte{0xff, 0xff, 0xff}); err != nil {
+		t.Fatalf("Write corrupt failed: %v", err)
+	}
+	thCorrupt := NewThrottle(corruptMem, time.Second, time.Now)
+	if _, err := thCorrupt.NextSubmitAllowedAt(ctx); err == nil {
+		t.Fatal("corrupt NextSubmitAllowedAt succeeded, want error")
+	}
+	if _, _, err := thCorrupt.SubmitCooldownRemaining(ctx); err == nil {
+		t.Fatal("corrupt SubmitCooldownRemaining succeeded, want error")
+	}
+	if _, err := thCorrupt.SetSubmitCooldown(ctx, time.Minute); err == nil {
+		t.Fatal("corrupt SetSubmitCooldown succeeded, want error")
+	}
+}

@@ -17,6 +17,10 @@ const (
 	ThrottleKey = "adventofcode-agentic/aoc/throttle"
 	// DefaultMinInterval is the default minimum spacing enforced between outbound AoC requests.
 	DefaultMinInterval = 5 * time.Second
+	// DefaultSubmitCooldown is the default cooldown after a wrong or rate-limited submission when AoC omits a wait duration.
+	DefaultSubmitCooldown = 60 * time.Second
+	// DefaultErrorBackoff is the conservative backoff applied after transient 5xx or HTML parse errors on submission.
+	DefaultErrorBackoff = 60 * time.Second
 )
 
 // Throttle serializes outbound AoC requests and enforces a restart-persistent
@@ -73,18 +77,9 @@ func (t *Throttle) Wait(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if t.store == nil {
-		return errors.New("aoc: throttle store is nil")
-	}
-
-	state := &pb.StoredThrottleState{}
-	raw, err := t.store.Read(ctx, ThrottleKey)
-	if err == nil {
-		if uerr := proto.Unmarshal(raw, state); uerr != nil {
-			return fmt.Errorf("aoc: unmarshal throttle state: %w", uerr)
-		}
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return fmt.Errorf("aoc: read throttle state: %w", err)
+	state, err := t.readStateLocked(ctx)
+	if err != nil {
+		return err
 	}
 
 	if lastNano := state.GetLastRequestUnixNano(); lastNano > 0 {
@@ -109,4 +104,118 @@ func (t *Throttle) Wait(ctx context.Context) error {
 		return fmt.Errorf("aoc: write throttle state: %w", err)
 	}
 	return nil
+}
+
+// NextSubmitAllowedAt returns the persisted timestamp after which the next AoC
+// answer submission is permitted, or the zero time if no cooldown is set.
+func (t *Throttle) NextSubmitAllowedAt(ctx context.Context) (time.Time, error) {
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, err
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, err
+	}
+
+	state, err := t.readStateLocked(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	nextNano := state.GetNextSubmitAllowedUnixNano()
+	if nextNano <= 0 {
+		return time.Time{}, nil
+	}
+	return time.Unix(0, nextNano).UTC(), nil
+}
+
+// SubmitCooldownRemaining returns the remaining submit cooldown duration and the
+// persisted deadline timestamp.
+func (t *Throttle) SubmitCooldownRemaining(ctx context.Context) (time.Duration, time.Time, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, time.Time{}, err
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return 0, time.Time{}, err
+	}
+
+	state, err := t.readStateLocked(ctx)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	nextNano := state.GetNextSubmitAllowedUnixNano()
+	if nextNano <= 0 {
+		return 0, time.Time{}, nil
+	}
+	until := time.Unix(0, nextNano).UTC()
+	rem := until.Sub(t.now())
+	if rem <= 0 {
+		return 0, until, nil
+	}
+	return rem, until, nil
+}
+
+// SetSubmitCooldown persists max(existing, now+d) into next_submit_allowed_unix_nano
+// while preserving last_request_unix_nano, returning the effective deadline.
+func (t *Throttle) SetSubmitCooldown(ctx context.Context, d time.Duration) (time.Time, error) {
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, err
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, err
+	}
+
+	state, err := t.readStateLocked(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	existingNano := state.GetNextSubmitAllowedUnixNano()
+	if d <= 0 {
+		if existingNano <= 0 {
+			return time.Time{}, nil
+		}
+		return time.Unix(0, existingNano).UTC(), nil
+	}
+
+	candidateNano := t.now().Add(d).UnixNano()
+	targetNano := max(existingNano, candidateNano)
+	state.NextSubmitAllowedUnixNano = targetNano
+
+	data, err := proto.Marshal(state)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("aoc: marshal throttle state: %w", err)
+	}
+	if err := t.store.Write(ctx, ThrottleKey, data); err != nil {
+		return time.Time{}, fmt.Errorf("aoc: write throttle state: %w", err)
+	}
+	return time.Unix(0, targetNano).UTC(), nil
+}
+
+func (t *Throttle) readStateLocked(ctx context.Context) (*pb.StoredThrottleState, error) {
+	if t.store == nil {
+		return nil, errors.New("aoc: throttle store is nil")
+	}
+	state := &pb.StoredThrottleState{}
+	raw, err := t.store.Read(ctx, ThrottleKey)
+	if err == nil {
+		if uerr := proto.Unmarshal(raw, state); uerr != nil {
+			return nil, fmt.Errorf("aoc: unmarshal throttle state: %w", uerr)
+		}
+		return state, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("aoc: read throttle state: %w", err)
+	}
+	return state, nil
 }
