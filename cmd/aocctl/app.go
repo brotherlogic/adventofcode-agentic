@@ -37,6 +37,8 @@ const (
 	DefaultSpecTimeout = 30 * time.Second
 	// DefaultCookieTimeout is the default RPC timeout for `aocctl cookie`.
 	DefaultCookieTimeout = 120 * time.Second
+	// DefaultNextTimeout is the default RPC timeout for `aocctl next`.
+	DefaultNextTimeout = 30 * time.Second
 	// DefaultMaxMsgSize is the 16 MiB gRPC send/receive message limit.
 	DefaultMaxMsgSize = 16 << 20
 )
@@ -51,6 +53,7 @@ type App struct {
 	Stdin  io.Reader
 	Getenv func(string) string
 	Dial   DialFunc
+	Now    func() time.Time
 }
 
 // NewApp returns an App configured with standard OS streams, env lookup, and gRPC dialer.
@@ -61,6 +64,7 @@ func NewApp() *App {
 		Stdin:  os.Stdin,
 		Getenv: os.Getenv,
 		Dial:   defaultDial,
+		Now:    time.Now,
 	}
 }
 
@@ -96,6 +100,9 @@ func (a *App) withDefaults() App {
 	if cfg.Dial == nil {
 		cfg.Dial = defaultDial
 	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
 	return cfg
 }
 
@@ -129,7 +136,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	timeoutSet := visitedFlags(rootFS)["timeout"]
 	rest := rootFS.Args()
 	if len(rest) == 0 {
-		_, _ = fmt.Fprintln(app.Stderr, "error: missing subcommand (expected 'status', 'solve', 'spec', or 'cookie')")
+		_, _ = fmt.Fprintln(app.Stderr, "error: missing subcommand (expected 'status', 'solve', 'spec', 'cookie', or 'next')")
 		printRootUsage(app.Stderr)
 		return 2
 	}
@@ -158,6 +165,11 @@ func (a *App) Run(ctx context.Context, args []string) int {
 			timeout = DefaultCookieTimeout
 		}
 		return app.runCookie(ctx, addr, timeout, subArgs)
+	case "next":
+		if !timeoutSet {
+			timeout = DefaultNextTimeout
+		}
+		return app.runNext(ctx, addr, timeout, subArgs)
 	case "help", "-h", "--help":
 		printRootUsage(app.Stdout)
 		return 0
@@ -182,12 +194,13 @@ func visitedFlags(fs *flag.FlagSet) map[string]bool {
 }
 
 func printRootUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: aocctl [--addr <host:port>] [--timeout <duration>] <status|solve|spec|cookie> [flags]")
+	_, _ = fmt.Fprintln(w, "Usage: aocctl [--addr <host:port>] [--timeout <duration>] <status|solve|spec|cookie|next> [flags]")
 	_, _ = fmt.Fprintln(w, "Subcommands:")
 	_, _ = fmt.Fprintln(w, "  status  Inspect Controller, Super Solver, and AoC session/star status")
 	_, _ = fmt.Fprintln(w, "  solve   Execute an on-demand puzzle solve via Controller")
 	_, _ = fmt.Fprintln(w, "  spec    Fetch clean Markdown puzzle prose without puzzle input")
 	_, _ = fmt.Fprintln(w, "  cookie  Configure and validate the AoC session cookie")
+	_, _ = fmt.Fprintln(w, "  next    Open or adopt the next eligible puzzle issue (or auto-claim final-day Part 2)")
 }
 
 func (a App) runStatus(ctx context.Context, addr string, timeout time.Duration, rootTimeoutSet bool, args []string) int {
@@ -261,6 +274,54 @@ func (a App) runStatus(ctx context.Context, addr string, timeout time.Duration, 
 	stars := resp.GetStars()
 	_, _ = fmt.Fprintf(a.Stdout, "Stars: %d (%s)\n", stars.GetTotalStars(), formatStarSummary(stars))
 	_, _ = fmt.Fprintf(a.Stdout, "Next Puzzle: %s\n", formatNextPuzzle(resp.GetNextPuzzle()))
+	_, _ = fmt.Fprintf(a.Stdout, "Dry-Run Submit: %t\n", resp.GetDryRunSubmit())
+	_, _ = fmt.Fprintf(a.Stdout, "Active Issue: %s\n", formatActiveIssue(resp.GetActiveIssue()))
+	_, _ = fmt.Fprintf(a.Stdout, "Submit Cooldown: %s\n", formatSubmitCooldown(resp.GetNextSubmitAllowedUnix(), a.Now()))
+	return 0
+}
+
+func (a App) runNext(ctx context.Context, addr string, timeout time.Duration, args []string) int {
+	fs := flag.NewFlagSet("aocctl next", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	registerCommonFlags(fs, &addr, &timeout)
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(a.Stderr, "error: unexpected arguments for next: %v\n", fs.Args())
+		return 2
+	}
+
+	var resp *pb.PostNextProblemResponse
+	if code := a.callController(ctx, "next", addr, timeout, func(callCtx context.Context, client pb.ControllerServiceClient) error {
+		var callErr error
+		resp, callErr = client.PostNextProblem(callCtx, &pb.PostNextProblemRequest{})
+		return callErr
+	}); code != 0 {
+		return code
+	}
+
+	_, _ = fmt.Fprintf(a.Stdout, "Action: %s\n", formatPostNextAction(resp.GetAction()))
+	active := resp.GetActiveIssue()
+	if active != nil && active.GetIssueId() > 0 {
+		_, _ = fmt.Fprintf(a.Stdout, "Issue: #%d\n", active.GetIssueId())
+	}
+	var targetPuzzle *pb.PuzzleKey
+	if active != nil && active.GetPuzzle() != nil {
+		targetPuzzle = active.GetPuzzle()
+	} else if resp.GetClaimedPuzzle() != nil {
+		targetPuzzle = resp.GetClaimedPuzzle()
+	}
+	if targetPuzzle != nil {
+		_, _ = fmt.Fprintf(a.Stdout, "Puzzle: %d Day %d Part %d\n", targetPuzzle.GetYear(), targetPuzzle.GetDay(), targetPuzzle.GetPart())
+	}
+	if reason := strings.TrimSpace(resp.GetReason()); reason != "" {
+		_, _ = fmt.Fprintf(a.Stdout, "Reason: %s\n", reason)
+	}
 	return 0
 }
 
@@ -579,6 +640,76 @@ func formatNextPuzzle(np *pb.NextPuzzleStatus) string {
 		reason = "unknown"
 	}
 	return fmt.Sprintf("none (%s)", reason)
+}
+
+func formatPostNextAction(a pb.PostNextProblemAction) string {
+	switch a {
+	case pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED:
+		return "created"
+	case pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ALREADY_ACTIVE:
+		return "already_active"
+	case pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ADOPTED:
+		return "adopted"
+	case pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_AUTO_CLAIMED:
+		return "auto_claimed"
+	case pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_NONE:
+		return "none"
+	default:
+		return "unknown"
+	}
+}
+
+func formatActiveIssue(ai *pb.ActiveIssueStatus) string {
+	if ai == nil || !ai.GetHasActive() {
+		return "none"
+	}
+	p := ai.GetPuzzle()
+	return fmt.Sprintf(
+		"#%d (%d Day %d Part %d, phase=%s, age=%s)",
+		ai.GetIssueId(),
+		p.GetYear(),
+		p.GetDay(),
+		p.GetPart(),
+		formatActiveIssuePhase(ai.GetPhase()),
+		formatAgeSeconds(ai.GetAgeSeconds()),
+	)
+}
+
+func formatActiveIssuePhase(phase pb.ActiveIssuePhase) string {
+	switch phase {
+	case pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING:
+		return "coding"
+	case pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY:
+		return "waiting_for_deploy"
+	case pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_COOLDOWN:
+		return "waiting_cooldown"
+	case pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_VALIDATING:
+		return "validating"
+	case pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_MANUAL_FOLLOWUP:
+		return "manual_followup"
+	default:
+		return "unknown"
+	}
+}
+
+func formatAgeSeconds(secs float64) string {
+	if secs <= 0 {
+		return "0s"
+	}
+	d := time.Duration(secs * float64(time.Second)).Round(time.Second)
+	return d.String()
+}
+
+func formatSubmitCooldown(allowedUnix int64, now time.Time) string {
+	if allowedUnix <= 0 {
+		return "none"
+	}
+	until := time.Unix(allowedUnix, 0).UTC()
+	rem := until.Sub(now.UTC())
+	if rem <= 0 {
+		return "none"
+	}
+	return fmt.Sprintf("active (%s remaining, until %s)", rem.Round(time.Second), until.Format(time.RFC3339))
 }
 
 func sanitizeSecret(msg, secret string) string {
