@@ -51,6 +51,7 @@ type GitHubClient interface {
 	CommentOnIssue(ctx context.Context, issueNumber int64, body string) error
 	AddLabel(ctx context.Context, issueNumber int64, label string) error
 	RemoveLabel(ctx context.Context, issueNumber int64, label string) error
+	AddAssignee(ctx context.Context, issueNumber int64, assignee string) error
 	CloseIssue(ctx context.Context, issueNumber int64) error
 	ListOpenIssues(ctx context.Context) ([]*Issue, error)
 }

@@ -55,6 +55,7 @@ type hookGitHubClient struct {
 	commentFn     func(ctx context.Context, issueNumber int64, body string) error
 	addLabelFn    func(ctx context.Context, issueNumber int64, label string) error
 	removeLabelFn func(ctx context.Context, issueNumber int64, label string) error
+	addAssigneeFn func(ctx context.Context, issueNumber int64, assignee string) error
 	closeFn       func(ctx context.Context, issueNumber int64) error
 }
 
@@ -91,6 +92,13 @@ func (h *hookGitHubClient) RemoveLabel(ctx context.Context, issueNumber int64, l
 		return h.removeLabelFn(ctx, issueNumber, label)
 	}
 	return h.FakeClient.RemoveLabel(ctx, issueNumber, label)
+}
+
+func (h *hookGitHubClient) AddAssignee(ctx context.Context, issueNumber int64, assignee string) error {
+	if h.addAssigneeFn != nil {
+		return h.addAssigneeFn(ctx, issueNumber, assignee)
+	}
+	return h.FakeClient.AddAssignee(ctx, issueNumber, assignee)
 }
 
 func (h *hookGitHubClient) CloseIssue(ctx context.Context, issueNumber int64) error {
@@ -2346,6 +2354,268 @@ func TestLegacySolverLabelRollout(t *testing.T) {
 		}
 		if len(env.solver.SolveCalls()) != 0 {
 			t.Fatalf("expected 0 solve calls while in CODING")
+		}
+	})
+}
+
+func TestEnsureSolverAssigneeAcrossPaths(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("active_coding_issue_backfills_missing_assignee", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		id, err := env.gh.FakeClient.CreateIssue(ctx, github.CreateIssueRequest{
+			Title:  "Solve 2015 Day 1 Part 1",
+			Body:   "unassigned active issue #114",
+			Labels: []string{DefaultSolverLabel},
+		})
+		if err != nil {
+			t.Fatalf("CreateIssue() error = %v", err)
+		}
+		raw, err := proto.Marshal(&pb.StoredActiveIssue{
+			IssueId:       id,
+			Puzzle:        &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+			OpenedAtUnix:  env.clock.Now().Unix(),
+			Phase:         pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+			UpdatedAtUnix: env.clock.Now().Unix(),
+		})
+		if err != nil {
+			t.Fatalf("Marshal() error = %v", err)
+		}
+		if err := env.st.Write(ctx, vault.KeyActiveIssue, raw); err != nil {
+			t.Fatalf("Write() error = %v", err)
+		}
+
+		var addAssigneeCalls int
+		env.gh.addAssigneeFn = func(ctx context.Context, issueNumber int64, assignee string) error {
+			addAssigneeCalls++
+			return env.gh.FakeClient.AddAssignee(ctx, issueNumber, assignee)
+		}
+
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(1) error = %v", err)
+		}
+		if addAssigneeCalls != 1 {
+			t.Fatalf("AddAssignee calls = %d, want 1", addAssigneeCalls)
+		}
+		iss, err := env.gh.GetIssue(ctx, id)
+		if err != nil {
+			t.Fatalf("GetIssue() error = %v", err)
+		}
+		if !slices.Equal(iss.Assignees, []string{DefaultAssignee}) {
+			t.Fatalf("Assignees = %v, want [%s]", iss.Assignees, DefaultAssignee)
+		}
+
+		// Second tick is a no-op once DefaultAssignee is present.
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(2) error = %v", err)
+		}
+		if addAssigneeCalls != 1 {
+			t.Fatalf("AddAssignee calls on second tick = %d, want 1", addAssigneeCalls)
+		}
+	})
+
+	t.Run("retry_assigns_before_add_label_and_avoids_duplicate_comment_on_error", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		id, err := env.gh.FakeClient.CreateIssue(ctx, github.CreateIssueRequest{
+			Title: "Solve 2015 Day 1 Part 1",
+			Body:  "retry without assignee",
+		})
+		if err != nil {
+			t.Fatalf("CreateIssue() error = %v", err)
+		}
+		raw, err := proto.Marshal(&pb.StoredActiveIssue{
+			IssueId:             id,
+			Puzzle:              &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+			OpenedAtUnix:        env.clock.Now().Unix(),
+			Phase:               pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_VALIDATING,
+			PendingAction:       pb.PendingIssueAction_PENDING_ISSUE_ACTION_RETRY,
+			PendingFailureClass: FailureClassWrong,
+			PendingBuildVersion: "v1.0.1",
+			PendingAnswer:       "99",
+			UpdatedAtUnix:       env.clock.Now().Unix(),
+		})
+		if err != nil {
+			t.Fatalf("Marshal() error = %v", err)
+		}
+		if err := env.st.Write(ctx, vault.KeyActiveIssue, raw); err != nil {
+			t.Fatalf("Write() error = %v", err)
+		}
+
+		var order []string
+		failNextAssignee := true
+		env.gh.addAssigneeFn = func(ctx context.Context, issueNumber int64, assignee string) error {
+			order = append(order, "add_assignee")
+			if failNextAssignee {
+				failNextAssignee = false
+				return errors.New("transient add assignee error")
+			}
+			return env.gh.FakeClient.AddAssignee(ctx, issueNumber, assignee)
+		}
+		env.gh.commentFn = func(ctx context.Context, issueNumber int64, body string) error {
+			order = append(order, "comment")
+			return env.gh.FakeClient.CommentOnIssue(ctx, issueNumber, body)
+		}
+		env.gh.addLabelFn = func(ctx context.Context, issueNumber int64, label string) error {
+			order = append(order, "add_label")
+			return env.gh.FakeClient.AddLabel(ctx, issueNumber, label)
+		}
+
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err == nil {
+			t.Fatalf("expected ReconcileOnce(1) to return transient AddAssignee error")
+		}
+		iss, _ := env.gh.GetIssue(ctx, id)
+		if len(iss.Comments) != 0 {
+			t.Fatalf("expected 0 comments after failed AddAssignee, got %d", len(iss.Comments))
+		}
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(2) error = %v", err)
+		}
+		iss, _ = env.gh.GetIssue(ctx, id)
+		if !slices.Equal(iss.Assignees, []string{DefaultAssignee}) {
+			t.Fatalf("Assignees = %v, want [%s]", iss.Assignees, DefaultAssignee)
+		}
+		if !slices.Contains(iss.Labels, DefaultSolverLabel) {
+			t.Fatalf("Labels = %v, want %s", iss.Labels, DefaultSolverLabel)
+		}
+		if len(iss.Comments) != 1 {
+			t.Fatalf("Comments = %d, want 1", len(iss.Comments))
+		}
+		wantOrder := []string{"add_assignee", "add_assignee", "comment", "add_label"}
+		if !slices.Equal(order, wantOrder) {
+			t.Fatalf("call order = %v, want %v", order, wantOrder)
+		}
+	})
+
+	t.Run("unstuck_reuse_assigns_before_add_label", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		id, err := env.gh.FakeClient.CreateIssue(ctx, github.CreateIssueRequest{
+			Title:  "Solve 2015 Day 1 Part 1",
+			Body:   "parked without assignee",
+			Labels: []string{DefaultStuckLabel, FailureLabelPrefix + FailureClassWrong},
+		})
+		if err != nil {
+			t.Fatalf("CreateIssue() error = %v", err)
+		}
+		if err := env.vault.ParkPuzzle(ctx, &pb.StuckEntry{
+			Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+			IssueId:      id,
+			Reason:       FailureClassWrong,
+			ParkedAtUnix: env.clock.Now().Unix(),
+		}); err != nil {
+			t.Fatalf("ParkPuzzle() error = %v", err)
+		}
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		if _, err := env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}); err != nil {
+			t.Fatalf("UnstickPuzzle() error = %v", err)
+		}
+
+		var order []string
+		env.gh.addAssigneeFn = func(ctx context.Context, issueNumber int64, assignee string) error {
+			order = append(order, "add_assignee")
+			return env.gh.FakeClient.AddAssignee(ctx, issueNumber, assignee)
+		}
+		env.gh.addLabelFn = func(ctx context.Context, issueNumber int64, label string) error {
+			order = append(order, "add_label")
+			return env.gh.FakeClient.AddLabel(ctx, issueNumber, label)
+		}
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce() error = %v", err)
+		}
+		iss, _ := env.gh.GetIssue(ctx, id)
+		if !slices.Equal(iss.Assignees, []string{DefaultAssignee}) {
+			t.Fatalf("Assignees = %v, want [%s]", iss.Assignees, DefaultAssignee)
+		}
+		if !slices.Contains(iss.Labels, DefaultSolverLabel) {
+			t.Fatalf("Labels = %v, want %s", iss.Labels, DefaultSolverLabel)
+		}
+		if !slices.Equal(order, []string{"add_assignee", "add_label"}) {
+			t.Fatalf("call order = %v, want [add_assignee add_label]", order)
+		}
+	})
+
+	t.Run("adopt_open_issue_with_solver_label_assigns_missing_assignee", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		id, err := env.gh.FakeClient.CreateIssue(ctx, github.CreateIssueRequest{
+			Title:  "Solve 2015 Day 1 Part 1",
+			Body:   "preexisting unassigned solver issue",
+			Labels: []string{DefaultSolverLabel},
+		})
+		if err != nil {
+			t.Fatalf("CreateIssue() error = %v", err)
+		}
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce() error = %v", err)
+		}
+		iss, _ := env.gh.GetIssue(ctx, id)
+		if !slices.Equal(iss.Assignees, []string{DefaultAssignee}) {
+			t.Fatalf("Assignees = %v, want [%s]", iss.Assignees, DefaultAssignee)
+		}
+	})
+
+	t.Run("needs_label_repair_repairs_missing_assignee_before_add_label", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+
+		env.gh.createFn = func(ctx context.Context, req github.CreateIssueRequest) (int64, error) {
+			reqBare := req
+			reqBare.Labels = nil
+			reqBare.Assignees = nil
+			id, err := env.gh.FakeClient.CreateIssue(ctx, reqBare)
+			if err != nil {
+				return 0, err
+			}
+			return id, errors.New("transient create post-step error")
+		}
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err == nil {
+			t.Fatalf("expected ReconcileOnce(1) to return partial creation error")
+		}
+		stored, ok := readActiveIssueFromStore(t, env.st)
+		if !ok {
+			t.Fatalf("expected active issue persisted")
+		}
+
+		var order []string
+		env.gh.addAssigneeFn = func(ctx context.Context, issueNumber int64, assignee string) error {
+			order = append(order, "add_assignee")
+			return env.gh.FakeClient.AddAssignee(ctx, issueNumber, assignee)
+		}
+		env.gh.addLabelFn = func(ctx context.Context, issueNumber int64, label string) error {
+			order = append(order, "add_label")
+			return env.gh.FakeClient.AddLabel(ctx, issueNumber, label)
+		}
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(repair) error = %v", err)
+		}
+		iss, _ := env.gh.GetIssue(ctx, stored.GetIssueId())
+		if !slices.Equal(iss.Assignees, []string{DefaultAssignee}) {
+			t.Fatalf("Assignees = %v, want [%s]", iss.Assignees, DefaultAssignee)
+		}
+		if !slices.Contains(iss.Labels, DefaultSolverLabel) {
+			t.Fatalf("Labels = %v, want %s", iss.Labels, DefaultSolverLabel)
+		}
+		if !slices.Equal(order, []string{"add_assignee", "add_label"}) {
+			t.Fatalf("call order = %v, want [add_assignee add_label]", order)
 		}
 	})
 }

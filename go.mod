@@ -3,7 +3,7 @@ module github.com/brotherlogic/adventofcode-agentic
 go 1.27.4
 
 require (
-	github.com/brotherlogic/githubridge v0.2875.0
+	github.com/brotherlogic/githubridge v0.2877.0
 	github.com/brotherlogic/pstore v0.74.0
 	github.com/prometheus/client_golang v1.23.2
 	github.com/prometheus/client_model v0.6.2

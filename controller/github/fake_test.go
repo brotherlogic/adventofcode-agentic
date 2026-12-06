@@ -120,6 +120,9 @@ func TestFakeClientErrorsAndContext(t *testing.T) {
 	if err := c.RemoveLabel(ctxCanceled, 1, "x"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("RemoveLabel canceled = %v, want context.Canceled", err)
 	}
+	if err := c.AddAssignee(ctxCanceled, 1, "x"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("AddAssignee canceled = %v, want context.Canceled", err)
+	}
 	if err := c.CloseIssue(ctxCanceled, 1); !errors.Is(err, context.Canceled) {
 		t.Fatalf("CloseIssue canceled = %v, want context.Canceled", err)
 	}
@@ -136,6 +139,9 @@ func TestFakeClientErrorsAndContext(t *testing.T) {
 	}
 	if err := c.RemoveLabel(ctx, 42, "l"); !errors.Is(err, ErrIssueNotFound) {
 		t.Fatalf("RemoveLabel(42) = %v, want ErrIssueNotFound", err)
+	}
+	if err := c.AddAssignee(ctx, 42, "u"); !errors.Is(err, ErrIssueNotFound) {
+		t.Fatalf("AddAssignee(42) = %v, want ErrIssueNotFound", err)
 	}
 	if err := c.CloseIssue(ctx, 42); !errors.Is(err, ErrIssueNotFound) {
 		t.Fatalf("CloseIssue(42) = %v, want ErrIssueNotFound", err)
@@ -160,6 +166,7 @@ func TestFakeClientConcurrency(t *testing.T) {
 			for i := 0; i < 20; i++ {
 				_ = c.CommentOnIssue(ctx, n, fmt.Sprintf("comment-%d-%d", id, i))
 				_ = c.AddLabel(ctx, n, fmt.Sprintf("lbl-%d", i%3))
+				_ = c.AddAssignee(ctx, n, fmt.Sprintf("user-%d", i%2))
 				_, _ = c.GetIssue(ctx, n)
 				_, _ = c.ListOpenIssues(ctx)
 			}
@@ -222,5 +229,24 @@ func TestFakeClientAssignees(t *testing.T) {
 	}
 	if len(open2) != 1 || !reflect.DeepEqual(open2[0].Assignees, want) {
 		t.Fatalf("ListOpenIssues after mutation Assignees = %+v, want %v", open2, want)
+	}
+
+	// AddAssignee appends new assignees, deduplicates existing ones, and ignores empty strings.
+	if err := c.AddAssignee(ctx, id, "octocat"); err != nil {
+		t.Fatalf("duplicate AddAssignee failed: %v", err)
+	}
+	if err := c.AddAssignee(ctx, id, ""); err != nil {
+		t.Fatalf("empty AddAssignee failed: %v", err)
+	}
+	if err := c.AddAssignee(ctx, id, "new-user"); err != nil {
+		t.Fatalf("new AddAssignee failed: %v", err)
+	}
+	iss3, err := c.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatalf("GetIssue after AddAssignee failed: %v", err)
+	}
+	wantAfterAdd := []string{"brotherlogic-automation", "octocat", "new-user"}
+	if !reflect.DeepEqual(iss3.Assignees, wantAfterAdd) {
+		t.Fatalf("Assignees after AddAssignee = %v, want %v", iss3.Assignees, wantAfterAdd)
 	}
 }

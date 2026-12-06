@@ -3,7 +3,9 @@ package github
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	ghbclient "github.com/brotherlogic/githubridge/client"
@@ -84,16 +86,28 @@ func mapIssueState(s ghbpb.IssueState) IssueState {
 	return IssueStateOpen
 }
 
-// CreateIssue creates an issue in GitHub via githubridge and applies any initial labels.
+func cleanUniqueStrings(in []string) []string {
+	var out []string
+	for _, s := range in {
+		trimmed := strings.TrimSpace(s)
+		if trimmed != "" && !slices.Contains(out, trimmed) {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// CreateIssue creates an issue in GitHub via githubridge with any initial
+// assignees and applies any initial labels.
 //
-// Note on Assignees: brotherlogic/githubridge (v0.2875.0) does not expose an
-// assignee field or RPC, so req.Assignees is intentionally a no-op in
-// GithubridgeAdapter for M3 (tracked in https://github.com/brotherlogic/githubridge/issues/187).
+// If githubridge deduplicates against an already-open issue with the same
+// title (AlreadyExistingIssue=true), requested assignees are applied via
+// AddAssignee before labels are applied.
 //
 // Partial failure semantics: if c.CreateIssue succeeds and a subsequent
-// c.AddLabel call fails transiently, CreateIssue returns (id, err) with the
-// non-zero issue ID so the reconciler can persist/adopt id and retry labeling
-// without creating duplicate issues.
+// c.AddAssignee or c.AddLabel call fails transiently, CreateIssue returns
+// (id, err) with the non-zero issue ID so the reconciler can persist/adopt id
+// and retry without creating duplicate issues.
 func (a *GithubridgeAdapter) CreateIssue(ctx context.Context, req CreateIssueRequest) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -102,16 +116,30 @@ func (a *GithubridgeAdapter) CreateIssue(ctx context.Context, req CreateIssueReq
 	if err != nil {
 		return 0, err
 	}
+	assignees := cleanUniqueStrings(req.Assignees)
 	resp, err := c.CreateIssue(ctx, &ghbpb.CreateIssueRequest{
-		User:  a.owner,
-		Repo:  a.repo,
-		Title: req.Title,
-		Body:  req.Body,
+		User:      a.owner,
+		Repo:      a.repo,
+		Title:     req.Title,
+		Body:      req.Body,
+		Assignees: assignees,
 	})
 	if err != nil {
 		return 0, err
 	}
 	id := resp.GetIssueId()
+	if resp.GetAlreadyExistingIssue() {
+		for _, assignee := range assignees {
+			if _, err := c.AddAssignee(ctx, &ghbpb.AddAssigneeRequest{
+				User:     a.owner,
+				Repo:     a.repo,
+				Id:       int32(id),
+				Assignee: assignee,
+			}); err != nil {
+				return id, err
+			}
+		}
+	}
 	for _, label := range req.Labels {
 		if _, err := c.AddLabel(ctx, &ghbpb.AddLabelRequest{
 			User:  a.owner,
@@ -147,10 +175,11 @@ func (a *GithubridgeAdapter) GetIssue(ctx context.Context, issueNumber int64) (*
 		return nil, err
 	}
 	return &Issue{
-		Number: issueNumber,
-		Title:  resp.GetTitle(),
-		State:  mapIssueState(resp.GetState()),
-		Labels: append([]string(nil), resp.GetLabels()...),
+		Number:    issueNumber,
+		Title:     resp.GetTitle(),
+		State:     mapIssueState(resp.GetState()),
+		Labels:    append([]string(nil), resp.GetLabels()...),
+		Assignees: append([]string(nil), resp.GetAssignees()...),
 	}, nil
 }
 
@@ -208,6 +237,28 @@ func (a *GithubridgeAdapter) RemoveLabel(ctx context.Context, issueNumber int64,
 	return err
 }
 
+// AddAssignee assigns assignee to issueNumber via githubridge.
+func (a *GithubridgeAdapter) AddAssignee(ctx context.Context, issueNumber int64, assignee string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(assignee)
+	if trimmed == "" {
+		return nil
+	}
+	c, err := a.getClient()
+	if err != nil {
+		return err
+	}
+	_, err = c.AddAssignee(ctx, &ghbpb.AddAssigneeRequest{
+		User:     a.owner,
+		Repo:     a.repo,
+		Id:       int32(issueNumber),
+		Assignee: trimmed,
+	})
+	return err
+}
+
 // CloseIssue closes issueNumber via githubridge.
 func (a *GithubridgeAdapter) CloseIssue(ctx context.Context, issueNumber int64) error {
 	if err := ctx.Err(); err != nil {
@@ -254,6 +305,7 @@ func (a *GithubridgeAdapter) ListOpenIssues(ctx context.Context) ([]*Issue, erro
 			Title:        iss.GetTitle(),
 			State:        IssueStateOpen,
 			Labels:       append([]string(nil), iss.GetLabels()...),
+			Assignees:    append([]string(nil), iss.GetAssignees()...),
 			OpenedAtUnix: iss.GetOpenedDate(),
 		})
 	}

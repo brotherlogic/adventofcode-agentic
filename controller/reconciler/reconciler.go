@@ -465,6 +465,9 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 					}
 				}
 			}
+			if err := r.ensureSolverAssigneeLocked(ctx, iss.Number, iss.Assignees); err != nil {
+				return nil, err
+			}
 			if !slices.Contains(iss.Labels, r.cfg.SolverLabel) {
 				if err := r.deps.GitHub.AddLabel(ctx, iss.Number, r.cfg.SolverLabel); err != nil {
 					return nil, err
@@ -529,6 +532,9 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 		}
 		phase := pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY
 		if slices.Contains(iss.Labels, r.cfg.SolverLabel) {
+			if err := r.ensureSolverAssigneeLocked(ctx, iss.Number, iss.Assignees); err != nil {
+				return nil, err
+			}
 			phase = pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING
 		}
 		adopted := &pb.StoredActiveIssue{
@@ -699,6 +705,9 @@ func (r *Reconciler) reconcileActiveIssueLocked(ctx context.Context, active *pb.
 	}
 
 	if r.needsLabelRepair[active.GetIssueId()] {
+		if err := r.ensureSolverAssigneeLocked(ctx, active.GetIssueId(), iss.Assignees); err != nil {
+			return err
+		}
 		if !slices.Contains(iss.Labels, r.cfg.SolverLabel) {
 			if err := r.deps.GitHub.AddLabel(ctx, active.GetIssueId(), r.cfg.SolverLabel); err != nil {
 				return err
@@ -709,6 +718,9 @@ func (r *Reconciler) reconcileActiveIssueLocked(ctx context.Context, active *pb.
 	}
 
 	if slices.Contains(iss.Labels, r.cfg.SolverLabel) {
+		if err := r.ensureSolverAssigneeLocked(ctx, active.GetIssueId(), iss.Assignees); err != nil {
+			return err
+		}
 		return r.updateActivePhaseLocked(ctx, active, pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING)
 	}
 
@@ -1055,6 +1067,9 @@ func (r *Reconciler) completePendingActionLocked(ctx context.Context, active *pb
 
 	switch active.GetPendingAction() {
 	case pb.PendingIssueAction_PENDING_ISSUE_ACTION_RETRY:
+		if err := r.ensureSolverAssigneeLocked(ctx, active.GetIssueId(), iss.Assignees); err != nil {
+			return err
+		}
 		if !slices.Contains(iss.Labels, r.cfg.SolverLabel) {
 			comment := formatFailureDiagnosticComment(failureDiagnosticParams{
 				Year:               y,
@@ -1210,6 +1225,13 @@ func (r *Reconciler) setCooldownLocked(ctx context.Context, d time.Duration) err
 	r.nextSubmitAllowed = until
 	r.snapMu.Unlock()
 	return nil
+}
+
+func (r *Reconciler) ensureSolverAssigneeLocked(ctx context.Context, issueID int64, assignees []string) error {
+	if r.cfg.Assignee == "" || slices.Contains(assignees, r.cfg.Assignee) {
+		return nil
+	}
+	return r.deps.GitHub.AddAssignee(ctx, issueID, r.cfg.Assignee)
 }
 
 func (r *Reconciler) closeAndClearActiveLocked(ctx context.Context, issueID int64) error {

@@ -204,12 +204,12 @@ Hardened public-repo automerge guardrails, network-isolated Super Solver, and co
     5. Monitoring GitHub-hosted CI (`validate-pr`, `test`, `automerge`) in-session and fixing any test/lint/guardrail failures until automerge lands on `main`.
     6. Removing the `seraphine-adventofcode-agentic-solve` label as the **very final step** and terminating immediately.
   - Add a Seraphine ruleset exemption in `brotherlogic/seraphine` (`internal/server/server.go` `runSync`) so `brotherlogic/adventofcode-agentic` retains its `required_approving_review_count: 0` ruleset and custom hands-free `ubuntu-latest` CI workflows (`validate-pr.yml`, `automerge.yml`) ([brotherlogic/seraphine#272](https://github.com/brotherlogic/seraphine/issues/272)).
-- [ ] Cross-repo `brotherlogic/githubridge` assignee support (tracked in [brotherlogic/githubridge#187](https://github.com/brotherlogic/githubridge/issues/187)):
-  - Add `CreateIssueRequest.assignees`, an `AddAssignee` RPC, and assignee fields on `GetIssue`/`GetIssues` in `brotherlogic/githubridge` so the Controller can assign `brotherlogic-automation` on issue creation and whenever re-applying `seraphine-adventofcode-agentic-solve` (retries, unstuck reuse, label repair).
-  - Once released, bump `github.com/brotherlogic/githubridge` in `go.mod` and wire `GithubridgeAdapter` + `Reconciler` to assign `brotherlogic-automation` automatically.
+- [x] Cross-repo `brotherlogic/githubridge` assignee support (tracked in [brotherlogic/githubridge#187](https://github.com/brotherlogic/githubridge/issues/187), PR #188 / `v0.2877.0`):
+  - Added `CreateIssueRequest.assignees`, `AddAssignee` RPC, and assignee fields on `GetIssue`/`GetIssues` in `brotherlogic/githubridge`.
+  - Bumped `github.com/brotherlogic/githubridge` to `v0.2877.0` in `go.mod` and wired `GithubridgeAdapter` + `Reconciler` to assign `brotherlogic-automation` on issue creation and whenever `seraphine-adventofcode-agentic-solve` is present or re-applied (retries, unstuck reuse, label repair, and active coding backfill).
 
 ### Deliverable
-`seraphine-adventofcode-agentic-solve` running live against `brotherlogic/adventofcode-agentic` and autonomously solving the already-open `Solve 2015 Day 1 Part 2` issue (#78, once relabeled).
+`seraphine-adventofcode-agentic-solve` running live against `brotherlogic/adventofcode-agentic` and autonomously solving the already-open `Solve 2015 Day 1 Part 2` issue (#78, once relabeled). *(Verified live on `v0.36.0`: PR #113 merged hands-free, Star #2 earned, #78 closed, and #114 auto-opened.)*
 
 ### Exit Criteria
 - With zero human steps (after relabeling #78 to `seraphine-adventofcode-agentic-solve`), `seraphine` picks up `Solve 2015 Day 1 Part 2`, calls `aocctl spec`, writes TDD Go code under `solver/puzzles/y2015/` + `solver/puzzles/all.go`, opens a `solver/*` PR with `Refs #78`, monitors CI through hands-free automerge, and removes `seraphine-adventofcode-agentic-solve`.
