@@ -138,6 +138,24 @@ func (f *FakeClient) RemoveLabel(ctx context.Context, issueNumber int64, label s
 	return nil
 }
 
+// AddAssignee assigns assignee to the issue if non-empty and not already present.
+func (f *FakeClient) AddAssignee(ctx context.Context, issueNumber int64, assignee string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	iss, ok := f.issues[issueNumber]
+	if !ok {
+		return ErrIssueNotFound
+	}
+	if assignee != "" && !slices.Contains(iss.Assignees, assignee) {
+		iss.Assignees = append(iss.Assignees, assignee)
+	}
+	return nil
+}
+
 // CloseIssue marks the issue as closed.
 func (f *FakeClient) CloseIssue(ctx context.Context, issueNumber int64) error {
 	if err := ctx.Err(); err != nil {

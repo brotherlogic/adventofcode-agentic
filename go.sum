@@ -1,7 +1,7 @@
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
-github.com/brotherlogic/githubridge v0.2875.0 h1:biNFCo/tFgOiyW7+jJfqd8STt2/lVBxL6xGOOU3djT4=
-github.com/brotherlogic/githubridge v0.2875.0/go.mod h1:vLArYFdKXKrP6iDFRlFRsi5j5Pe+yGtrfjZOZKYKzsQ=
+github.com/brotherlogic/githubridge v0.2877.0 h1:MfLpiTh1h8UtLopjaaaKjHD1EkUvyqUliBGzopVz8NA=
+github.com/brotherlogic/githubridge v0.2877.0/go.mod h1:vLArYFdKXKrP6iDFRlFRsi5j5Pe+yGtrfjZOZKYKzsQ=
 github.com/brotherlogic/pstore v0.74.0 h1:wL50eW/VX1NAr0MVfqNV/wlIurIsA4YchL8urOxOlqQ=
 github.com/brotherlogic/pstore v0.74.0/go.mod h1:oFsBRsr/9/GDdFmjJ1oJfR/xB9a5MS83XYixMAUtRG4=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
