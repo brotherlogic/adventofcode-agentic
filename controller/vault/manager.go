@@ -35,6 +35,10 @@ var (
 	ErrNotFound = errors.New("vault: requested puzzle resource not found")
 	// ErrStorageUnavailable is returned when pstore cannot be read or written.
 	ErrStorageUnavailable = errors.New("vault: persistent storage unavailable")
+	// ErrNotStuck is returned when UnstickPuzzle is called for a puzzle that is not parked.
+	ErrNotStuck = errors.New("vault: puzzle is not parked as stuck")
+	// ErrAlreadySolved is returned when UnstickPuzzle is called for a puzzle already marked solved.
+	ErrAlreadySolved = errors.New("vault: puzzle is already solved")
 )
 
 const alertIssueBody = `The Advent of Code session cookie is expired or invalid. Outbound Advent of Code requests have been paused (circuit breaker tripped).
@@ -47,8 +51,9 @@ To recover:
 
 // MetricsSnapshot is an atomic, lock-safe snapshot of AoC vault state for Prometheus scraping.
 type MetricsSnapshot struct {
-	SessionValid bool
-	YearStars    map[int32]int32
+	SessionValid  bool
+	YearStars     map[int32]int32
+	StuckByReason map[string]int32
 }
 
 // SetCookieOutcome describes the result of SetCookie validation, alert cleanup, and star sync.
@@ -206,8 +211,8 @@ func (m *Manager) ensureHydrated(ctx context.Context) error {
 	return err
 }
 
-// Snapshot returns an atomic copy of session validity and synced year star counts
-// under RLock with zero network or pstore I/O.
+// Snapshot returns an atomic copy of session validity, synced year star counts,
+// and parked stuck counts by reason under RLock with zero network or pstore I/O.
 func (m *Manager) Snapshot() MetricsSnapshot {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -216,9 +221,14 @@ func (m *Manager) Snapshot() MetricsSnapshot {
 	for y, cal := range m.calendars {
 		yearStars[y] = cal.GetTotalStars()
 	}
+	stuckByReason := make(map[string]int32)
+	for _, entry := range m.stuck.GetEntries() {
+		stuckByReason[normalizeStuckReason(entry.GetReason())]++
+	}
 	return MetricsSnapshot{
-		SessionValid: m.cookieState.GetState() == pb.SessionState_SESSION_STATE_VALID,
-		YearStars:    yearStars,
+		SessionValid:  m.cookieState.GetState() == pb.SessionState_SESSION_STATE_VALID,
+		YearStars:     yearStars,
+		StuckByReason: stuckByReason,
 	}
 }
 
@@ -687,6 +697,101 @@ func (m *Manager) IsPuzzleSolved(year, day, part int32) bool {
 	return m.calendars[year].GetDayStars()[day] >= part
 }
 
+// ParkPuzzle validates and persists a stuck entry to KeyStuck before updating
+// in-memory state.
+func (m *Manager) ParkPuzzle(ctx context.Context, entry *pb.StuckEntry) error {
+	if entry == nil || entry.GetPuzzle() == nil {
+		return fmt.Errorf("%w: stuck entry puzzle is required", ErrInvalidPuzzleKey)
+	}
+	p := entry.GetPuzzle()
+	y, d, part := p.GetYear(), p.GetDay(), p.GetPart()
+	if err := puzzle.ValidateAoCKey(y, d, part); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidPuzzleKey, err)
+	}
+	if m.store == nil {
+		return ErrStorageUnavailable
+	}
+	if err := m.ensureHydrated(ctx); err != nil {
+		return err
+	}
+
+	cloned := proto.Clone(entry).(*pb.StuckEntry)
+	if cloned.GetParkedAtUnix() <= 0 {
+		cloned.ParkedAtUnix = m.now().Unix()
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	updated := cloneStuckMap(m.stuck)
+	updated.Entries[puzzle.KeyString(y, d, part)] = cloned
+	if err := m.writeStuckMap(ctx, updated); err != nil {
+		return err
+	}
+	m.stuck = updated
+	return nil
+}
+
+// UnstickPuzzle removes a parked puzzle from KeyStuck before updating in-memory
+// state, returning a defensive clone of the removed entry and remaining stuck count.
+func (m *Manager) UnstickPuzzle(ctx context.Context, year, day, part int32) (*pb.StuckEntry, int32, error) {
+	if err := puzzle.ValidateAoCKey(year, day, part); err != nil {
+		return nil, 0, fmt.Errorf("%w: %v", ErrInvalidPuzzleKey, err)
+	}
+	if m.store == nil {
+		return nil, 0, ErrStorageUnavailable
+	}
+	if err := m.ensureHydrated(ctx); err != nil {
+		return nil, 0, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.calendars[year].GetDayStars()[day] >= part {
+		return nil, 0, ErrAlreadySolved
+	}
+
+	key := puzzle.KeyString(year, day, part)
+	existing, ok := m.stuck.GetEntries()[key]
+	if !ok {
+		return nil, 0, ErrNotStuck
+	}
+
+	var removed *pb.StuckEntry
+	if existing != nil {
+		removed = proto.Clone(existing).(*pb.StuckEntry)
+	}
+
+	updated := cloneStuckMap(m.stuck)
+	delete(updated.Entries, key)
+	if err := m.writeStuckMap(ctx, updated); err != nil {
+		return nil, 0, err
+	}
+	m.stuck = updated
+	return removed, int32(len(updated.Entries)), nil
+}
+
+// StuckEntries returns defensive clones of all parked stuck entries sorted
+// deterministically oldest-first by puzzle coordinate.
+func (m *Manager) StuckEntries() []*pb.StuckEntry {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	entries := m.stuck.GetEntries()
+	out := make([]*pb.StuckEntry, 0, len(entries))
+	for _, entry := range entries {
+		if entry == nil {
+			continue
+		}
+		out = append(out, proto.Clone(entry).(*pb.StuckEntry))
+	}
+	slices.SortFunc(out, func(a, b *pb.StuckEntry) int {
+		return puzzle.CompareKeys(a.GetPuzzle(), b.GetPuzzle())
+	})
+	return out
+}
+
 // SubmitAnswer validates coordinates, ensures hydration and an active session,
 // submits the answer to AoC, and trips the circuit breaker on expired auth.
 func (m *Manager) SubmitAnswer(ctx context.Context, year, day, part int32, answer string) (*aoc.SubmitResult, error) {
@@ -887,6 +992,38 @@ func cloneCookieState(st *pb.StoredCookieState) *pb.StoredCookieState {
 		return &pb.StoredCookieState{State: pb.SessionState_SESSION_STATE_UNCONFIGURED}
 	}
 	return proto.Clone(st).(*pb.StoredCookieState)
+}
+
+func cloneStuckMap(sm *pb.StoredStuckMap) *pb.StoredStuckMap {
+	if sm == nil {
+		return &pb.StoredStuckMap{
+			Entries: make(map[string]*pb.StuckEntry),
+		}
+	}
+	cloned := proto.Clone(sm).(*pb.StoredStuckMap)
+	if cloned.Entries == nil {
+		cloned.Entries = make(map[string]*pb.StuckEntry)
+	}
+	return cloned
+}
+
+func (m *Manager) writeStuckMap(ctx context.Context, sm *pb.StoredStuckMap) error {
+	encoded, err := proto.Marshal(sm)
+	if err != nil {
+		return fmt.Errorf("%w: marshal stuck map: %v", ErrStorageUnavailable, err)
+	}
+	if err := m.store.Write(ctx, KeyStuck, encoded); err != nil {
+		return fmt.Errorf("%w: write stuck map: %v", ErrStorageUnavailable, err)
+	}
+	return nil
+}
+
+func normalizeStuckReason(reason string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(reason))
+	if trimmed == "" {
+		return "unknown"
+	}
+	return trimmed
 }
 
 func (m *Manager) sessionStatusLocked() *pb.SessionStatus {
