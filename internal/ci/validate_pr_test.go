@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -574,4 +575,32 @@ func TestValidatePRScript(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestDocsSolverLabelAlignment(t *testing.T) {
+	root := repoRoot(t)
+	staleRe := regexp.MustCompile(`\bseraphine-solver?\b`)
+
+	for _, name := range []string{"README.md", "ARCHITECTURE.md", "MILESTONES.md"} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(root, name))
+			if err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			content := string(raw)
+			if !strings.Contains(content, "seraphine-adventofcode-agentic-solve") {
+				t.Errorf("%s does not reference seraphine-adventofcode-agentic-solve", name)
+			}
+			if matches := staleRe.FindAllString(content, -1); len(matches) > 0 {
+				t.Errorf("%s still contains stale solver label reference(s): %v", name, matches)
+			}
+			if name == "MILESTONES.md" {
+				for _, want := range []string{"--solver-label", "postCreate.sh"} {
+					if !strings.Contains(content, want) {
+						t.Errorf("MILESTONES.md missing expected M5 detail %q", want)
+					}
+				}
+			}
+		})
+	}
 }

@@ -1,7 +1,7 @@
 # Advent of Code Agentic — Milestone Roadmap
 
 > **Reference Architecture:** [ARCHITECTURE.md](./ARCHITECTURE.md)  
-> **Strategy:** Vertical-slice ("walking skeleton") delivery — deploy a live Controller ↔ Super Solver ↔ Flux loop early, then layer in AoC read/cache, live submissions (`--dry-run-submit` → live), failure/security guardrails, hands-free `seraphine-solver`, and v1 acceptance drills.  
+> **Strategy:** Vertical-slice ("walking skeleton") delivery — deploy a live Controller ↔ Super Solver ↔ Flux loop early, then layer in AoC read/cache, live submissions (`--dry-run-submit` → live), failure/security guardrails, hands-free `seraphine-adventofcode-agentic-solve`, and v1 acceptance drills.  
 > **Execution Format:** Each milestone is sized for 1–2 focused interactive sessions and structured with clear scope, deliverables, and objective exit criteria so any milestone can optionally be filed directly into `seraphine` as a parent tracking issue.
 
 ---
@@ -15,7 +15,7 @@ flowchart LR
     M2["M2: AoC Read, Cache,<br/>Stars & Cookie Breaker"]
     M3["M3: Issue Loop & Live<br/>Submission (Dry-Run -> Live)"]
     M4["M4: Retry/Stuck Loop &<br/>Public-Repo Guardrails"]
-    M5["M5: seraphine-solver<br/>(brotherlogic/seraphine)"]
+    M5["M5: seraphine-adventofcode-agentic-solve<br/>(brotherlogic/seraphine)"]
     M6["M6: v1 Acceptance<br/>(Days 1-3 Soak + Fault Drills)"]
 
     M0 --> M1
@@ -33,7 +33,7 @@ flowchart LR
 | **M2** | AoC Read & Vault | Cached spec/input vault, star discovery, 24h buffer, `aocctl spec`, expired-cookie circuit breaker |
 | **M3** | Issue Loop & Submission | `PostNextProblem`, `--dry-run-submit` → live AoC submission earning 2015 Day 1 Part 1 (manual PR) |
 | **M4** | Retries & Guardrails | Full retry/`stuck` state machine, `ubuntu-latest` PR path/fork guardrails + automerge, K8s `NetworkPolicy` |
-| **M5** | `seraphine-solver` | New workflow in `brotherlogic/seraphine` solving 2015 Day 1 Part 2 completely hands-free |
+| **M5** | `seraphine-adventofcode-agentic-solve` | Seraphine-hosted workflow, Controller `--solver-label`, and `postCreate.sh` `aocctl` install solving 2015 Day 1 Part 2 hands-free |
 | **M6** | v1 Acceptance & Drills | Hands-free 2015 Days 1–3 (6 stars) + retry, `stuck`, and cookie-expiry fault drills |
 
 ---
@@ -137,8 +137,8 @@ Controller securely caches AoC specs, inputs, and star calendars in `pstore`; `a
 - [ ] Add `--dry-run-submit` flag to Controller (executes full solve & throttle checks, logs candidate answer, skips live HTTP POST to AoC).
 - [ ] Implement Controller reconciler loop + `PostNextProblem` RPC (`aocctl next`):
   - Enforces at most **1 active puzzle issue** at a time (`adventofcode-agentic/state/active_issue`).
-  - Opens metadata-only issue `Solve <Year> Day <Day> Part <Part>` assigned to `brotherlogic-automation` with label `seraphine-solver` (no puzzle prose or real input in the issue body).
-  - Waits while `seraphine-solver` label is present; once removed, waits until live Super Solver advertises a `build_version` newer than `last_tested_version` containing `(Y, D, P)`.
+  - Opens metadata-only issue `Solve <Year> Day <Day> Part <Part>` assigned to `brotherlogic-automation` with label `seraphine-adventofcode-agentic-solve` (no puzzle prose or real input in the issue body).
+  - Waits while `seraphine-adventofcode-agentic-solve` label is present; once removed, waits until live Super Solver advertises a `build_version` newer than `last_tested_version` containing `(Y, D, P)`.
   - Fetches cached real puzzle input, invokes `SolverService.Solve(Y, D, P, data)`, and submits (or dry-runs) the answer.
   - On `CORRECT`: stores verified solution in `pstore`, updates star cache, posts verified comment with runtime/version stats, closes the GitHub issue, and advances to `PostNextProblem` (naturally posting Part 2 next!).
 - [ ] Export Prometheus metrics: `aoc_agentic_stars_total`, `aoc_agentic_submissions_total`, `aoc_agentic_solve_duration_ms`, `aoc_agentic_active_issue_age_seconds`.
@@ -148,7 +148,7 @@ A working Controller that drives `2015 Day 1 Part 1` from issue creation through
 
 ### Exit Criteria
 - Recorded-HTML submission, cooldown-persistence, and final-day Part 2 auto-claim unit tests pass.
-- **Dry-run verification:** With `--dry-run-submit=true`, Controller opens `Solve 2015 Day 1 Part 1`; after manually merging a PR implementing `solver/puzzles/y2015/day01.go` (Part 1) and removing `seraphine-solver`, Flux deploys the new version and Controller logs the computed candidate answer without posting to AoC.
+- **Dry-run verification:** With `--dry-run-submit=true`, Controller opens `Solve 2015 Day 1 Part 1`; after manually merging a PR implementing `solver/puzzles/y2015/day01.go` (Part 1) and removing `seraphine-adventofcode-agentic-solve`, Flux deploys the new version and Controller logs the computed candidate answer without posting to AoC.
 - **Live verification:** With `--dry-run-submit=false`, Controller submits the answer live to `brotherlogic-automation`, earns **Star #1 (2015 Day 1 Part 1)** on AoC, persists the solution, closes the issue, and automatically opens `Solve 2015 Day 1 Part 2` (with `aocctl spec --year 2015 --day 1 --part 2` returning the newly unlocked Part 2 spec).
 
 ---
@@ -164,8 +164,8 @@ A working Controller that drives `2015 Day 1 Part 1` from issue creation through
   - Separate configurable retry budgets for **AoC wrong answers** (e.g., `5`) and **runtime/timeout errors** (e.g., `3`, burning zero AoC submissions).
   - **Duplicate-answer guard:** skip AoC submission if a new build produces an answer already rejected for this puzzle; report duplicate explicitly in feedback.
   - **Structured diagnostic comments:** failure class (`timeout`, `runtime_error`, `duplicate_answer`, `wrong_answer_too_high`, `wrong_answer_too_low`, `wrong_answer`), solver `build_version`, duration, cumulative attempt table, and inferred lower/upper bounds (sanitized of real input).
-  - Re-apply `seraphine-solver` label automatically while retries remain.
-  - **Park & skip on max retries:** post comprehensive diagnostic summary, apply labels `stuck` + `failure:<class>` (no `seraphine-solver`), record parked puzzle in `pstore`, increment `aoc_agentic_puzzles_stuck_total`, and immediately advance `PostNextProblem`.
+  - Re-apply `seraphine-adventofcode-agentic-solve` label automatically while retries remain.
+  - **Park & skip on max retries:** post comprehensive diagnostic summary, apply labels `stuck` + `failure:<class>` (no `seraphine-adventofcode-agentic-solve`), record parked puzzle in `pstore`, increment `aoc_agentic_puzzles_stuck_total`, and immediately advance `PostNextProblem`.
   - Implement `UnstickPuzzle` RPC + `aocctl unstick --year Y --day D --part P`.
 - [ ] Implement public-repo CI guardrails (strictly `ubuntu-latest` GitHub-hosted runners):
   - `validate-pr.yml`: reject fork PRs and untrusted authors; enforce strict path restriction so automated solver PRs may **only** touch `solver/puzzles/...`; run leak check blocking raw input fixtures or AoC session cookies.
@@ -185,30 +185,32 @@ Hardened public-repo automerge guardrails, network-isolated Super Solver, and co
 
 ---
 
-## Milestone 5: `seraphine-solver` Skill Integration *(Cross-Repo: `brotherlogic/seraphine`)*
+## Milestone 5: `seraphine-adventofcode-agentic-solve` Workflow Integration *(Cross-Repo: `brotherlogic/seraphine`)*
 
-**Goal:** Connect the existing `seraphine` + `devcontainer-manager` infrastructure to the Controller's GitHub loop via a dedicated `seraphine-solver` workflow so puzzles are solved, tested, merged, deployed, and verified with zero human intervention.
+**Goal:** Connect the existing `seraphine` + `devcontainer-manager` infrastructure to the Controller's GitHub loop via the dedicated Seraphine-hosted `seraphine-adventofcode-agentic-solve` workflow so puzzles are solved, tested, merged, deployed, and verified with zero human intervention.
 
 **Depends on:** M4
 
 ### Scope
-- [ ] In `brotherlogic/seraphine`:
-  - Add `.agent/workflows/seraphine-solver.md` and register `seraphine-solver` in `ISSUES.md`, codifying:
-    1. Trusted-owner/Controller issue verification and reading full issue comment history (including prior diagnostics/bounds).
-    2. Fetching puzzle prose strictly via `aocctl spec --year <Y> --day <D> --part <P>` (strictly blind to real input).
-    3. Strict TDD strictly within `solver/puzzles/y<YYYY>/day<DD>_test.go` and `day<DD>.go` (running `go test -race ./...`).
-    4. Opening a PR using **`Refs #<ISSUE_NUMBER>`** (explicitly **never** `Closes #<ISSUE_NUMBER>`).
-    5. Monitoring GitHub-hosted CI in-session and fixing any test/lint/guardrail failures until automerge lands on `main`.
-    6. Removing the `seraphine-solver` label as the **very final step** and terminating immediately.
-  - Ensure `brotherlogic/adventofcode-agentic` enrollment with `seraphine` preserves its custom hands-free automerge CI (does not overwrite with human `Assign Reviewer`) and ensures devcontainers have `aocctl` + private network access to the Controller's gRPC endpoint.
-- [ ] Ensure `adventofcode-agentic` includes a `.devcontainer/` config (or `aocctl` install step) compatible with `devcontainer-manager`.
+- [ ] Controller & Repo alignment (`brotherlogic/adventofcode-agentic`):
+  - Update `reconciler.DefaultSolverLabel` to `seraphine-adventofcode-agentic-solve`, parameterize issue body templates, expose the Controller `--solver-label` CLI flag, and create the `seraphine-adventofcode-agentic-solve` GitHub label.
+  - Install `aocctl` onto `$PATH` in `postCreate.sh` (`go install ./cmd/aocctl`, alongside `AOCCTL_ADDR` in `.devcontainer/devcontainer.json`) so devcontainer workflow sessions can invoke `aocctl spec` directly.
+- [ ] Cross-repo `brotherlogic/seraphine` integration (tracked in [brotherlogic/seraphine#271](https://github.com/brotherlogic/seraphine/issues/271) and [brotherlogic/seraphine#272](https://github.com/brotherlogic/seraphine/issues/272)):
+  - Add `.agent/workflows/seraphine-adventofcode-agentic-solve.md` (with symlink `.agent/workflows/seraphine-adventofcode-agentic-solve`), register it in `ISSUES.md`, and add workflow test coverage in `internal/workflow/workflow_test.go` ([brotherlogic/seraphine#271](https://github.com/brotherlogic/seraphine/issues/271)), codifying:
+    1. Trusted-owner/Controller issue verification, eligibility checks (open, not `stuck`, valid title), and reading full issue comment history (including prior diagnostics, rejected answers, and numeric bounds).
+    2. Fetching puzzle prose strictly via `aocctl spec --year <Y> --day <D> --part <P>` (with `go run ./cmd/aocctl` fallback; strictly blind to real input).
+    3. Checking for existing open solver PRs to prevent duplicates, then strict TDD strictly within `solver/puzzles/y<YYYY>/day<DD>.go`, `day<DD>_test.go`, and `solver/puzzles/all.go` (`^solver/puzzles/.+\.go$`, verified with `go vet ./...` and `go test -race ./...`).
+    4. Pushing a `solver/...` branch and opening a PR using **`Refs #<ISSUE_NUMBER>`** (explicitly **never** `Closes #<ISSUE_NUMBER>`).
+    5. Monitoring GitHub-hosted CI (`validate-pr`, `test`, `automerge`) in-session and fixing any test/lint/guardrail failures until automerge lands on `main`.
+    6. Removing the `seraphine-adventofcode-agentic-solve` label as the **very final step** and terminating immediately.
+  - Add a Seraphine ruleset exemption in `brotherlogic/seraphine` (`internal/server/server.go` `runSync`) so `brotherlogic/adventofcode-agentic` retains its `required_approving_review_count: 0` ruleset and custom hands-free `ubuntu-latest` CI workflows (`validate-pr.yml`, `automerge.yml`) ([brotherlogic/seraphine#272](https://github.com/brotherlogic/seraphine/issues/272)).
 
 ### Deliverable
-`seraphine-solver` running live against `brotherlogic/adventofcode-agentic` and autonomously solving the already-open `Solve 2015 Day 1 Part 2` issue from M3.
+`seraphine-adventofcode-agentic-solve` running live against `brotherlogic/adventofcode-agentic` and autonomously solving the already-open `Solve 2015 Day 1 Part 2` issue (#78, once relabeled).
 
 ### Exit Criteria
-- With zero human steps, `seraphine` picks up `Solve 2015 Day 1 Part 2`, calls `aocctl spec`, writes TDD Go code under `solver/puzzles/y2015/`, opens a PR with `Refs #<N>`, monitors CI through hands-free automerge, and removes `seraphine-solver`.
-- Flux deploys the updated Super Solver; Controller detects the new `build_version`, runs against real input, earns **Star #2 (2015 Day 1 Part 2)** on AoC, closes the issue, and automatically opens `Solve 2015 Day 2 Part 1`.
+- With zero human steps (after relabeling #78 to `seraphine-adventofcode-agentic-solve`), `seraphine` picks up `Solve 2015 Day 1 Part 2`, calls `aocctl spec`, writes TDD Go code under `solver/puzzles/y2015/` + `solver/puzzles/all.go`, opens a `solver/*` PR with `Refs #78`, monitors CI through hands-free automerge, and removes `seraphine-adventofcode-agentic-solve`.
+- Flux deploys the updated Super Solver; Controller detects the new `build_version`, runs against real input, earns **Star #2 (2015 Day 1 Part 2)** on AoC, closes #78, and automatically opens `Solve 2015 Day 2 Part 1` labeled `seraphine-adventofcode-agentic-solve`.
 
 ---
 
@@ -222,7 +224,7 @@ Hardened public-repo automerge guardrails, network-isolated Super Solver, and co
 - [ ] **Hands-Free Soak Test (2015 Days 1–3, 6 Stars):**
   - Let the pipeline run completely unattended through `2015 Day 2` (Parts 1 & 2) and `2015 Day 3` (Parts 1 & 2), verifying multi-day issue chaining, Part 1 → Part 2 spec unlocks, Flux rollouts, and zero manual intervention.
 - [ ] **Fault Drill 1 — Wrong-Answer Retry Loop:**
-  - Verify (via a controlled wrong attempt) that the Controller persists AoC's wait cooldown, posts structured `TOO_HIGH`/`TOO_LOW` feedback, re-applies `seraphine-solver`, and recovers cleanly on the subsequent PR without submitting duplicates.
+  - Verify (via a controlled wrong attempt) that the Controller persists AoC's wait cooldown, posts structured `TOO_HIGH`/`TOO_LOW` feedback, re-applies `seraphine-adventofcode-agentic-solve`, and recovers cleanly on the subsequent PR without submitting duplicates.
 - [ ] **Fault Drill 2 — `stuck` Park, Advance & `unstick`:**
   - Verify exhausting the retry budget posts the complete diagnostic summary, labels `stuck` + `failure:<class>`, skips the puzzle in `pstore`, advances `PostNextProblem` to the next puzzle, and that `aocctl unstick` cleanly re-queues it.
 - [ ] **Fault Drill 3 — Cookie Expiry Circuit Breaker:**

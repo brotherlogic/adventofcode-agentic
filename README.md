@@ -1,6 +1,6 @@
 # adventofcode-agentic
 
-A hands-free, agentic system for discovering, solving, building, deploying, and validating [Advent of Code](https://adventofcode.com/) puzzles using Kubernetes, Flux CD, Go, and GitHub-driven automation (`seraphine-solver`).
+A hands-free, agentic system for discovering, solving, building, deploying, and validating [Advent of Code](https://adventofcode.com/) puzzles using Kubernetes, Flux CD, Go, and GitHub-driven automation (`seraphine-adventofcode-agentic-solve`).
 
 ## Documentation
 
