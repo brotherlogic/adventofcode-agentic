@@ -39,6 +39,8 @@ const (
 	DefaultCookieTimeout = 120 * time.Second
 	// DefaultNextTimeout is the default RPC timeout for `aocctl next`.
 	DefaultNextTimeout = 30 * time.Second
+	// DefaultUnstickTimeout is the default RPC timeout for `aocctl unstick`.
+	DefaultUnstickTimeout = 30 * time.Second
 	// DefaultMaxMsgSize is the 16 MiB gRPC send/receive message limit.
 	DefaultMaxMsgSize = 16 << 20
 )
@@ -136,7 +138,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	timeoutSet := visitedFlags(rootFS)["timeout"]
 	rest := rootFS.Args()
 	if len(rest) == 0 {
-		_, _ = fmt.Fprintln(app.Stderr, "error: missing subcommand (expected 'status', 'solve', 'spec', 'cookie', or 'next')")
+		_, _ = fmt.Fprintln(app.Stderr, "error: missing subcommand (expected 'status', 'solve', 'spec', 'cookie', 'next', or 'unstick')")
 		printRootUsage(app.Stderr)
 		return 2
 	}
@@ -170,6 +172,11 @@ func (a *App) Run(ctx context.Context, args []string) int {
 			timeout = DefaultNextTimeout
 		}
 		return app.runNext(ctx, addr, timeout, subArgs)
+	case "unstick":
+		if !timeoutSet {
+			timeout = DefaultUnstickTimeout
+		}
+		return app.runUnstick(ctx, addr, timeout, subArgs)
 	case "help", "-h", "--help":
 		printRootUsage(app.Stdout)
 		return 0
@@ -194,13 +201,14 @@ func visitedFlags(fs *flag.FlagSet) map[string]bool {
 }
 
 func printRootUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: aocctl [--addr <host:port>] [--timeout <duration>] <status|solve|spec|cookie|next> [flags]")
+	_, _ = fmt.Fprintln(w, "Usage: aocctl [--addr <host:port>] [--timeout <duration>] <status|solve|spec|cookie|next|unstick> [flags]")
 	_, _ = fmt.Fprintln(w, "Subcommands:")
-	_, _ = fmt.Fprintln(w, "  status  Inspect Controller, Super Solver, and AoC session/star status")
-	_, _ = fmt.Fprintln(w, "  solve   Execute an on-demand puzzle solve via Controller")
-	_, _ = fmt.Fprintln(w, "  spec    Fetch clean Markdown puzzle prose without puzzle input")
-	_, _ = fmt.Fprintln(w, "  cookie  Configure and validate the AoC session cookie")
-	_, _ = fmt.Fprintln(w, "  next    Open or adopt the next eligible puzzle issue (or auto-claim final-day Part 2)")
+	_, _ = fmt.Fprintln(w, "  status   Inspect Controller, Super Solver, and AoC session/star status")
+	_, _ = fmt.Fprintln(w, "  solve    Execute an on-demand puzzle solve via Controller")
+	_, _ = fmt.Fprintln(w, "  spec     Fetch clean Markdown puzzle prose without puzzle input")
+	_, _ = fmt.Fprintln(w, "  cookie   Configure and validate the AoC session cookie")
+	_, _ = fmt.Fprintln(w, "  next     Open or adopt the next eligible puzzle issue (or auto-claim final-day Part 2)")
+	_, _ = fmt.Fprintln(w, "  unstick  Unpark a stuck puzzle and reset its cycle retry budget")
 }
 
 func (a App) runStatus(ctx context.Context, addr string, timeout time.Duration, rootTimeoutSet bool, args []string) int {
@@ -277,6 +285,7 @@ func (a App) runStatus(ctx context.Context, addr string, timeout time.Duration, 
 	_, _ = fmt.Fprintf(a.Stdout, "Dry-Run Submit: %t\n", resp.GetDryRunSubmit())
 	_, _ = fmt.Fprintf(a.Stdout, "Active Issue: %s\n", formatActiveIssue(resp.GetActiveIssue()))
 	_, _ = fmt.Fprintf(a.Stdout, "Submit Cooldown: %s\n", formatSubmitCooldown(resp.GetNextSubmitAllowedUnix(), a.Now()))
+	_, _ = fmt.Fprint(a.Stdout, formatStuckPuzzles(resp.GetStuckPuzzles()))
 	return 0
 }
 
@@ -322,6 +331,70 @@ func (a App) runNext(ctx context.Context, addr string, timeout time.Duration, ar
 	if reason := strings.TrimSpace(resp.GetReason()); reason != "" {
 		_, _ = fmt.Fprintf(a.Stdout, "Reason: %s\n", reason)
 	}
+	return 0
+}
+
+func (a App) runUnstick(ctx context.Context, addr string, timeout time.Duration, args []string) int {
+	fs := flag.NewFlagSet("aocctl unstick", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	registerCommonFlags(fs, &addr, &timeout)
+
+	var year, day, part int
+	fs.IntVar(&year, "year", 0, "Puzzle year (required)")
+	fs.IntVar(&day, "day", 0, "Puzzle day (required)")
+	fs.IntVar(&part, "part", 0, "Puzzle part (required; 1 or 2)")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(a.Stderr, "error: unexpected arguments for unstick: %v\n", fs.Args())
+		return 2
+	}
+
+	seen := visitedFlags(fs)
+	var missing []string
+	for _, reqFlag := range []string{"year", "day", "part"} {
+		if !seen[reqFlag] {
+			missing = append(missing, "--"+reqFlag)
+		}
+	}
+	if len(missing) > 0 {
+		_, _ = fmt.Fprintf(a.Stderr, "error: missing required flags: %s\n", strings.Join(missing, ", "))
+		return 2
+	}
+
+	reqPuzzle := &pb.PuzzleKey{
+		Year: int32(year),
+		Day:  int32(day),
+		Part: int32(part),
+	}
+	var resp *pb.UnstickPuzzleResponse
+	if code := a.callController(ctx, "unstick", addr, timeout, func(callCtx context.Context, client pb.ControllerServiceClient) error {
+		var callErr error
+		resp, callErr = client.UnstickPuzzle(callCtx, &pb.UnstickPuzzleRequest{Puzzle: reqPuzzle})
+		return callErr
+	}); code != 0 {
+		return code
+	}
+
+	target := resp.GetPuzzle()
+	if target == nil {
+		target = reqPuzzle
+	}
+	_, _ = fmt.Fprintf(a.Stdout, "Unstuck: %d Day %d Part %d\n", target.GetYear(), target.GetDay(), target.GetPart())
+	if issueID := resp.GetIssueId(); issueID > 0 {
+		_, _ = fmt.Fprintf(a.Stdout, "Issue: #%d\n", issueID)
+	}
+	prevReason := strings.TrimSpace(resp.GetPreviousReason())
+	if prevReason == "" {
+		prevReason = "unknown"
+	}
+	_, _ = fmt.Fprintf(a.Stdout, "Previous Reason: %s\n", prevReason)
+	_, _ = fmt.Fprintf(a.Stdout, "Remaining Stuck: %d\n", resp.GetRemainingStuckCount())
 	return 0
 }
 
@@ -664,6 +737,22 @@ func formatActiveIssue(ai *pb.ActiveIssueStatus) string {
 		return "none"
 	}
 	p := ai.GetPuzzle()
+	if ai.GetMaxWrongAnswerRetries() > 0 || ai.GetMaxRuntimeRetries() > 0 {
+		return fmt.Sprintf(
+			"#%d (%d Day %d Part %d, phase=%s, age=%s, wrong=%d/%d, runtime=%d/%d, cycle=%d)",
+			ai.GetIssueId(),
+			p.GetYear(),
+			p.GetDay(),
+			p.GetPart(),
+			formatActiveIssuePhase(ai.GetPhase()),
+			formatAgeSeconds(ai.GetAgeSeconds()),
+			ai.GetWrongAnswerRetries(),
+			ai.GetMaxWrongAnswerRetries(),
+			ai.GetRuntimeRetries(),
+			ai.GetMaxRuntimeRetries(),
+			max(ai.GetAttemptCycle(), 1),
+		)
+	}
 	return fmt.Sprintf(
 		"#%d (%d Day %d Part %d, phase=%s, age=%s)",
 		ai.GetIssueId(),
@@ -673,6 +762,36 @@ func formatActiveIssue(ai *pb.ActiveIssueStatus) string {
 		formatActiveIssuePhase(ai.GetPhase()),
 		formatAgeSeconds(ai.GetAgeSeconds()),
 	)
+}
+
+func formatStuckPuzzles(entries []*pb.StuckPuzzleStatus) string {
+	filtered := make([]*pb.StuckPuzzleStatus, 0, len(entries))
+	for _, entry := range entries {
+		if entry != nil {
+			filtered = append(filtered, entry)
+		}
+	}
+	if len(filtered) == 0 {
+		return "Stuck Puzzles: none\n"
+	}
+	slices.SortFunc(filtered, func(a, b *pb.StuckPuzzleStatus) int {
+		return puzzle.CompareKeys(a.GetPuzzle(), b.GetPuzzle())
+	})
+	var b strings.Builder
+	b.WriteString("Stuck Puzzles:\n")
+	for _, entry := range filtered {
+		p := entry.GetPuzzle()
+		reason := strings.TrimSpace(entry.GetReason())
+		if reason == "" {
+			reason = "unknown"
+		}
+		if issueID := entry.GetIssueId(); issueID > 0 {
+			fmt.Fprintf(&b, "  %d Day %d Part %d (#%d, reason=%s)\n", p.GetYear(), p.GetDay(), p.GetPart(), issueID, reason)
+		} else {
+			fmt.Fprintf(&b, "  %d Day %d Part %d (reason=%s)\n", p.GetYear(), p.GetDay(), p.GetPart(), reason)
+		}
+	}
+	return b.String()
 }
 
 func formatActiveIssuePhase(phase pb.ActiveIssuePhase) string {

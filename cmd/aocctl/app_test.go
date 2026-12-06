@@ -25,17 +25,20 @@ type fakeControllerClient struct {
 	getPuzzleSpecFn   func(ctx context.Context, in *pb.GetPuzzleSpecRequest) (*pb.GetPuzzleSpecResponse, error)
 	setCookieFn       func(ctx context.Context, in *pb.SetCookieRequest) (*pb.SetCookieResponse, error)
 	postNextProblemFn func(ctx context.Context, in *pb.PostNextProblemRequest) (*pb.PostNextProblemResponse, error)
+	unstickPuzzleFn   func(ctx context.Context, in *pb.UnstickPuzzleRequest) (*pb.UnstickPuzzleResponse, error)
 
-	lastStatusCtx context.Context
-	lastStatusReq *pb.GetStatusRequest
-	lastSolveCtx  context.Context
-	lastSolveReq  *pb.SolvePuzzleRequest
-	lastSpecCtx   context.Context
-	lastSpecReq   *pb.GetPuzzleSpecRequest
-	lastCookieCtx context.Context
-	lastCookieReq *pb.SetCookieRequest
-	lastNextCtx   context.Context
-	lastNextReq   *pb.PostNextProblemRequest
+	lastStatusCtx  context.Context
+	lastStatusReq  *pb.GetStatusRequest
+	lastSolveCtx   context.Context
+	lastSolveReq   *pb.SolvePuzzleRequest
+	lastSpecCtx    context.Context
+	lastSpecReq    *pb.GetPuzzleSpecRequest
+	lastCookieCtx  context.Context
+	lastCookieReq  *pb.SetCookieRequest
+	lastNextCtx    context.Context
+	lastNextReq    *pb.PostNextProblemRequest
+	lastUnstickCtx context.Context
+	lastUnstickReq *pb.UnstickPuzzleRequest
 }
 
 func (f *fakeControllerClient) GetStatus(ctx context.Context, in *pb.GetStatusRequest, _ ...grpc.CallOption) (*pb.GetStatusResponse, error) {
@@ -81,6 +84,15 @@ func (f *fakeControllerClient) PostNextProblem(ctx context.Context, in *pb.PostN
 		return f.postNextProblemFn(ctx, in)
 	}
 	return &pb.PostNextProblemResponse{}, nil
+}
+
+func (f *fakeControllerClient) UnstickPuzzle(ctx context.Context, in *pb.UnstickPuzzleRequest, _ ...grpc.CallOption) (*pb.UnstickPuzzleResponse, error) {
+	f.lastUnstickCtx = ctx
+	f.lastUnstickReq = in
+	if f.unstickPuzzleFn != nil {
+		return f.unstickPuzzleFn(ctx, in)
+	}
+	return &pb.UnstickPuzzleResponse{}, nil
 }
 
 func newTestApp(client *fakeControllerClient, dialErr error, env map[string]string, stdin string) (*App, *bytes.Buffer, *bytes.Buffer, *string) {
@@ -228,7 +240,7 @@ func TestApp_GlobalFlagsAndDefaults(t *testing.T) {
 			t.Fatalf("help exit code = %d, stderr = %q", code, stderr.String())
 		}
 		out := stdout.String()
-		for _, sub := range []string{"status", "solve", "spec", "cookie", "next"} {
+		for _, sub := range []string{"status", "solve", "spec", "cookie", "next", "unstick"} {
 			if !strings.Contains(out, sub) {
 				t.Errorf("help output missing %q:\n%s", sub, out)
 			}
@@ -239,7 +251,7 @@ func TestApp_GlobalFlagsAndDefaults(t *testing.T) {
 			t.Fatalf("--help exit code = %d, stdout = %q", code, stdout.String())
 		}
 		errOut := stderr.String()
-		for _, sub := range []string{"status", "solve", "spec", "cookie", "next"} {
+		for _, sub := range []string{"status", "solve", "spec", "cookie", "next", "unstick"} {
 			if !strings.Contains(errOut, sub) {
 				t.Errorf("--help output missing %q:\n%s", sub, errOut)
 			}
@@ -1263,6 +1275,266 @@ func TestApp_StatusM3Fields(t *testing.T) {
 			if !strings.Contains(stdout.String(), tc.want) {
 				t.Errorf("stdout missing %q\nfull output:\n%s", tc.want, stdout.String())
 			}
+		}
+	})
+}
+
+func TestApp_Unstick(t *testing.T) {
+	t.Run("default timeout is 30s and supports --timeout override", func(t *testing.T) {
+		client := &fakeControllerClient{
+			unstickPuzzleFn: func(_ context.Context, in *pb.UnstickPuzzleRequest) (*pb.UnstickPuzzleResponse, error) {
+				return &pb.UnstickPuzzleResponse{
+					Puzzle:              in.GetPuzzle(),
+					IssueId:             12,
+					PreviousReason:      "wrong_answer",
+					RemainingStuckCount: 2,
+				}, nil
+			},
+		}
+
+		app, _, stderr, _ := newTestApp(client, nil, nil, "")
+		if code := app.Run(context.Background(), []string{"unstick", "--year", "2015", "--day", "1", "--part", "1"}); code != 0 {
+			t.Fatalf("unstick exit code = %d, stderr = %q", code, stderr.String())
+		}
+		dl, ok := client.lastUnstickCtx.Deadline()
+		if !ok {
+			t.Fatalf("expected deadline on unstick RPC context")
+		}
+		if rem := time.Until(dl); rem < 28*time.Second || rem > DefaultUnstickTimeout+time.Second {
+			t.Fatalf("unstick timeout remaining = %v, want ~%v", rem, DefaultUnstickTimeout)
+		}
+
+		for _, args := range [][]string{
+			{"--timeout", "5s", "unstick", "--year", "2015", "--day", "1", "--part", "1"},
+			{"unstick", "--timeout", "5s", "--year", "2015", "--day", "1", "--part", "1"},
+		} {
+			app, _, stderr, _ = newTestApp(client, nil, nil, "")
+			if code := app.Run(context.Background(), args); code != 0 {
+				t.Fatalf("args=%v exit code = %d, stderr = %q", args, code, stderr.String())
+			}
+			dl, ok = client.lastUnstickCtx.Deadline()
+			if !ok {
+				t.Fatalf("args=%v expected deadline on unstick RPC context", args)
+			}
+			if rem := time.Until(dl); rem < 3*time.Second || rem > 6*time.Second {
+				t.Fatalf("args=%v timeout remaining = %v, want ~5s", args, rem)
+			}
+		}
+	})
+
+	t.Run("valid invocation prints coordinates, issue ID, previous reason, and remaining stuck count", func(t *testing.T) {
+		client := &fakeControllerClient{
+			unstickPuzzleFn: func(_ context.Context, in *pb.UnstickPuzzleRequest) (*pb.UnstickPuzzleResponse, error) {
+				return &pb.UnstickPuzzleResponse{
+					Puzzle:              in.GetPuzzle(),
+					IssueId:             12,
+					PreviousReason:      "wrong_answer",
+					RemainingStuckCount: 2,
+				}, nil
+			},
+		}
+
+		app, stdout, stderr, _ := newTestApp(client, nil, nil, "")
+		code := app.Run(context.Background(), []string{"unstick", "--year", "2015", "--day", "1", "--part", "1"})
+		if code != 0 {
+			t.Fatalf("unstick exit code = %d, stderr = %q", code, stderr.String())
+		}
+		p := client.lastUnstickReq.GetPuzzle()
+		if p == nil || p.GetYear() != 2015 || p.GetDay() != 1 || p.GetPart() != 1 {
+			t.Fatalf("UnstickPuzzleRequest.Puzzle = %v, want (2015, 1, 1)", p)
+		}
+		out := stdout.String()
+		for _, want := range []string{
+			"Unstuck: 2015 Day 1 Part 1",
+			"Issue: #12",
+			"Previous Reason: wrong_answer",
+			"Remaining Stuck: 2",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("stdout missing %q\nfull output:\n%s", want, out)
+			}
+		}
+		if stderr.String() != "" {
+			t.Errorf("unexpected stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("omits Issue line when IssueId <= 0 and handles fallback puzzle/reason", func(t *testing.T) {
+		client := &fakeControllerClient{
+			unstickPuzzleFn: func(_ context.Context, _ *pb.UnstickPuzzleRequest) (*pb.UnstickPuzzleResponse, error) {
+				return &pb.UnstickPuzzleResponse{
+					Puzzle:              nil,
+					IssueId:             0,
+					PreviousReason:      "",
+					RemainingStuckCount: 0,
+				}, nil
+			},
+		}
+
+		app, stdout, stderr, _ := newTestApp(client, nil, nil, "")
+		code := app.Run(context.Background(), []string{"unstick", "--year", "2016", "--day", "3", "--part", "2"})
+		if code != 0 {
+			t.Fatalf("unstick exit code = %d, stderr = %q", code, stderr.String())
+		}
+		out := stdout.String()
+		for _, want := range []string{
+			"Unstuck: 2016 Day 3 Part 2",
+			"Previous Reason: unknown",
+			"Remaining Stuck: 0",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("stdout missing %q\nfull output:\n%s", want, out)
+			}
+		}
+		if strings.Contains(out, "Issue:") {
+			t.Errorf("stdout unexpectedly contains Issue line:\n%s", out)
+		}
+	})
+
+	t.Run("missing required flags, unexpected args, and unknown flags exit 2 without dialing", func(t *testing.T) {
+		cases := [][]string{
+			{"unstick"},
+			{"unstick", "--day", "1", "--part", "1"},
+			{"unstick", "--year", "2015", "--part", "1"},
+			{"unstick", "--year", "2015", "--day", "1"},
+			{"unstick", "--year", "2015", "--day", "1", "--part", "1", "extra"},
+			{"unstick", "--bogus"},
+		}
+		for _, args := range cases {
+			dialed := false
+			client := &fakeControllerClient{}
+			app, _, stderr, _ := newTestApp(client, nil, nil, "")
+			origDial := app.Dial
+			app.Dial = func(ctx context.Context, addr string) (pb.ControllerServiceClient, func() error, error) {
+				dialed = true
+				return origDial(ctx, addr)
+			}
+			code := app.Run(context.Background(), args)
+			if code != 2 {
+				t.Fatalf("args=%v exit code = %d, want 2 (stderr=%q)", args, code, stderr.String())
+			}
+			if strings.TrimSpace(stderr.String()) == "" {
+				t.Fatalf("args=%v expected error output on stderr", args)
+			}
+			if dialed || client.lastUnstickReq != nil {
+				t.Fatalf("args=%v expected no RPC dial on local validation error", args)
+			}
+		}
+	})
+
+	t.Run("unstick --help exits 0", func(t *testing.T) {
+		app, _, _, _ := newTestApp(&fakeControllerClient{}, nil, nil, "")
+		if code := app.Run(context.Background(), []string{"unstick", "--help"}); code != 0 {
+			t.Fatalf("unstick --help exit code = %d, want 0", code)
+		}
+	})
+
+	t.Run("gRPC errors map to exit code 1 with readable stderr", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			rpcErr error
+			want   string
+		}{
+			{name: "InvalidArgument", rpcErr: status.Error(codes.InvalidArgument, "invalid puzzle"), want: "invalid argument"},
+			{name: "FailedPrecondition", rpcErr: status.Error(codes.FailedPrecondition, "puzzle is not stuck"), want: "precondition not met"},
+			{name: "Unavailable", rpcErr: status.Error(codes.Unavailable, "storage down"), want: "unavailable"},
+			{name: "DeadlineExceeded", rpcErr: status.Error(codes.DeadlineExceeded, "timed out"), want: "timed out"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				client := &fakeControllerClient{
+					unstickPuzzleFn: func(_ context.Context, _ *pb.UnstickPuzzleRequest) (*pb.UnstickPuzzleResponse, error) {
+						return nil, tc.rpcErr
+					},
+				}
+				app, _, stderr, _ := newTestApp(client, nil, nil, "")
+				code := app.Run(context.Background(), []string{"unstick", "--year", "2015", "--day", "1", "--part", "1"})
+				if code != 1 {
+					t.Fatalf("exit code = %d, want 1", code)
+				}
+				if !strings.Contains(strings.ToLower(stderr.String()), tc.want) {
+					t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.want)
+				}
+			})
+		}
+	})
+}
+
+func TestApp_StatusM4Fields(t *testing.T) {
+	fixedNow := time.Date(2026, time.January, 15, 12, 0, 0, 0, time.UTC)
+
+	t.Run("renders active issue retry progress and sorted stuck puzzles", func(t *testing.T) {
+		client := &fakeControllerClient{
+			getStatusFn: func(_ context.Context, _ *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
+				return &pb.GetStatusResponse{
+					ControllerBuildVersion: "v0.21.0",
+					Solver:                 &pb.SolverStatus{},
+					ActiveIssue: &pb.ActiveIssueStatus{
+						HasActive:             true,
+						IssueId:               42,
+						Puzzle:                &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+						Phase:                 pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+						AgeSeconds:            125,
+						WrongAnswerRetries:    2,
+						MaxWrongAnswerRetries: 5,
+						RuntimeRetries:        1,
+						MaxRuntimeRetries:     3,
+						AttemptCycle:          2,
+					},
+					StuckPuzzles: []*pb.StuckPuzzleStatus{
+						{
+							Puzzle:  &pb.PuzzleKey{Year: 2015, Day: 3, Part: 1},
+							IssueId: 0,
+							Reason:  "timeout",
+						},
+						{
+							Puzzle:  &pb.PuzzleKey{Year: 2015, Day: 2, Part: 1},
+							IssueId: 4,
+							Reason:  "runtime_error",
+						},
+						{
+							Puzzle:  &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+							IssueId: 1,
+							Reason:  "wrong_answer",
+						},
+					},
+				}, nil
+			},
+		}
+		app, stdout, stderr, _ := newTestApp(client, nil, nil, "")
+		app.Now = func() time.Time { return fixedNow }
+
+		if code := app.Run(context.Background(), []string{"status"}); code != 0 {
+			t.Fatalf("status exit code = %d, stderr = %q", code, stderr.String())
+		}
+		out := stdout.String()
+		for _, want := range []string{
+			"Active Issue: #42 (2015 Day 1 Part 1, phase=coding, age=2m5s, wrong=2/5, runtime=1/3, cycle=2)",
+			"Stuck Puzzles:\n  2015 Day 1 Part 1 (#1, reason=wrong_answer)\n  2015 Day 2 Part 1 (#4, reason=runtime_error)\n  2015 Day 3 Part 1 (reason=timeout)",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("stdout missing %q\nfull output:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("renders Stuck Puzzles: none when empty", func(t *testing.T) {
+		client := &fakeControllerClient{
+			getStatusFn: func(_ context.Context, _ *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
+				return &pb.GetStatusResponse{
+					ControllerBuildVersion: "v0.21.0",
+					Solver:                 &pb.SolverStatus{},
+				}, nil
+			},
+		}
+		app, stdout, stderr, _ := newTestApp(client, nil, nil, "")
+		app.Now = func() time.Time { return fixedNow }
+
+		if code := app.Run(context.Background(), []string{"status"}); code != 0 {
+			t.Fatalf("status exit code = %d, stderr = %q", code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "Stuck Puzzles: none") {
+			t.Fatalf("stdout missing 'Stuck Puzzles: none'\nfull output:\n%s", stdout.String())
 		}
 	})
 }
