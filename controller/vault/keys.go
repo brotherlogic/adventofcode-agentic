@@ -20,6 +20,9 @@ const (
 	// KeySolutions stores the serialized StoredSolutionsMap in pstore.
 	KeySolutions = "adventofcode-agentic/state/solutions"
 
+	// KeyAttemptsPrefix is the pstore key prefix for per-puzzle StoredPuzzleAttempts records.
+	KeyAttemptsPrefix = "adventofcode-agentic/state/attempts/"
+
 	// AlertIssueTitle is the canonical GitHub alert issue title for expired cookies.
 	AlertIssueTitle = "Refresh AoC session cookie"
 )
@@ -37,4 +40,9 @@ func KeySpec(year, day, part int32) string {
 // KeyInput returns the canonical write-once pstore key for raw puzzle input.
 func KeyInput(year, day int32) string {
 	return fmt.Sprintf("adventofcode-agentic/aoc/input/%d-%d", year, day)
+}
+
+// KeyAttempts returns the canonical pstore key for a puzzle's retry attempt history.
+func KeyAttempts(year, day, part int32) string {
+	return fmt.Sprintf("%s%d-%d-%d", KeyAttemptsPrefix, year, day, part)
 }

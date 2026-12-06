@@ -1481,3 +1481,337 @@ func TestManagerPart1ToPart2UnlockAfterRecordSolvedStar(t *testing.T) {
 		t.Fatalf("cached GetPuzzleSpec = (%q, %v, %v), want (%q, true, nil)", got2Cached, fromCache2, err, part2Prose)
 	}
 }
+
+func TestManagerParkPuzzlePersistenceHydrateAndSnapshot(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	st, _, _, mgr := newConfiguredTestSetup(t, now)
+
+	// Validation errors.
+	invalidEntries := []*pb.StuckEntry{
+		nil,
+		{IssueId: 10},
+		{Puzzle: &pb.PuzzleKey{Year: 2014, Day: 1, Part: 1}, IssueId: 11, Reason: "timeout"},
+		{Puzzle: &pb.PuzzleKey{Year: 2025, Day: 13, Part: 1}, IssueId: 12, Reason: "timeout"},
+		{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 3}, IssueId: 13, Reason: "timeout"},
+	}
+	for i, entry := range invalidEntries {
+		if err := mgr.ParkPuzzle(ctx, entry); !errors.Is(err, ErrInvalidPuzzleKey) {
+			t.Fatalf("invalidEntries[%d] ParkPuzzle err = %v, want ErrInvalidPuzzleKey", i, err)
+		}
+	}
+
+	// Nil store returns ErrStorageUnavailable.
+	nilStoreMgr := NewManager(nil, nil, nil, func() time.Time { return now })
+	if err := nilStoreMgr.ParkPuzzle(ctx, &pb.StuckEntry{
+		Puzzle:  &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+		IssueId: 100,
+		Reason:  "timeout",
+	}); !errors.Is(err, ErrStorageUnavailable) {
+		t.Fatalf("nil store ParkPuzzle err = %v, want ErrStorageUnavailable", err)
+	}
+
+	// Default ParkedAtUnix and defensive cloning of input entry.
+	inputEntry := &pb.StuckEntry{
+		Puzzle:  &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+		IssueId: 101,
+		Reason:  "timeout",
+	}
+	if err := mgr.ParkPuzzle(ctx, inputEntry); err != nil {
+		t.Fatalf("ParkPuzzle(default timestamp): %v", err)
+	}
+	inputEntry.Reason = "mutated-after-park"
+	inputEntry.Puzzle.Year = 9999
+
+	// Explicit positive ParkedAtUnix preserved, plus normalized/unknown reasons.
+	parkCases := []*pb.StuckEntry{
+		{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2}, IssueId: 102, Reason: "  Timeout  ", ParkedAtUnix: 12345},
+		{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 2, Part: 1}, IssueId: 103, Reason: "wrong_answer", ParkedAtUnix: 12346},
+		{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 2, Part: 2}, IssueId: 104, Reason: "", ParkedAtUnix: 12347},
+		{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 3, Part: 1}, IssueId: 105, Reason: "   ", ParkedAtUnix: 12348},
+	}
+	for _, entry := range parkCases {
+		if err := mgr.ParkPuzzle(ctx, entry); err != nil {
+			t.Fatalf("ParkPuzzle(%v): %v", entry.GetPuzzle(), err)
+		}
+	}
+
+	// Write failure leaves in-memory state unchanged.
+	st.setKeyWriteErr(KeyStuck, errors.New("disk full"))
+	if err := mgr.ParkPuzzle(ctx, &pb.StuckEntry{
+		Puzzle:  &pb.PuzzleKey{Year: 2015, Day: 4, Part: 1},
+		IssueId: 106,
+		Reason:  "runtime_error",
+	}); !errors.Is(err, ErrStorageUnavailable) {
+		t.Fatalf("ParkPuzzle on write failure err = %v, want ErrStorageUnavailable", err)
+	}
+	st.setKeyWriteErr(KeyStuck, nil)
+
+	if entries := mgr.StuckEntries(); len(entries) != 5 {
+		t.Fatalf("len(StuckEntries()) = %d, want 5", len(entries))
+	} else {
+		if entries[0].GetReason() != "timeout" || entries[0].GetPuzzle().GetYear() != 2015 || entries[0].GetParkedAtUnix() != now.Unix() {
+			t.Errorf("entries[0] = %+v, want year=2015 reason=timeout parked_at=%d", entries[0], now.Unix())
+		}
+		if entries[1].GetParkedAtUnix() != 12345 {
+			t.Errorf("entries[1].ParkedAtUnix = %d, want 12345", entries[1].GetParkedAtUnix())
+		}
+	}
+
+	// Reload via Hydrate in a fresh Manager.
+	reloaded := NewManager(st, nil, nil, func() time.Time { return now })
+	if err := reloaded.Hydrate(ctx); err != nil {
+		t.Fatalf("reloaded.Hydrate: %v", err)
+	}
+	reloadedEntries := reloaded.StuckEntries()
+	if len(reloadedEntries) != 5 {
+		t.Fatalf("reloaded len(StuckEntries()) = %d, want 5", len(reloadedEntries))
+	}
+
+	// Snapshot must report StuckByReason with zero I/O even if store errors on all operations.
+	st.setReadErr(errors.New("pstore down"))
+	st.setWriteErr(errors.New("pstore down"))
+	st.setGetKeysErr(errors.New("pstore down"))
+	snap := reloaded.Snapshot()
+	wantReasons := map[string]int32{
+		"timeout":      2,
+		"wrong_answer": 1,
+		"unknown":      2,
+	}
+	if len(snap.StuckByReason) != len(wantReasons) {
+		t.Fatalf("Snapshot().StuckByReason = %v, want %v", snap.StuckByReason, wantReasons)
+	}
+	for k, wantCount := range wantReasons {
+		if snap.StuckByReason[k] != wantCount {
+			t.Errorf("Snapshot().StuckByReason[%q] = %d, want %d", k, snap.StuckByReason[k], wantCount)
+		}
+	}
+}
+
+func TestManagerUnstickPuzzleErrorsAtomicityAndReload(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	st, _, _, mgr := newConfiguredTestSetup(t, now)
+
+	// Invalid coordinates.
+	for _, k := range [][3]int32{{2014, 1, 1}, {2025, 13, 1}, {2015, 1, 3}} {
+		if _, _, err := mgr.UnstickPuzzle(ctx, k[0], k[1], k[2]); !errors.Is(err, ErrInvalidPuzzleKey) {
+			t.Fatalf("UnstickPuzzle(%v) err = %v, want ErrInvalidPuzzleKey", k, err)
+		}
+	}
+
+	// Nil store.
+	nilStoreMgr := NewManager(nil, nil, nil, func() time.Time { return now })
+	if _, _, err := nilStoreMgr.UnstickPuzzle(ctx, 2015, 1, 1); !errors.Is(err, ErrStorageUnavailable) {
+		t.Fatalf("nil store UnstickPuzzle err = %v, want ErrStorageUnavailable", err)
+	}
+
+	// ErrNotStuck when unsolved and not parked.
+	if _, _, err := mgr.UnstickPuzzle(ctx, 2015, 1, 1); !errors.Is(err, ErrNotStuck) {
+		t.Fatalf("UnstickPuzzle(not stuck) err = %v, want ErrNotStuck", err)
+	}
+
+	// ErrAlreadySolved when calendar shows solved (both unparked and parked).
+	if err := mgr.RecordSolvedStar(ctx, 2015, 1, 1); err != nil {
+		t.Fatalf("RecordSolvedStar: %v", err)
+	}
+	if _, _, err := mgr.UnstickPuzzle(ctx, 2015, 1, 1); !errors.Is(err, ErrAlreadySolved) {
+		t.Fatalf("UnstickPuzzle(already solved) err = %v, want ErrAlreadySolved", err)
+	}
+
+	// Park two unsolved puzzles.
+	if err := mgr.ParkPuzzle(ctx, &pb.StuckEntry{
+		Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2},
+		IssueId:      201,
+		Reason:       "timeout",
+		ParkedAtUnix: 5000,
+	}); err != nil {
+		t.Fatalf("ParkPuzzle(2015-1-2): %v", err)
+	}
+	if err := mgr.ParkPuzzle(ctx, &pb.StuckEntry{
+		Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 2, Part: 1},
+		IssueId:      202,
+		Reason:       "wrong_answer",
+		ParkedAtUnix: 6000,
+	}); err != nil {
+		t.Fatalf("ParkPuzzle(2015-2-1): %v", err)
+	}
+
+	// Write failure leaves in-memory state unchanged.
+	st.setKeyWriteErr(KeyStuck, errors.New("pstore write failed"))
+	if _, _, err := mgr.UnstickPuzzle(ctx, 2015, 1, 2); !errors.Is(err, ErrStorageUnavailable) {
+		t.Fatalf("UnstickPuzzle on write error err = %v, want ErrStorageUnavailable", err)
+	}
+	st.setKeyWriteErr(KeyStuck, nil)
+	if len(mgr.StuckEntries()) != 2 {
+		t.Fatalf("len(StuckEntries()) after write failure = %d, want 2", len(mgr.StuckEntries()))
+	}
+	if mgr.Snapshot().StuckByReason["timeout"] != 1 {
+		t.Fatalf("Snapshot().StuckByReason[timeout] after write failure = %d, want 1", mgr.Snapshot().StuckByReason["timeout"])
+	}
+
+	// Successful unstick of first puzzle.
+	removed, remaining, err := mgr.UnstickPuzzle(ctx, 2015, 1, 2)
+	if err != nil {
+		t.Fatalf("UnstickPuzzle(2015-1-2): %v", err)
+	}
+	if remaining != 1 {
+		t.Fatalf("remaining = %d, want 1", remaining)
+	}
+	if removed.GetIssueId() != 201 || removed.GetReason() != "timeout" || removed.GetPuzzle().GetDay() != 1 || removed.GetPuzzle().GetPart() != 2 {
+		t.Fatalf("removed = %+v, want 2015-1-2 issue 201 timeout", removed)
+	}
+	// Mutate returned clone to verify isolation.
+	removed.Reason = "mutated"
+	removed.Puzzle.Year = 9999
+
+	snap := mgr.Snapshot()
+	if _, hasTimeout := snap.StuckByReason["timeout"]; hasTimeout {
+		t.Errorf("Snapshot().StuckByReason still contains timeout: %v", snap.StuckByReason)
+	}
+	if snap.StuckByReason["wrong_answer"] != 1 {
+		t.Errorf("Snapshot().StuckByReason[wrong_answer] = %d, want 1", snap.StuckByReason["wrong_answer"])
+	}
+
+	// Reload in fresh manager verifies persisted deletion.
+	reloaded := NewManager(st, nil, nil, func() time.Time { return now })
+	if err := reloaded.Hydrate(ctx); err != nil {
+		t.Fatalf("reloaded.Hydrate: %v", err)
+	}
+	entries := reloaded.StuckEntries()
+	if len(entries) != 1 || entries[0].GetIssueId() != 202 {
+		t.Fatalf("reloaded StuckEntries = %+v, want single entry issue 202", entries)
+	}
+
+	// Unstick remaining puzzle.
+	_, remaining2, err := reloaded.UnstickPuzzle(ctx, 2015, 2, 1)
+	if err != nil || remaining2 != 0 {
+		t.Fatalf("UnstickPuzzle(2015-2-1) = (%d, %v), want (0, nil)", remaining2, err)
+	}
+	if len(reloaded.Snapshot().StuckByReason) != 0 {
+		t.Errorf("Snapshot().StuckByReason = %v, want empty", reloaded.Snapshot().StuckByReason)
+	}
+}
+
+func TestManagerStuckEntriesOrderingAndDefensiveClone(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2025, 12, 10, 12, 0, 0)
+	_, _, _, mgr := newConfiguredTestSetup(t, now)
+
+	if got := mgr.StuckEntries(); len(got) != 0 {
+		t.Fatalf("empty manager StuckEntries() = %v, want empty", got)
+	}
+
+	outOfOrder := []*pb.PuzzleKey{
+		{Year: 2025, Day: 1, Part: 1},
+		{Year: 2015, Day: 2, Part: 1},
+		{Year: 2015, Day: 1, Part: 2},
+		{Year: 2015, Day: 1, Part: 1},
+		{Year: 2016, Day: 1, Part: 1},
+	}
+	for i, k := range outOfOrder {
+		if err := mgr.ParkPuzzle(ctx, &pb.StuckEntry{
+			Puzzle:  k,
+			IssueId: int64(300 + i),
+			Reason:  "runtime_error",
+		}); err != nil {
+			t.Fatalf("ParkPuzzle(%v): %v", k, err)
+		}
+	}
+
+	entries := mgr.StuckEntries()
+	wantOrder := []string{"2015-1-1", "2015-1-2", "2015-2-1", "2016-1-1", "2025-1-1"}
+	if len(entries) != len(wantOrder) {
+		t.Fatalf("len(StuckEntries()) = %d, want %d", len(entries), len(wantOrder))
+	}
+	for i, e := range entries {
+		got := puzzle.KeyString(e.GetPuzzle().GetYear(), e.GetPuzzle().GetDay(), e.GetPuzzle().GetPart())
+		if got != wantOrder[i] {
+			t.Errorf("entries[%d] = %s, want %s", i, got, wantOrder[i])
+		}
+	}
+
+	// Mutating returned slice elements must not affect manager state.
+	entries[0].Reason = "tampered"
+	entries[0].Puzzle.Year = 9999
+	after := mgr.StuckEntries()
+	if after[0].GetReason() != "runtime_error" || after[0].GetPuzzle().GetYear() != 2015 {
+		t.Fatalf("mutating StuckEntries() output mutated manager state: %+v", after[0])
+	}
+	if mgr.Snapshot().StuckByReason["tampered"] != 0 || mgr.Snapshot().StuckByReason["runtime_error"] != 5 {
+		t.Fatalf("Snapshot().StuckByReason corrupted by caller mutation: %v", mgr.Snapshot().StuckByReason)
+	}
+}
+
+func TestManagerParkAndUnstickSelectNextPuzzleIntegration(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2015, 12, 5, 12, 0, 0)
+	_, _, _, mgr := newConfiguredTestSetup(t, now)
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+
+	// Initially 2015-1-1 is selected.
+	next, _, _, err := mgr.NextEligiblePuzzle(ctx)
+	if err != nil || puzzle.KeyString(next.GetYear(), next.GetDay(), next.GetPart()) != "2015-1-1" {
+		t.Fatalf("initial NextEligiblePuzzle = (%v, %v), want 2015-1-1", next, err)
+	}
+
+	// Parking Part 1 skips Part 1 and keeps Part 2 blocked, advancing to 2015-2-1.
+	if err := mgr.ParkPuzzle(ctx, &pb.StuckEntry{
+		Puzzle:  &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+		IssueId: 401,
+		Reason:  "timeout",
+	}); err != nil {
+		t.Fatalf("ParkPuzzle(2015-1-1): %v", err)
+	}
+	next, _, _, err = mgr.NextEligiblePuzzle(ctx)
+	if err != nil || puzzle.KeyString(next.GetYear(), next.GetDay(), next.GetPart()) != "2015-2-1" {
+		t.Fatalf("after parking 2015-1-1 NextEligiblePuzzle = (%v, %v), want 2015-2-1", next, err)
+	}
+
+	// Unsticking 2015-1-1 returns it as next eligible.
+	if _, _, err := mgr.UnstickPuzzle(ctx, 2015, 1, 1); err != nil {
+		t.Fatalf("UnstickPuzzle(2015-1-1): %v", err)
+	}
+	next, _, _, err = mgr.NextEligiblePuzzle(ctx)
+	if err != nil || puzzle.KeyString(next.GetYear(), next.GetDay(), next.GetPart()) != "2015-1-1" {
+		t.Fatalf("after unsticking 2015-1-1 NextEligiblePuzzle = (%v, %v), want 2015-1-1", next, err)
+	}
+
+	// Solving 2015-1-1 unlocks 2015-1-2.
+	if err := mgr.RecordSolvedStar(ctx, 2015, 1, 1); err != nil {
+		t.Fatalf("RecordSolvedStar(2015-1-1): %v", err)
+	}
+	next, _, _, err = mgr.NextEligiblePuzzle(ctx)
+	if err != nil || puzzle.KeyString(next.GetYear(), next.GetDay(), next.GetPart()) != "2015-1-2" {
+		t.Fatalf("after solving 2015-1-1 NextEligiblePuzzle = (%v, %v), want 2015-1-2", next, err)
+	}
+}
+
+func TestManagerStuckConcurrentSafety(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	_, _, _, mgr := newConfiguredTestSetup(t, now)
+
+	var wg sync.WaitGroup
+	for g := range 6 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			day := int32((worker % 5) + 1)
+			for range 15 {
+				_ = mgr.ParkPuzzle(ctx, &pb.StuckEntry{
+					Puzzle:  &pb.PuzzleKey{Year: 2015, Day: day, Part: 1},
+					IssueId: int64(500 + worker),
+					Reason:  "wrong_answer",
+				})
+				_ = mgr.StuckEntries()
+				_ = mgr.Snapshot()
+				_, _, _ = mgr.UnstickPuzzle(ctx, 2015, day, 1)
+			}
+		}(g)
+	}
+	wg.Wait()
+}
