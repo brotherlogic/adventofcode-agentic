@@ -85,6 +85,18 @@ message ActiveIssueStatus {
   string last_tested_version = 6;
   string last_dry_run_version = 7;
   double age_seconds = 8;
+  int32 wrong_answer_retries = 9;
+  int32 max_wrong_answer_retries = 10;
+  int32 runtime_retries = 11;
+  int32 max_runtime_retries = 12;
+  int32 attempt_cycle = 13;
+}
+
+message StuckPuzzleStatus {
+  PuzzleKey puzzle = 1;
+  int64 issue_id = 2;
+  string reason = 3;
+  int64 parked_at_unix = 4;
 }
 
 message GetStatusResponse {
@@ -96,6 +108,7 @@ message GetStatusResponse {
   ActiveIssueStatus active_issue = 6;
   bool dry_run_submit = 7;
   int64 next_submit_allowed_unix = 8;
+  repeated StuckPuzzleStatus stuck_puzzles = 9;
 }
 
 enum PostNextProblemAction {
@@ -148,6 +161,17 @@ message SolvePuzzleResponse {
   string solver_build_version = 3;
 }
 
+message UnstickPuzzleRequest {
+  PuzzleKey puzzle = 1;
+}
+
+message UnstickPuzzleResponse {
+  PuzzleKey puzzle = 1;
+  int64 issue_id = 2;
+  string previous_reason = 3;
+  int32 remaining_stuck_count = 4;
+}
+
 service ControllerService {
   rpc RegisterSolver(RegisterSolverRequest) returns (RegisterSolverResponse);
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
@@ -155,6 +179,7 @@ service ControllerService {
   rpc GetPuzzleSpec(GetPuzzleSpecRequest) returns (GetPuzzleSpecResponse);
   rpc SetCookie(SetCookieRequest) returns (SetCookieResponse);
   rpc PostNextProblem(PostNextProblemRequest) returns (PostNextProblemResponse);
+  rpc UnstickPuzzle(UnstickPuzzleRequest) returns (UnstickPuzzleResponse);
 }
 
 // --- SolverService ---
