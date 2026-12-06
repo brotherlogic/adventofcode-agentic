@@ -87,6 +87,13 @@ func (s *Server) Solve(ctx context.Context, req *pb.SolveRequest) (*pb.SolveResp
 		return nil, status.Errorf(codes.Unimplemented, "puzzle (%d, %d, %d) is not registered", key.Year, key.Day, key.Part)
 	}
 
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, status.Errorf(codes.DeadlineExceeded, "puzzle (%d, %d, %d) timed out: %v", key.Year, key.Day, key.Part, err)
+		}
+		return nil, status.Errorf(codes.Canceled, "puzzle (%d, %d, %d) canceled: %v", key.Year, key.Day, key.Part, err)
+	}
+
 	solveCtx, cancel := context.WithTimeout(ctx, s.defaultTimeout)
 	defer cancel()
 

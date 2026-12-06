@@ -7,3 +7,4 @@ resources:
   - controller-servicemonitor.yaml
   - solver-deployment.yaml
   - solver-service.yaml
+  - solver-networkpolicy.yaml
