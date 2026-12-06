@@ -37,6 +37,10 @@ const (
 	DefaultAssignee = "brotherlogic-automation"
 	// DefaultSolverLabel is the default baton-pass label applied to puzzle issues.
 	DefaultSolverLabel = "seraphine-solver"
+	// DefaultMaxWrongAnswerRetries is the default wrong-answer retry budget per attempt cycle.
+	DefaultMaxWrongAnswerRetries = 5
+	// DefaultMaxRuntimeRetries is the default runtime/timeout retry budget per attempt cycle.
+	DefaultMaxRuntimeRetries = 3
 	// AutoClaimBuildVersion is recorded in VerifiedSolution for final-day Part 2 auto-claims.
 	AutoClaimBuildVersion = "auto-claim"
 )
@@ -55,14 +59,23 @@ type Deps struct {
 
 // Config configures Reconciler behavior and defaults.
 type Config struct {
-	DryRunSubmit      bool
-	ReconcileInterval time.Duration
-	SolveTimeout      time.Duration
-	Assignee          string
-	SolverLabel       string
-	Now               func() time.Time
-	Logger            *slog.Logger
-	Recorder          *metrics.Recorder
+	DryRunSubmit          bool
+	ReconcileInterval     time.Duration
+	SolveTimeout          time.Duration
+	Assignee              string
+	SolverLabel           string
+	StuckLabel            string
+	MaxWrongAnswerRetries int
+	MaxRuntimeRetries     int
+	Now                   func() time.Time
+	Logger                *slog.Logger
+	Recorder              *metrics.Recorder
+}
+
+type activeRetrySnapshot struct {
+	wrongAnswerRetries int32
+	runtimeRetries     int32
+	attemptCycle       int32
 }
 
 // Reconciler drives the single-active-issue lifecycle, dry-run/live AoC
@@ -79,6 +92,7 @@ type Reconciler struct {
 
 	snapMu            sync.RWMutex
 	activeIssue       *pb.StoredActiveIssue
+	activeRetry       activeRetrySnapshot
 	nextSubmitAllowed time.Time
 }
 
@@ -95,6 +109,15 @@ func New(deps Deps, cfg Config) *Reconciler {
 	}
 	if strings.TrimSpace(cfg.SolverLabel) == "" {
 		cfg.SolverLabel = DefaultSolverLabel
+	}
+	if strings.TrimSpace(cfg.StuckLabel) == "" {
+		cfg.StuckLabel = DefaultStuckLabel
+	}
+	if cfg.MaxWrongAnswerRetries <= 0 {
+		cfg.MaxWrongAnswerRetries = DefaultMaxWrongAnswerRetries
+	}
+	if cfg.MaxRuntimeRetries <= 0 {
+		cfg.MaxRuntimeRetries = DefaultMaxRuntimeRetries
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -166,11 +189,22 @@ func (r *Reconciler) hydrateLocked(ctx context.Context) error {
 		}
 	}
 
+	var activeRetry activeRetrySnapshot
+	if active != nil && active.GetPuzzle() != nil {
+		ap := active.GetPuzzle()
+		attempts, err := r.loadAttemptsLocked(ctx, ap.GetYear(), ap.GetDay(), ap.GetPart())
+		if err != nil {
+			return err
+		}
+		activeRetry = retrySnapshotFromAttempts(attempts)
+	}
+
 	r.solutions = solutions
 	r.hydrated = true
 
 	r.snapMu.Lock()
 	r.activeIssue = cloneStoredActiveIssue(active)
+	r.activeRetry = activeRetry
 	r.nextSubmitAllowed = nextAllowed
 	r.snapMu.Unlock()
 	return nil
@@ -297,6 +331,60 @@ func (r *Reconciler) PostNextProblem(ctx context.Context) (*pb.PostNextProblemRe
 	return r.ensureOrPostNextLocked(ctx)
 }
 
+// UnstickPuzzle clears a puzzle's parked stuck state in the vault, starts a new
+// attempt cycle with reset retry budgets (while preserving rejected answers and
+// inferred bounds), and leaves any currently active issue undisturbed.
+func (r *Reconciler) UnstickPuzzle(ctx context.Context, p *pb.PuzzleKey) (*pb.UnstickPuzzleResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, fmt.Errorf("%w: puzzle key is required", vault.ErrInvalidPuzzleKey)
+	}
+	y, d, part := p.GetYear(), p.GetDay(), p.GetPart()
+	if err := puzzle.ValidateAoCKey(y, d, part); err != nil {
+		return nil, fmt.Errorf("%w: %v", vault.ErrInvalidPuzzleKey, err)
+	}
+
+	r.reconcileMu.Lock()
+	defer r.reconcileMu.Unlock()
+
+	if err := r.ensureHydratedLocked(ctx); err != nil {
+		return nil, err
+	}
+
+	removed, remaining, err := r.deps.Vault.UnstickPuzzle(ctx, y, d, part)
+	if err != nil {
+		return nil, err
+	}
+
+	attempts, err := r.loadAttemptsLocked(ctx, y, d, part)
+	if err != nil {
+		return nil, err
+	}
+	if attempts.GetIssueId() <= 0 && removed.GetIssueId() > 0 {
+		attempts.IssueId = removed.GetIssueId()
+	}
+	attempts.WrongAnswerRetries = 0
+	attempts.RuntimeRetries = 0
+	attempts.LastRecordedVersion = ""
+	if attempts.GetCycle() <= 1 {
+		attempts.Cycle = 2
+	} else {
+		attempts.Cycle++
+	}
+	if err := r.saveAttemptsLocked(ctx, attempts); err != nil {
+		return nil, err
+	}
+
+	return &pb.UnstickPuzzleResponse{
+		Puzzle:              clonePuzzleKey(p),
+		IssueId:             removed.GetIssueId(),
+		PreviousReason:      removed.GetReason(),
+		RemainingStuckCount: remaining,
+	}, nil
+}
+
 // Status returns a lock-safe point-in-time snapshot of the active issue,
 // dry-run setting, and next submit allowed timestamp.
 func (r *Reconciler) Status() (*pb.ActiveIssueStatus, bool, int64) {
@@ -307,7 +395,7 @@ func (r *Reconciler) Status() (*pb.ActiveIssueStatus, bool, int64) {
 	if !r.nextSubmitAllowed.IsZero() {
 		nextUnix = r.nextSubmitAllowed.Unix()
 	}
-	return buildActiveIssueStatus(r.activeIssue, r.cfg.Now()), r.cfg.DryRunSubmit, nextUnix
+	return buildActiveIssueStatus(r.activeIssue, r.activeRetry, r.cfg, r.cfg.Now()), r.cfg.DryRunSubmit, nextUnix
 }
 
 // MetricsSnapshot returns a lock-safe active issue snapshot for Prometheus scraping.
@@ -354,6 +442,72 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 		return r.autoClaimFinalDayPart2Locked(ctx, y, d)
 	}
 
+	attempts, err := r.loadAttemptsLocked(ctx, y, d, p)
+	if err != nil {
+		return nil, err
+	}
+
+	if attempts.GetIssueId() > 0 {
+		iss, err := r.deps.GitHub.GetIssue(ctx, attempts.GetIssueId())
+		if err != nil && !errors.Is(err, github.ErrIssueNotFound) {
+			return nil, err
+		}
+		if err == nil && iss.State == github.IssueStateOpen {
+			if slices.Contains(iss.Labels, r.cfg.StuckLabel) {
+				if err := r.deps.GitHub.RemoveLabel(ctx, iss.Number, r.cfg.StuckLabel); err != nil {
+					return nil, err
+				}
+			}
+			for _, lbl := range iss.Labels {
+				if strings.HasPrefix(lbl, FailureLabelPrefix) {
+					if err := r.deps.GitHub.RemoveLabel(ctx, iss.Number, lbl); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if !slices.Contains(iss.Labels, r.cfg.SolverLabel) {
+				if err := r.deps.GitHub.AddLabel(ctx, iss.Number, r.cfg.SolverLabel); err != nil {
+					return nil, err
+				}
+			}
+			comment := formatNewCycleComment(newCycleParams{
+				Year:                y,
+				Day:                 d,
+				Part:                p,
+				Cycle:               attempts.GetCycle(),
+				MaxWrongRetries:     int32(r.cfg.MaxWrongAnswerRetries),
+				MaxRuntimeRetries:   int32(r.cfg.MaxRuntimeRetries),
+				RejectedAnswerCount: len(attempts.GetRejectedAnswers()),
+				Bounds:              attempts.GetBounds(),
+				SolverLabel:         r.cfg.SolverLabel,
+			})
+			if err := r.deps.GitHub.CommentOnIssue(ctx, iss.Number, comment); err != nil {
+				return nil, err
+			}
+
+			nowUnix := r.cfg.Now().Unix()
+			openedAt := iss.OpenedAtUnix
+			if openedAt <= 0 {
+				openedAt = nowUnix
+			}
+			reused := &pb.StoredActiveIssue{
+				IssueId:       iss.Number,
+				Puzzle:        clonePuzzleKey(nextKey),
+				OpenedAtUnix:  openedAt,
+				Phase:         pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+				UpdatedAtUnix: nowUnix,
+			}
+			if err := r.saveActiveIssueWithAttemptsLocked(ctx, reused, attempts); err != nil {
+				return nil, err
+			}
+			return &pb.PostNextProblemResponse{
+				Action:      pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ADOPTED,
+				ActiveIssue: r.activeStatusSnapshot(),
+				Reason:      "reused_unstuck_issue",
+			}, nil
+		}
+	}
+
 	openIssues, err := r.deps.GitHub.ListOpenIssues(ctx)
 	if err != nil {
 		return nil, err
@@ -362,6 +516,12 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 		parsed, ok := puzzle.ParseIssueTitle(iss.Title)
 		if !ok || parsed.GetYear() != y || parsed.GetDay() != d || parsed.GetPart() != p {
 			continue
+		}
+		if hasAttemptHistory(attempts) && attempts.GetIssueId() != iss.Number {
+			attempts.IssueId = iss.Number
+			if err := r.saveAttemptsLocked(ctx, attempts); err != nil {
+				return nil, err
+			}
 		}
 		openedAt := iss.OpenedAtUnix
 		if openedAt <= 0 {
@@ -378,7 +538,7 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 			Phase:         phase,
 			UpdatedAtUnix: r.cfg.Now().Unix(),
 		}
-		if err := r.saveActiveIssueLocked(ctx, adopted); err != nil {
+		if err := r.saveActiveIssueWithAttemptsLocked(ctx, adopted, attempts); err != nil {
 			return nil, err
 		}
 		return &pb.PostNextProblemResponse{
@@ -399,6 +559,13 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 		return nil, createErr
 	}
 
+	if hasAttemptHistory(attempts) && attempts.GetIssueId() != id {
+		attempts.IssueId = id
+		if err := r.saveAttemptsLocked(ctx, attempts); err != nil {
+			return nil, err
+		}
+	}
+
 	created := &pb.StoredActiveIssue{
 		IssueId:       id,
 		Puzzle:        clonePuzzleKey(nextKey),
@@ -406,7 +573,7 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 		Phase:         pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
 		UpdatedAtUnix: nowUnix,
 	}
-	if err := r.saveActiveIssueLocked(ctx, created); err != nil {
+	if err := r.saveActiveIssueWithAttemptsLocked(ctx, created, attempts); err != nil {
 		return nil, err
 	}
 	if createErr != nil {
@@ -527,6 +694,10 @@ func (r *Reconciler) reconcileActiveIssueLocked(ctx context.Context, active *pb.
 		return err
 	}
 
+	if active.GetPendingAction() != pb.PendingIssueAction_PENDING_ISSUE_ACTION_UNSPECIFIED {
+		return r.completePendingActionLocked(ctx, active, iss)
+	}
+
 	if r.needsLabelRepair[active.GetIssueId()] {
 		if !slices.Contains(iss.Labels, r.cfg.SolverLabel) {
 			if err := r.deps.GitHub.AddLabel(ctx, active.GetIssueId(), r.cfg.SolverLabel); err != nil {
@@ -604,18 +775,40 @@ func (r *Reconciler) reconcileActiveIssueLocked(ctx context.Context, active *pb.
 		}
 		resultLabel := metrics.SolveResultError
 		reason := "solver_error"
+		failureClass := FailureClassRuntimeError
 		if isTimeout {
 			resultLabel = metrics.SolveResultTimeout
 			reason = "solver_timeout"
+			failureClass = FailureClassTimeout
 		}
 		r.cfg.Recorder.ObserveSolveDuration(resultLabel, elapsed)
-		return r.handleSolveFailureLocked(ctx, active, snap.BuildVersion, elapsed.Milliseconds(), reason, solveErr.Error(), inputBytes)
+		if r.cfg.DryRunSubmit {
+			return r.recordDryRunFailureLocked(ctx, active, snap.BuildVersion, elapsed.Milliseconds(), reason)
+		}
+		return r.recordFailureAndActLocked(ctx, active, iss, failureRecordInput{
+			failureClass: failureClass,
+			isRuntime:    true,
+			buildVersion: snap.BuildVersion,
+			durationMs:   elapsed.Milliseconds(),
+			rawErr:       solveErr.Error(),
+			puzzleInput:  inputBytes,
+		})
 	}
 
 	trimmedAnswer := strings.TrimSpace(solveResp.GetAnswer())
 	if trimmedAnswer == "" {
 		r.cfg.Recorder.ObserveSolveDuration(metrics.SolveResultEmptyAnswer, elapsed)
-		return r.handleSolveFailureLocked(ctx, active, snap.BuildVersion, elapsed.Milliseconds(), "empty_answer", "solver returned an empty answer", inputBytes)
+		if r.cfg.DryRunSubmit {
+			return r.recordDryRunFailureLocked(ctx, active, snap.BuildVersion, elapsed.Milliseconds(), "empty_answer")
+		}
+		return r.recordFailureAndActLocked(ctx, active, iss, failureRecordInput{
+			failureClass: FailureClassRuntimeError,
+			isRuntime:    true,
+			buildVersion: snap.BuildVersion,
+			durationMs:   elapsed.Milliseconds(),
+			rawErr:       "solver returned an empty answer",
+			puzzleInput:  inputBytes,
+		})
 	}
 
 	r.cfg.Recorder.ObserveSolveDuration(metrics.SolveResultOK, elapsed)
@@ -645,37 +838,54 @@ func (r *Reconciler) reconcileActiveIssueLocked(ctx context.Context, active *pb.
 		return r.saveActiveIssueLocked(ctx, updated)
 	}
 
-	return r.submitLiveAnswerLocked(ctx, active, snap.BuildVersion, durationMs, trimmedAnswer)
+	return r.submitLiveAnswerLocked(ctx, active, iss, snap.BuildVersion, durationMs, trimmedAnswer, inputBytes)
 }
 
-func (r *Reconciler) handleSolveFailureLocked(ctx context.Context, active *pb.StoredActiveIssue, buildVersion string, durationMs int64, reason, rawErr string, puzzleInput []byte) error {
+type failureRecordInput struct {
+	failureClass string
+	isRuntime    bool
+	buildVersion string
+	durationMs   int64
+	cooldown     time.Duration
+	aocOutcome   aoc.SubmitOutcome
+	aocHint      string
+	answer       string
+	rawErr       string
+	puzzleInput  []byte
+}
+
+func (r *Reconciler) recordDryRunFailureLocked(ctx context.Context, active *pb.StoredActiveIssue, buildVersion string, durationMs int64, reason string) error {
+	r.cfg.Logger.Warn("dry-run solve failed",
+		"issue_id", active.GetIssueId(),
+		"build_version", buildVersion,
+		"reason", reason,
+		"duration_ms", durationMs,
+	)
 	updated := cloneStoredActiveIssue(active)
+	updated.LastDryRunVersion = buildVersion
 	updated.UpdatedAtUnix = r.cfg.Now().Unix()
-
-	if r.cfg.DryRunSubmit {
-		r.cfg.Logger.Warn("dry-run solve failed",
-			"issue_id", active.GetIssueId(),
-			"build_version", buildVersion,
-			"reason", reason,
-			"duration_ms", durationMs,
-		)
-		updated.LastDryRunVersion = buildVersion
-		return r.saveActiveIssueLocked(ctx, updated)
-	}
-
-	p := active.GetPuzzle()
-	comment := formatSolverErrorComment(p.GetYear(), p.GetDay(), p.GetPart(), buildVersion, durationMs, reason, rawErr, puzzleInput)
-	if err := r.deps.GitHub.CommentOnIssue(ctx, active.GetIssueId(), comment); err != nil {
-		return err
-	}
-	updated.LastTestedVersion = buildVersion
-	updated.Phase = pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_MANUAL_FOLLOWUP
 	return r.saveActiveIssueLocked(ctx, updated)
 }
 
-func (r *Reconciler) submitLiveAnswerLocked(ctx context.Context, active *pb.StoredActiveIssue, buildVersion string, durationMs int64, trimmedAnswer string) error {
+func (r *Reconciler) submitLiveAnswerLocked(ctx context.Context, active *pb.StoredActiveIssue, iss *github.Issue, buildVersion string, durationMs int64, trimmedAnswer string, puzzleInput []byte) error {
 	p := active.GetPuzzle()
 	y, d, part := p.GetYear(), p.GetDay(), p.GetPart()
+
+	attempts, err := r.loadAttemptsLocked(ctx, y, d, part)
+	if err != nil {
+		return err
+	}
+	if priorHint, isDup := attempts.GetRejectedAnswers()[trimmedAnswer]; isDup {
+		return r.recordFailureAndActLocked(ctx, active, iss, failureRecordInput{
+			failureClass: FailureClassDuplicateAnswer,
+			isRuntime:    false,
+			buildVersion: buildVersion,
+			durationMs:   durationMs,
+			aocHint:      priorHint,
+			answer:       trimmedAnswer,
+			puzzleInput:  puzzleInput,
+		})
+	}
 
 	res, err := r.deps.Vault.SubmitAnswer(ctx, y, d, part, trimmedAnswer)
 	if err != nil {
@@ -747,15 +957,17 @@ func (r *Reconciler) submitLiveAnswerLocked(ctx context.Context, active *pb.Stor
 		if err := r.setCooldownLocked(ctx, wait); err != nil {
 			return err
 		}
-		comment := formatIncorrectComment(y, d, part, res.Outcome, buildVersion, durationMs, wait)
-		if err := r.deps.GitHub.CommentOnIssue(ctx, active.GetIssueId(), comment); err != nil {
-			return err
-		}
-		updated := cloneStoredActiveIssue(active)
-		updated.LastTestedVersion = buildVersion
-		updated.Phase = pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_MANUAL_FOLLOWUP
-		updated.UpdatedAtUnix = r.cfg.Now().Unix()
-		return r.saveActiveIssueLocked(ctx, updated)
+		return r.recordFailureAndActLocked(ctx, active, iss, failureRecordInput{
+			failureClass: failureClassForOutcome(res.Outcome),
+			isRuntime:    false,
+			buildVersion: buildVersion,
+			durationMs:   durationMs,
+			cooldown:     wait,
+			aocOutcome:   res.Outcome,
+			aocHint:      string(res.Outcome),
+			answer:       trimmedAnswer,
+			puzzleInput:  puzzleInput,
+		})
 
 	default:
 		if err := r.setCooldownLocked(ctx, aoc.DefaultErrorBackoff); err != nil {
@@ -763,6 +975,213 @@ func (r *Reconciler) submitLiveAnswerLocked(ctx context.Context, active *pb.Stor
 		}
 		return fmt.Errorf("reconciler: unexpected AoC submit outcome %q", res.Outcome)
 	}
+}
+
+func (r *Reconciler) recordFailureAndActLocked(ctx context.Context, active *pb.StoredActiveIssue, iss *github.Issue, in failureRecordInput) error {
+	p := active.GetPuzzle()
+	y, d, part := p.GetYear(), p.GetDay(), p.GetPart()
+
+	attempts, err := r.loadAttemptsLocked(ctx, y, d, part)
+	if err != nil {
+		return err
+	}
+	attempts.IssueId = active.GetIssueId()
+
+	sanitizedAnswer := sanitizeAnswerText(in.answer, in.puzzleInput)
+	sanitizedDetail := sanitizeErrorText(in.rawErr, in.puzzleInput)
+
+	alreadyRecorded := attempts.GetLastRecordedCycle() == attempts.GetCycle() && attempts.GetLastRecordedVersion() == in.buildVersion
+	if !alreadyRecorded {
+		if in.isRuntime {
+			attempts.RuntimeRetries++
+		} else {
+			attempts.WrongAnswerRetries++
+		}
+		if in.aocOutcome != "" {
+			attempts.RejectedAnswers[in.answer] = string(in.aocOutcome)
+			attempts.Bounds = updateBounds(attempts.Bounds, in.aocOutcome, in.answer)
+		}
+		attempts.Attempts = append(attempts.Attempts, &pb.PuzzleAttemptRecord{
+			AttemptNumber:   int32(len(attempts.GetAttempts()) + 1),
+			Cycle:           attempts.GetCycle(),
+			BuildVersion:    sanitizeVersion(in.buildVersion),
+			FailureClass:    in.failureClass,
+			SanitizedAnswer: sanitizedAnswer,
+			AocHint:         in.aocHint,
+			DurationMs:      max(in.durationMs, 0),
+			RecordedAtUnix:  r.cfg.Now().Unix(),
+			SanitizedDetail: sanitizedDetail,
+		})
+		attempts.LastRecordedCycle = attempts.GetCycle()
+		attempts.LastRecordedVersion = in.buildVersion
+		if err := r.saveAttemptsLocked(ctx, attempts); err != nil {
+			return err
+		}
+	}
+
+	pendingAction := pb.PendingIssueAction_PENDING_ISSUE_ACTION_PARK
+	if attempts.GetWrongAnswerRetries() < int32(r.cfg.MaxWrongAnswerRetries) &&
+		attempts.GetRuntimeRetries() < int32(r.cfg.MaxRuntimeRetries) {
+		pendingAction = pb.PendingIssueAction_PENDING_ISSUE_ACTION_RETRY
+	}
+
+	updated := cloneStoredActiveIssue(active)
+	updated.PendingAction = pendingAction
+	updated.PendingFailureClass = in.failureClass
+	updated.PendingParkReason = normalizeParkReason(in.failureClass)
+	updated.PendingBuildVersion = in.buildVersion
+	updated.PendingDurationMs = max(in.durationMs, 0)
+	updated.PendingCooldownSeconds = int64(in.cooldown.Round(time.Second) / time.Second)
+	updated.PendingErrorDetail = sanitizedDetail
+	updated.PendingAnswer = sanitizedAnswer
+	updated.UpdatedAtUnix = r.cfg.Now().Unix()
+
+	if err := r.saveActiveIssueLocked(ctx, updated); err != nil {
+		return err
+	}
+	return r.completePendingActionLocked(ctx, updated, iss)
+}
+
+func (r *Reconciler) completePendingActionLocked(ctx context.Context, active *pb.StoredActiveIssue, iss *github.Issue) error {
+	p := active.GetPuzzle()
+	y, d, part := p.GetYear(), p.GetDay(), p.GetPart()
+
+	attempts, err := r.loadAttemptsLocked(ctx, y, d, part)
+	if err != nil {
+		return err
+	}
+
+	priorHint := priorHintForPending(attempts, active)
+
+	switch active.GetPendingAction() {
+	case pb.PendingIssueAction_PENDING_ISSUE_ACTION_RETRY:
+		if !slices.Contains(iss.Labels, r.cfg.SolverLabel) {
+			comment := formatFailureDiagnosticComment(failureDiagnosticParams{
+				Year:               y,
+				Day:                d,
+				Part:               part,
+				FailureClass:       active.GetPendingFailureClass(),
+				BuildVersion:       active.GetPendingBuildVersion(),
+				DurationMs:         active.GetPendingDurationMs(),
+				Cooldown:           time.Duration(active.GetPendingCooldownSeconds()) * time.Second,
+				WrongAnswerRetries: attempts.GetWrongAnswerRetries(),
+				MaxWrongRetries:    int32(r.cfg.MaxWrongAnswerRetries),
+				RuntimeRetries:     attempts.GetRuntimeRetries(),
+				MaxRuntimeRetries:  int32(r.cfg.MaxRuntimeRetries),
+				Cycle:              attempts.GetCycle(),
+				Answer:             active.GetPendingAnswer(),
+				PriorHint:          priorHint,
+				ErrorDetail:        active.GetPendingErrorDetail(),
+				Bounds:             attempts.GetBounds(),
+				Attempts:           attempts.GetAttempts(),
+				SolverLabel:        r.cfg.SolverLabel,
+			})
+			if err := r.deps.GitHub.CommentOnIssue(ctx, active.GetIssueId(), comment); err != nil {
+				return err
+			}
+			if err := r.deps.GitHub.AddLabel(ctx, active.GetIssueId(), r.cfg.SolverLabel); err != nil {
+				return err
+			}
+		}
+
+		updated := cloneStoredActiveIssue(active)
+		updated.LastTestedVersion = active.GetPendingBuildVersion()
+		updated.Phase = pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING
+		clearPendingFields(updated)
+		updated.UpdatedAtUnix = r.cfg.Now().Unix()
+		return r.saveActiveIssueLocked(ctx, updated)
+
+	case pb.PendingIssueAction_PENDING_ISSUE_ACTION_PARK:
+		parkReason := normalizeParkReason(active.GetPendingParkReason())
+		if strings.TrimSpace(active.GetPendingParkReason()) == "" {
+			parkReason = normalizeParkReason(active.GetPendingFailureClass())
+		}
+		failLabel := FailureLabelPrefix + parkReason
+
+		if !slices.Contains(iss.Labels, r.cfg.StuckLabel) {
+			comment := formatStuckSummaryComment(stuckSummaryParams{
+				Year:               y,
+				Day:                d,
+				Part:               part,
+				FailureClass:       active.GetPendingFailureClass(),
+				ParkReason:         parkReason,
+				BuildVersion:       active.GetPendingBuildVersion(),
+				DurationMs:         active.GetPendingDurationMs(),
+				WrongAnswerRetries: attempts.GetWrongAnswerRetries(),
+				MaxWrongRetries:    int32(r.cfg.MaxWrongAnswerRetries),
+				RuntimeRetries:     attempts.GetRuntimeRetries(),
+				MaxRuntimeRetries:  int32(r.cfg.MaxRuntimeRetries),
+				Cycle:              attempts.GetCycle(),
+				Answer:             active.GetPendingAnswer(),
+				PriorHint:          priorHint,
+				ErrorDetail:        active.GetPendingErrorDetail(),
+				Bounds:             attempts.GetBounds(),
+				Attempts:           attempts.GetAttempts(),
+				StuckLabel:         r.cfg.StuckLabel,
+			})
+			if err := r.deps.GitHub.CommentOnIssue(ctx, active.GetIssueId(), comment); err != nil {
+				return err
+			}
+			if err := r.deps.GitHub.AddLabel(ctx, active.GetIssueId(), r.cfg.StuckLabel); err != nil {
+				return err
+			}
+		}
+		if !slices.Contains(iss.Labels, failLabel) {
+			if err := r.deps.GitHub.AddLabel(ctx, active.GetIssueId(), failLabel); err != nil {
+				return err
+			}
+		}
+		if slices.Contains(iss.Labels, r.cfg.SolverLabel) {
+			if err := r.deps.GitHub.RemoveLabel(ctx, active.GetIssueId(), r.cfg.SolverLabel); err != nil {
+				return err
+			}
+		}
+
+		if err := r.deps.Vault.ParkPuzzle(ctx, &pb.StuckEntry{
+			Puzzle:       clonePuzzleKey(p),
+			IssueId:      active.GetIssueId(),
+			Reason:       parkReason,
+			ParkedAtUnix: r.cfg.Now().Unix(),
+		}); err != nil {
+			return err
+		}
+
+		delete(r.needsLabelRepair, active.GetIssueId())
+		if err := r.clearActiveIssueLocked(ctx); err != nil {
+			return err
+		}
+		_, err := r.ensureOrPostNextLocked(ctx)
+		return err
+
+	default:
+		return nil
+	}
+}
+
+func priorHintForPending(attempts *pb.StoredPuzzleAttempts, active *pb.StoredActiveIssue) string {
+	if active.GetPendingFailureClass() != FailureClassDuplicateAnswer {
+		return ""
+	}
+	wantVer := sanitizeVersion(active.GetPendingBuildVersion())
+	recs := attempts.GetAttempts()
+	for i := len(recs) - 1; i >= 0; i-- {
+		rec := recs[i]
+		if rec != nil && rec.GetFailureClass() == FailureClassDuplicateAnswer && rec.GetBuildVersion() == wantVer {
+			return rec.GetAocHint()
+		}
+	}
+	return attempts.GetRejectedAnswers()[active.GetPendingAnswer()]
+}
+
+func clearPendingFields(st *pb.StoredActiveIssue) {
+	st.PendingAction = pb.PendingIssueAction_PENDING_ISSUE_ACTION_UNSPECIFIED
+	st.PendingFailureClass = ""
+	st.PendingParkReason = ""
+	st.PendingBuildVersion = ""
+	st.PendingDurationMs = 0
+	st.PendingCooldownSeconds = 0
+	st.PendingErrorDetail = ""
+	st.PendingAnswer = ""
 }
 
 func (r *Reconciler) refreshCooldownLocked(ctx context.Context) (time.Duration, time.Time, error) {
@@ -828,6 +1247,24 @@ func (r *Reconciler) saveActiveIssueLocked(ctx context.Context, st *pb.StoredAct
 	return nil
 }
 
+func (r *Reconciler) saveActiveIssueWithAttemptsLocked(ctx context.Context, st *pb.StoredActiveIssue, attempts *pb.StoredPuzzleAttempts) error {
+	if r.deps.Store == nil {
+		return vault.ErrStorageUnavailable
+	}
+	raw, err := proto.Marshal(st)
+	if err != nil {
+		return fmt.Errorf("%w: marshal active issue: %v", vault.ErrStorageUnavailable, err)
+	}
+	if err := r.deps.Store.Write(ctx, vault.KeyActiveIssue, raw); err != nil {
+		return fmt.Errorf("%w: write active issue: %v", vault.ErrStorageUnavailable, err)
+	}
+	r.snapMu.Lock()
+	r.activeIssue = cloneStoredActiveIssue(st)
+	r.activeRetry = retrySnapshotFromAttempts(attempts)
+	r.snapMu.Unlock()
+	return nil
+}
+
 func (r *Reconciler) clearActiveIssueLocked(ctx context.Context) error {
 	if r.deps.Store == nil {
 		return vault.ErrStorageUnavailable
@@ -837,8 +1274,100 @@ func (r *Reconciler) clearActiveIssueLocked(ctx context.Context) error {
 	}
 	r.snapMu.Lock()
 	r.activeIssue = nil
+	r.activeRetry = activeRetrySnapshot{}
 	r.snapMu.Unlock()
 	return nil
+}
+
+func (r *Reconciler) loadAttemptsLocked(ctx context.Context, year, day, part int32) (*pb.StoredPuzzleAttempts, error) {
+	if r.deps.Store == nil {
+		return nil, vault.ErrStorageUnavailable
+	}
+	raw, err := r.deps.Store.Read(ctx, vault.KeyAttempts(year, day, part))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return &pb.StoredPuzzleAttempts{
+				Puzzle:          &pb.PuzzleKey{Year: year, Day: day, Part: part},
+				Cycle:           1,
+				RejectedAnswers: make(map[string]string),
+			}, nil
+		}
+		return nil, fmt.Errorf("%w: read attempts: %v", vault.ErrStorageUnavailable, err)
+	}
+	var parsed pb.StoredPuzzleAttempts
+	if len(raw) > 0 {
+		if err := proto.Unmarshal(raw, &parsed); err != nil {
+			return nil, fmt.Errorf("%w: unmarshal attempts: %v", vault.ErrStorageUnavailable, err)
+		}
+	}
+	if parsed.Puzzle == nil {
+		parsed.Puzzle = &pb.PuzzleKey{Year: year, Day: day, Part: part}
+	}
+	if parsed.Cycle <= 0 {
+		parsed.Cycle = 1
+	}
+	if parsed.RejectedAnswers == nil {
+		parsed.RejectedAnswers = make(map[string]string)
+	}
+	return &parsed, nil
+}
+
+func (r *Reconciler) saveAttemptsLocked(ctx context.Context, attempts *pb.StoredPuzzleAttempts) error {
+	if r.deps.Store == nil {
+		return vault.ErrStorageUnavailable
+	}
+	if attempts == nil || attempts.GetPuzzle() == nil {
+		return fmt.Errorf("%w: attempt puzzle key is required", vault.ErrInvalidPuzzleKey)
+	}
+	if attempts.Cycle <= 0 {
+		attempts.Cycle = 1
+	}
+	attempts.UpdatedAtUnix = r.cfg.Now().Unix()
+
+	raw, err := proto.Marshal(attempts)
+	if err != nil {
+		return fmt.Errorf("%w: marshal attempts: %v", vault.ErrStorageUnavailable, err)
+	}
+	p := attempts.GetPuzzle()
+	if err := r.deps.Store.Write(ctx, vault.KeyAttempts(p.GetYear(), p.GetDay(), p.GetPart()), raw); err != nil {
+		return fmt.Errorf("%w: write attempts: %v", vault.ErrStorageUnavailable, err)
+	}
+
+	r.snapMu.Lock()
+	if r.activeIssue != nil && samePuzzleKey(r.activeIssue.GetPuzzle(), p) {
+		r.activeRetry = retrySnapshotFromAttempts(attempts)
+	}
+	r.snapMu.Unlock()
+	return nil
+}
+
+func retrySnapshotFromAttempts(a *pb.StoredPuzzleAttempts) activeRetrySnapshot {
+	if a == nil {
+		return activeRetrySnapshot{attemptCycle: 1}
+	}
+	return activeRetrySnapshot{
+		wrongAnswerRetries: a.GetWrongAnswerRetries(),
+		runtimeRetries:     a.GetRuntimeRetries(),
+		attemptCycle:       max(a.GetCycle(), 1),
+	}
+}
+
+func hasAttemptHistory(a *pb.StoredPuzzleAttempts) bool {
+	if a == nil {
+		return false
+	}
+	return a.GetIssueId() > 0 ||
+		a.GetCycle() > 1 ||
+		len(a.GetAttempts()) > 0 ||
+		len(a.GetRejectedAnswers()) > 0 ||
+		a.GetBounds() != nil
+}
+
+func samePuzzleKey(a, b *pb.PuzzleKey) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return a.GetYear() == b.GetYear() && a.GetDay() == b.GetDay() && a.GetPart() == b.GetPart()
 }
 
 func (r *Reconciler) saveSolutionLocked(ctx context.Context, p *pb.PuzzleKey, answer, buildVersion string, durationMs int64) error {
@@ -880,23 +1409,28 @@ func (r *Reconciler) activeIssueSnapshot() *pb.StoredActiveIssue {
 func (r *Reconciler) activeStatusSnapshot() *pb.ActiveIssueStatus {
 	r.snapMu.RLock()
 	defer r.snapMu.RUnlock()
-	return buildActiveIssueStatus(r.activeIssue, r.cfg.Now())
+	return buildActiveIssueStatus(r.activeIssue, r.activeRetry, r.cfg, r.cfg.Now())
 }
 
-func buildActiveIssueStatus(st *pb.StoredActiveIssue, now time.Time) *pb.ActiveIssueStatus {
+func buildActiveIssueStatus(st *pb.StoredActiveIssue, retry activeRetrySnapshot, cfg Config, now time.Time) *pb.ActiveIssueStatus {
 	if st == nil {
 		return &pb.ActiveIssueStatus{HasActive: false}
 	}
 	age := max(now.Sub(time.Unix(st.GetOpenedAtUnix(), 0)).Seconds(), 0)
 	return &pb.ActiveIssueStatus{
-		HasActive:          true,
-		IssueId:            st.GetIssueId(),
-		Puzzle:             clonePuzzleKey(st.GetPuzzle()),
-		Phase:              st.GetPhase(),
-		OpenedAtUnix:       st.GetOpenedAtUnix(),
-		LastTestedVersion:  st.GetLastTestedVersion(),
-		LastDryRunVersion:  st.GetLastDryRunVersion(),
-		AgeSeconds:         age,
+		HasActive:             true,
+		IssueId:               st.GetIssueId(),
+		Puzzle:                clonePuzzleKey(st.GetPuzzle()),
+		Phase:                 st.GetPhase(),
+		OpenedAtUnix:          st.GetOpenedAtUnix(),
+		LastTestedVersion:     st.GetLastTestedVersion(),
+		LastDryRunVersion:     st.GetLastDryRunVersion(),
+		AgeSeconds:            age,
+		WrongAnswerRetries:    retry.wrongAnswerRetries,
+		MaxWrongAnswerRetries: int32(cfg.MaxWrongAnswerRetries),
+		RuntimeRetries:        retry.runtimeRetries,
+		MaxRuntimeRetries:     int32(cfg.MaxRuntimeRetries),
+		AttemptCycle:          max(retry.attemptCycle, 1),
 	}
 }
 
