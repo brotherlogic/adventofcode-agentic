@@ -9,9 +9,13 @@ import (
 	"unicode"
 
 	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
+	pb "github.com/brotherlogic/adventofcode-agentic/proto"
 )
 
-const maxSanitizedErrorRunes = 300
+const (
+	maxSanitizedErrorRunes  = 300
+	maxSanitizedAnswerRunes = 120
+)
 
 var (
 	ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
@@ -73,6 +77,14 @@ func sanitizeVersion(v string) string {
 }
 
 func sanitizeErrorText(raw string, puzzleInput []byte) string {
+	return sanitizeText(raw, puzzleInput, maxSanitizedErrorRunes)
+}
+
+func sanitizeAnswerText(answer string, puzzleInput []byte) string {
+	return sanitizeText(answer, puzzleInput, maxSanitizedAnswerRunes)
+}
+
+func sanitizeText(raw string, puzzleInput []byte, maxRunes int) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
 	}
@@ -83,11 +95,222 @@ func sanitizeErrorText(raw string, puzzleInput []byte) string {
 	out = longHexPattern.ReplaceAllString(out, "[redacted]")
 	out = stripControlAndCollapse(out)
 
-	runes := []rune(out)
-	if len(runes) > maxSanitizedErrorRunes {
-		out = string(runes[:maxSanitizedErrorRunes]) + "..."
+	if maxRunes > 0 {
+		runes := []rune(out)
+		if len(runes) > maxRunes {
+			out = string(runes[:maxRunes]) + "..."
+		}
 	}
 	return out
+}
+
+type failureDiagnosticParams struct {
+	Year               int32
+	Day                int32
+	Part               int32
+	FailureClass       string
+	BuildVersion       string
+	DurationMs         int64
+	Cooldown           time.Duration
+	WrongAnswerRetries int32
+	MaxWrongRetries    int32
+	RuntimeRetries     int32
+	MaxRuntimeRetries  int32
+	Cycle              int32
+	Answer             string
+	PriorHint          string
+	ErrorDetail        string
+	PuzzleInput        []byte
+	Bounds             *pb.NumericBounds
+	Attempts           []*pb.PuzzleAttemptRecord
+	SolverLabel        string
+}
+
+type stuckSummaryParams struct {
+	Year               int32
+	Day                int32
+	Part               int32
+	FailureClass       string
+	ParkReason         string
+	BuildVersion       string
+	DurationMs         int64
+	WrongAnswerRetries int32
+	MaxWrongRetries    int32
+	RuntimeRetries     int32
+	MaxRuntimeRetries  int32
+	Cycle              int32
+	Answer             string
+	PriorHint          string
+	ErrorDetail        string
+	PuzzleInput        []byte
+	Bounds             *pb.NumericBounds
+	Attempts           []*pb.PuzzleAttemptRecord
+	StuckLabel         string
+}
+
+type newCycleParams struct {
+	Year                int32
+	Day                 int32
+	Part                int32
+	Cycle               int32
+	MaxWrongRetries     int32
+	MaxRuntimeRetries   int32
+	RejectedAnswerCount int
+	Bounds              *pb.NumericBounds
+	SolverLabel         string
+}
+
+func formatFailureDiagnosticComment(p failureDiagnosticParams) string {
+	solverLabel := strings.TrimSpace(p.SolverLabel)
+	if solverLabel == "" {
+		solverLabel = DefaultSolverLabel
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Validation for **%d Day %d Part %d** failed (`%s`).\n", p.Year, p.Day, p.Part, p.FailureClass)
+	fmt.Fprintf(&b, "- Failure class: `%s`\n", p.FailureClass)
+	fmt.Fprintf(&b, "- Build version: `%s`\n", sanitizeVersion(p.BuildVersion))
+	fmt.Fprintf(&b, "- Solve duration: `%dms`\n", max(p.DurationMs, 0))
+	if p.Cooldown > 0 {
+		fmt.Fprintf(&b, "- Cooldown applied: `%s`\n", p.Cooldown.Round(time.Second))
+	}
+	fmt.Fprintf(&b, "- Retry budget: wrong answers `%d/%d`, runtime/timeout `%d/%d` (Cycle: `%d`)\n",
+		p.WrongAnswerRetries, p.MaxWrongRetries, p.RuntimeRetries, p.MaxRuntimeRetries, max(p.Cycle, 1))
+
+	if p.FailureClass == FailureClassDuplicateAnswer {
+		sanitizedAns := sanitizeAnswerText(p.Answer, p.PuzzleInput)
+		hint := stripControlAndCollapse(p.PriorHint)
+		if hint != "" {
+			fmt.Fprintf(&b, "- Duplicate answer: `%s` was already rejected by Advent of Code (prior hint: `%s`; AoC submission skipped).\n", sanitizedAns, hint)
+		} else {
+			fmt.Fprintf(&b, "- Duplicate answer: `%s` was already rejected by Advent of Code (AoC submission skipped).\n", sanitizedAns)
+		}
+	} else if sanitizedAns := sanitizeAnswerText(p.Answer, p.PuzzleInput); sanitizedAns != "" {
+		fmt.Fprintf(&b, "- Candidate answer: `%s`\n", sanitizedAns)
+	}
+
+	if detail := sanitizeErrorText(p.ErrorDetail, p.PuzzleInput); detail != "" {
+		fmt.Fprintf(&b, "- Detail: `%s`\n", detail)
+	}
+	if boundsSummary := formatBoundsSummary(p.Bounds); boundsSummary != "" {
+		fmt.Fprintf(&b, "- Inferred numeric bounds: `%s`\n", boundsSummary)
+	}
+
+	if table := formatAttemptTable(p.Attempts, p.PuzzleInput); table != "" {
+		b.WriteString("\n### Attempt History\n")
+		b.WriteString(table)
+	}
+
+	fmt.Fprintf(&b, "\nRe-applying `%s` for the next retry.", solverLabel)
+	return b.String()
+}
+
+func formatStuckSummaryComment(p stuckSummaryParams) string {
+	stuckLabel := strings.TrimSpace(p.StuckLabel)
+	if stuckLabel == "" {
+		stuckLabel = DefaultStuckLabel
+	}
+	parkReason := normalizeParkReason(p.ParkReason)
+	if strings.TrimSpace(p.ParkReason) == "" {
+		parkReason = normalizeParkReason(p.FailureClass)
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Puzzle **%d Day %d Part %d** exhausted its retry budget and is now parked (`%s`, `%s%s`).\n",
+		p.Year, p.Day, p.Part, stuckLabel, FailureLabelPrefix, parkReason)
+	fmt.Fprintf(&b, "- Exhausted budget: wrong answers `%d/%d`, runtime/timeout `%d/%d` (Cycle: `%d`)\n",
+		p.WrongAnswerRetries, p.MaxWrongRetries, p.RuntimeRetries, p.MaxRuntimeRetries, max(p.Cycle, 1))
+	fmt.Fprintf(&b, "- Park reason: `%s` (latest failure: `%s`)\n", parkReason, p.FailureClass)
+	fmt.Fprintf(&b, "- Applied labels: `%s`, `%s%s`\n", stuckLabel, FailureLabelPrefix, parkReason)
+	fmt.Fprintf(&b, "- Latest build version: `%s` (`%dms`)\n", sanitizeVersion(p.BuildVersion), max(p.DurationMs, 0))
+
+	if sanitizedAns := sanitizeAnswerText(p.Answer, p.PuzzleInput); sanitizedAns != "" {
+		if p.FailureClass == FailureClassDuplicateAnswer && strings.TrimSpace(p.PriorHint) != "" {
+			fmt.Fprintf(&b, "- Latest candidate answer: `%s` (duplicate of prior `%s`)\n", sanitizedAns, stripControlAndCollapse(p.PriorHint))
+		} else {
+			fmt.Fprintf(&b, "- Latest candidate answer: `%s`\n", sanitizedAns)
+		}
+	}
+	if detail := sanitizeErrorText(p.ErrorDetail, p.PuzzleInput); detail != "" {
+		fmt.Fprintf(&b, "- Latest detail: `%s`\n", detail)
+	}
+	if boundsSummary := formatBoundsSummary(p.Bounds); boundsSummary != "" {
+		fmt.Fprintf(&b, "- Inferred numeric bounds: `%s`\n", boundsSummary)
+	}
+
+	if table := formatAttemptTable(p.Attempts, p.PuzzleInput); table != "" {
+		b.WriteString("\n### Attempt History\n")
+		b.WriteString(table)
+	}
+
+	fmt.Fprintf(&b, "\n### Operator Recovery\nRun `aocctl unstick --year %d --day %d --part %d` to clear parked state and re-queue this puzzle for a new cycle.",
+		p.Year, p.Day, p.Part)
+	return b.String()
+}
+
+func formatNewCycleComment(p newCycleParams) string {
+	solverLabel := strings.TrimSpace(p.SolverLabel)
+	if solverLabel == "" {
+		solverLabel = DefaultSolverLabel
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Reactivating **%d Day %d Part %d** for attempt cycle `%d`.\n", p.Year, p.Day, p.Part, max(p.Cycle, 1))
+	fmt.Fprintf(&b, "- Fresh retry budgets: wrong answers `0/%d`, runtime/timeout `0/%d`\n", p.MaxWrongRetries, p.MaxRuntimeRetries)
+	fmt.Fprintf(&b, "- Preserved rejected answers: `%d`\n", max(p.RejectedAnswerCount, 0))
+	if boundsSummary := formatBoundsSummary(p.Bounds); boundsSummary != "" {
+		fmt.Fprintf(&b, "- Inferred numeric bounds: `%s`\n", boundsSummary)
+	}
+	fmt.Fprintf(&b, "\nRe-applying `%s` so automated solving can resume.", solverLabel)
+	return b.String()
+}
+
+func formatAttemptTable(attempts []*pb.PuzzleAttemptRecord, puzzleInput []byte) string {
+	if len(attempts) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("| # | Cycle | Build Version | Failure Class | Answer / Hint | Duration |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
+	for _, att := range attempts {
+		if att == nil {
+			continue
+		}
+		ans := sanitizeAnswerText(att.GetSanitizedAnswer(), puzzleInput)
+		hint := stripControlAndCollapse(att.GetAocHint())
+		detail := sanitizeErrorText(att.GetSanitizedDetail(), puzzleInput)
+
+		ansHint := "-"
+		switch {
+		case ans != "" && hint != "":
+			ansHint = fmt.Sprintf("%s (%s)", ans, hint)
+		case ans != "":
+			ansHint = ans
+		case hint != "":
+			ansHint = hint
+		case detail != "":
+			ansHint = detail
+		}
+
+		fmt.Fprintf(&b, "| %d | %d | %s | %s | %s | %dms |\n",
+			att.GetAttemptNumber(),
+			att.GetCycle(),
+			escapeTableCell(sanitizeVersion(att.GetBuildVersion())),
+			escapeTableCell(stripControlAndCollapse(att.GetFailureClass())),
+			escapeTableCell(ansHint),
+			max(att.GetDurationMs(), 0),
+		)
+	}
+	return b.String()
+}
+
+func escapeTableCell(s string) string {
+	if s == "" {
+		return "-"
+	}
+	s = strings.ReplaceAll(s, "|", `\|`)
+	s = strings.ReplaceAll(s, "`", `'`)
+	return s
 }
 
 func redactPuzzleInput(text string, puzzleInput []byte) string {
