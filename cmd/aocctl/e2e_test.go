@@ -767,7 +767,7 @@ func TestE2E_M3GitHubIssueLoopAndSubmission(t *testing.T) {
 		t.Fatalf("unexpected cookie stdout:\n%s", stdout)
 	}
 
-	// 2. `aocctl next` opens metadata-only `Solve 2015 Day 1 Part 1` with `seraphine-solver`.
+	// 2. `aocctl next` opens metadata-only `Solve 2015 Day 1 Part 1` with `seraphine-adventofcode-agentic-solve`.
 	code, stdout, stderr = runCLI(ctx, "--addr", dryAddr, "next")
 	if code != 0 {
 		t.Fatalf("aocctl next exit code = %d, stderr = %q", code, stderr)
@@ -814,7 +814,7 @@ func TestE2E_M3GitHubIssueLoopAndSubmission(t *testing.T) {
 		}
 	}
 
-	// 4. Remove `seraphine-solver` and roll out solver v1.0.0 capability -> dry-run solve only.
+	// 4. Remove `seraphine-adventofcode-agentic-solve` and roll out solver v1.0.0 capability -> dry-run solve only.
 	if err := ghFake.RemoveLabel(ctx, 1, reconciler.DefaultSolverLabel); err != nil {
 		t.Fatalf("RemoveLabel error = %v", err)
 	}
@@ -1182,7 +1182,7 @@ func TestE2E_M4FailureRetryParkUnstickAndReuse(t *testing.T) {
 		t.Fatalf("unexpected aocctl next stdout:\n%s", stdout)
 	}
 
-	// 2. Runtime error retry: 0 AoC submits, seraphine-solver re-applied, status shows runtime=1/2.
+	// 2. Runtime error retry: 0 AoC submits, seraphine-adventofcode-agentic-solve re-applied, status shows runtime=1/2.
 	if err := ghFake.RemoveLabel(ctx, 1, reconciler.DefaultSolverLabel); err != nil {
 		t.Fatalf("RemoveLabel(#1) error = %v", err)
 	}
@@ -1223,7 +1223,7 @@ func TestE2E_M4FailureRetryParkUnstickAndReuse(t *testing.T) {
 		}
 	}
 
-	// 3. Wrong answer retry (TOO_HIGH): 1 AoC submit, seraphine-solver re-applied, status shows wrong=1/2.
+	// 3. Wrong answer retry (TOO_HIGH): 1 AoC submit, seraphine-adventofcode-agentic-solve re-applied, status shows wrong=1/2.
 	if err := ghFake.RemoveLabel(ctx, 1, reconciler.DefaultSolverLabel); err != nil {
 		t.Fatalf("RemoveLabel(#1) error = %v", err)
 	}

@@ -22,7 +22,7 @@ func TestFakeClientLifecycle(t *testing.T) {
 	num1, err := c.CreateIssue(ctx, CreateIssueRequest{
 		Title:  "Solve 2015 Day 1 Part 1",
 		Body:   "Metadata only",
-		Labels: []string{"seraphine-solver", "seraphine-solver"},
+		Labels: []string{"seraphine-adventofcode-agentic-solve", "seraphine-adventofcode-agentic-solve"},
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue 1 failed: %v", err)
@@ -30,7 +30,7 @@ func TestFakeClientLifecycle(t *testing.T) {
 	num2, err := c.CreateIssue(ctx, CreateIssueRequest{
 		Title:  "Solve 2015 Day 1 Part 2",
 		Body:   "Part 2",
-		Labels: []string{"seraphine-solver"},
+		Labels: []string{"seraphine-adventofcode-agentic-solve"},
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue 2 failed: %v", err)
@@ -48,7 +48,7 @@ func TestFakeClientLifecycle(t *testing.T) {
 	if err := c.AddLabel(ctx, num1, "stuck"); err != nil {
 		t.Fatalf("duplicate AddLabel failed: %v", err)
 	}
-	if err := c.RemoveLabel(ctx, num1, "seraphine-solver"); err != nil {
+	if err := c.RemoveLabel(ctx, num1, "seraphine-adventofcode-agentic-solve"); err != nil {
 		t.Fatalf("RemoveLabel failed: %v", err)
 	}
 	// Idempotent remove of absent label.
@@ -177,7 +177,7 @@ func TestFakeClientAssignees(t *testing.T) {
 	id, err := c.CreateIssue(ctx, CreateIssueRequest{
 		Title:     "Solve 2015 Day 1 Part 1",
 		Body:      "Metadata only",
-		Labels:    []string{"seraphine-solver"},
+		Labels:    []string{"seraphine-adventofcode-agentic-solve"},
 		Assignees: inputAssignees,
 	})
 	if err != nil {

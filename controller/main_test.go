@@ -82,6 +82,12 @@ func TestParseConfigDefaults(t *testing.T) {
 	if cfg.maxRuntimeRetries != 3 {
 		t.Fatalf("maxRuntimeRetries = %d, want 3", cfg.maxRuntimeRetries)
 	}
+	if cfg.solverLabel != reconciler.DefaultSolverLabel {
+		t.Fatalf("solverLabel = %q, want %q", cfg.solverLabel, reconciler.DefaultSolverLabel)
+	}
+	if cfg.solverLabel != "seraphine-adventofcode-agentic-solve" {
+		t.Fatalf("solverLabel = %q, want seraphine-adventofcode-agentic-solve", cfg.solverLabel)
+	}
 }
 
 func TestParseConfigValidation(t *testing.T) {
@@ -96,6 +102,7 @@ func TestParseConfigValidation(t *testing.T) {
 		"--reconcile-interval=5s",
 		"--max-wrong-answer-retries=7",
 		"--max-runtime-retries=4",
+		"--solver-label=custom-solve",
 	})
 	if err != nil {
 		t.Fatalf("parseConfig(valid overrides) error = %v", err)
@@ -104,7 +111,8 @@ func TestParseConfigValidation(t *testing.T) {
 		cfg.aocMinInterval != 2*time.Second || cfg.githubOwner != "myorg" ||
 		cfg.githubRepo != "myrepo" || cfg.githubCaller != "mycaller" ||
 		cfg.dryRunSubmit || cfg.reconcileInterval != 5*time.Second ||
-		cfg.maxWrongAnswerRetries != 7 || cfg.maxRuntimeRetries != 4 {
+		cfg.maxWrongAnswerRetries != 7 || cfg.maxRuntimeRetries != 4 ||
+		cfg.solverLabel != "custom-solve" {
 		t.Fatalf("unexpected overridden config: %+v", cfg)
 	}
 
@@ -122,6 +130,8 @@ func TestParseConfigValidation(t *testing.T) {
 		{"--max-wrong-answer-retries=-1"},
 		{"--max-runtime-retries=0"},
 		{"--max-runtime-retries=-2"},
+		{"--solver-label="},
+		{"--solver-label=   "},
 	}
 	for _, args := range badArgs {
 		if _, err := parseConfig(args); err == nil {
