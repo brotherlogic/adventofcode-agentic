@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,7 +18,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
 	"github.com/brotherlogic/adventofcode-agentic/controller/github"
@@ -940,5 +943,520 @@ func TestE2E_M3GitHubIssueLoopAndSubmission(t *testing.T) {
 	}
 	if !strings.Contains(part2Spec, "--- Part Two ---") || !strings.Contains(part2Spec, "enter the basement") {
 		t.Fatalf("unexpected Part 2 spec output:\n%s", part2Spec)
+	}
+}
+
+func TestE2E_M4FailureRetryParkUnstickAndReuse(t *testing.T) {
+	const validSession = "valid-m4-e2e-session"
+	const day1Input = "(((()\n"
+	const day2Input = "2x3x4\n"
+
+	eventsFresh := readTestdataFixture(t, "events_fresh.html")
+	eventsUnauth := readTestdataFixture(t, "events_unauthenticated.html")
+	day1Part1Only := readTestdataFixture(t, "day_part1_only.html")
+	day1Part1And2 := readTestdataFixture(t, "day_part1_and_part2.html")
+	dayUnauth := readTestdataFixture(t, "day_unauthenticated.html")
+	submitTooHigh := readTestdataFixture(t, "submit_too_high.html")
+	submitCorrect := readTestdataFixture(t, "submit_correct.html")
+
+	var day1Solved atomic.Bool
+	var day1SubmitPosts atomic.Int64
+	var day2SubmitPosts atomic.Int64
+	aocSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie("session")
+		authenticated := err == nil && cookie.Value == validSession
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/events":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if authenticated {
+				_, _ = w.Write(eventsFresh)
+			} else {
+				_, _ = w.Write(eventsUnauth)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/2015/day/1":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if !authenticated {
+				_, _ = w.Write(dayUnauth)
+				return
+			}
+			if day1Solved.Load() {
+				_, _ = w.Write(day1Part1And2)
+			} else {
+				_, _ = w.Write(day1Part1Only)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/2015/day/2":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if !authenticated {
+				_, _ = w.Write(dayUnauth)
+				return
+			}
+			_, _ = w.Write(day1Part1Only)
+		case r.Method == http.MethodGet && r.URL.Path == "/2015/day/1/input":
+			if !authenticated {
+				http.Error(w, "unauthenticated", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.WriteString(w, day1Input)
+		case r.Method == http.MethodGet && r.URL.Path == "/2015/day/2/input":
+			if !authenticated {
+				http.Error(w, "unauthenticated", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.WriteString(w, day2Input)
+		case r.Method == http.MethodPost && r.URL.Path == "/2015/day/1/answer":
+			if !authenticated {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write(dayUnauth)
+				return
+			}
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if r.FormValue("level") != "1" {
+				http.Error(w, fmt.Sprintf("unexpected day 1 level=%q", r.FormValue("level")), http.StatusBadRequest)
+				return
+			}
+			day1SubmitPosts.Add(1)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			switch r.FormValue("answer") {
+			case "999":
+				_, _ = w.Write(submitTooHigh)
+			case "232":
+				day1Solved.Store(true)
+				_, _ = w.Write(submitCorrect)
+			default:
+				http.Error(w, fmt.Sprintf("unexpected day 1 answer=%q", r.FormValue("answer")), http.StatusBadRequest)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/2015/day/2/answer":
+			if !authenticated {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write(dayUnauth)
+				return
+			}
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if r.FormValue("level") != "1" || r.FormValue("answer") != "58" {
+				http.Error(w, fmt.Sprintf("unexpected day 2 submission level=%q answer=%q", r.FormValue("level"), r.FormValue("answer")), http.StatusBadRequest)
+				return
+			}
+			day2SubmitPosts.Add(1)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(submitCorrect)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer aocSrv.Close()
+
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, time.January, 15, 12, 0, 0, 0, time.UTC)
+	clockNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	advanceClock := func(d time.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		curTime = curTime.Add(d)
+	}
+
+	memStore := store.NewMemoryStore()
+	ghFake := github.NewFakeClient()
+	throttle := aoc.NewThrottle(memStore, time.Nanosecond, clockNow)
+	aocClient := aoc.NewHTTPClient(aoc.HTTPConfig{
+		BaseURL:  aocSrv.URL,
+		Contact:  "m4-e2e@example.com",
+		Throttle: throttle,
+	})
+	vaultMgr := vault.NewManager(memStore, aocClient, ghFake, clockNow)
+	if err := vaultMgr.Hydrate(context.Background()); err != nil {
+		t.Fatalf("vault.Hydrate() error = %v", err)
+	}
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, clockNow)
+	solverFake := solverclient.NewFakeClient()
+	recMetrics := metrics.NewRecorder()
+	rec := reconciler.New(
+		reconciler.Deps{
+			Store:    memStore,
+			Vault:    vaultMgr,
+			Throttle: throttle,
+			GitHub:   ghFake,
+			Tracker:  tracker,
+			Solver:   solverFake,
+		},
+		reconciler.Config{
+			DryRunSubmit:          false,
+			ReconcileInterval:     time.Hour,
+			SolveTimeout:          5 * time.Second,
+			MaxWrongAnswerRetries: 2,
+			MaxRuntimeRetries:     2,
+			Now:                   clockNow,
+			Recorder:              recMetrics,
+		},
+	)
+	if err := rec.Hydrate(context.Background()); err != nil {
+		t.Fatalf("reconciler.Hydrate() error = %v", err)
+	}
+
+	grpcLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen gRPC: %v", err)
+	}
+	httpLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = grpcLis.Close()
+		t.Fatalf("listen HTTP: %v", err)
+	}
+
+	grpcSrv := grpc.NewServer(
+		grpc.MaxRecvMsgSize(solverclient.DefaultMaxMsgSize),
+		grpc.MaxSendMsgSize(solverclient.DefaultMaxMsgSize),
+	)
+	pb.RegisterControllerServiceServer(grpcSrv, controllerserver.New(
+		tracker,
+		solverFake,
+		controllerserver.DefaultSolveTimeout,
+		controllerserver.WithVault(vaultMgr),
+		controllerserver.WithReconciler(rec),
+	))
+	httpSrv := &http.Server{
+		Handler: controllerserver.NewHTTPHandler(
+			tracker,
+			version.Get(),
+			controllerserver.WithHTTPVault(vaultMgr),
+			controllerserver.WithHTTPReconciler(rec),
+			controllerserver.WithMetricsRecorder(recMetrics),
+		),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	grpcDone := make(chan error, 1)
+	go func() { grpcDone <- grpcSrv.Serve(grpcLis) }()
+	httpDone := make(chan error, 1)
+	go func() { httpDone <- httpSrv.Serve(httpLis) }()
+
+	t.Cleanup(func() {
+		grpcSrv.Stop()
+		<-grpcDone
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(ctx)
+		<-httpDone
+	})
+
+	ctrlAddr := grpcLis.Addr().String()
+	metricsAddr := httpLis.Addr().String()
+	ctx := context.Background()
+
+	runCLIAtClock := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		app := NewApp()
+		app.Stdout = &stdout
+		app.Stderr = &stderr
+		app.Now = clockNow
+		code := app.Run(ctx, args)
+		return code, stdout.String(), stderr.String()
+	}
+
+	// 1. Configure AoC session cookie and open Issue #1 (2015 Day 1 Part 1).
+	code, stdout, stderr := runCLIWithStdin(ctx, validSession+"\n", "--addr", ctrlAddr, "cookie", "-")
+	if code != 0 {
+		t.Fatalf("cookie exit code = %d, stderr = %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "Session Status: valid") {
+		t.Fatalf("unexpected cookie stdout:\n%s", stdout)
+	}
+
+	code, stdout, stderr = runCLIAtClock("--addr", ctrlAddr, "next")
+	if code != 0 {
+		t.Fatalf("aocctl next exit code = %d, stderr = %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "Action: created") || !strings.Contains(stdout, "Issue: #1") {
+		t.Fatalf("unexpected aocctl next stdout:\n%s", stdout)
+	}
+
+	// 2. Runtime error retry: 0 AoC submits, seraphine-solver re-applied, status shows runtime=1/2.
+	if err := ghFake.RemoveLabel(ctx, 1, reconciler.DefaultSolverLabel); err != nil {
+		t.Fatalf("RemoveLabel(#1) error = %v", err)
+	}
+	tracker.Register("v1.0.1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	solverFake.SetSolveError(status.Error(codes.Internal, "panic: index out of range"))
+
+	if err := rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce (runtime_error) error = %v", err)
+	}
+	if got := day1SubmitPosts.Load(); got != 0 {
+		t.Fatalf("day 1 submit POSTs after runtime_error = %d, want 0", got)
+	}
+	iss1, err := ghFake.GetIssue(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetIssue(1) error = %v", err)
+	}
+	if iss1.State != github.IssueStateOpen || !slices.Contains(iss1.Labels, reconciler.DefaultSolverLabel) {
+		t.Fatalf("issue #1 after runtime_error: state=%s labels=%v", iss1.State, iss1.Labels)
+	}
+	if len(iss1.Comments) != 1 {
+		t.Fatalf("issue #1 comments after runtime_error = %d, want 1", len(iss1.Comments))
+	}
+	c1 := iss1.Comments[0].Body
+	if !strings.Contains(c1, "runtime_error") || !strings.Contains(c1, "v1.0.1") || strings.Contains(c1, "(((()") {
+		t.Fatalf("unexpected runtime_error diagnostic comment:\n%s", c1)
+	}
+
+	code, stdout, stderr = runCLIAtClock("--addr", ctrlAddr, "status")
+	if code != 0 {
+		t.Fatalf("status after runtime_error exit code = %d, stderr = %q", code, stderr)
+	}
+	for _, want := range []string{
+		"Active Issue: #1 (2015 Day 1 Part 1, phase=coding, age=0s, wrong=0/2, runtime=1/2, cycle=1)",
+		"Stuck Puzzles: none",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("status after runtime_error missing %q:\n%s", want, stdout)
+		}
+	}
+
+	// 3. Wrong answer retry (TOO_HIGH): 1 AoC submit, seraphine-solver re-applied, status shows wrong=1/2.
+	if err := ghFake.RemoveLabel(ctx, 1, reconciler.DefaultSolverLabel); err != nil {
+		t.Fatalf("RemoveLabel(#1) error = %v", err)
+	}
+	solverFake.SetSolveError(nil)
+	tracker.Register("v1.0.2", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	solverFake.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{
+		Answer:       "999",
+		DurationMs:   15,
+		BuildVersion: "v1.0.2",
+	})
+
+	if err := rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce (TOO_HIGH) error = %v", err)
+	}
+	if got := day1SubmitPosts.Load(); got != 1 {
+		t.Fatalf("day 1 submit POSTs after TOO_HIGH = %d, want 1", got)
+	}
+	iss1, err = ghFake.GetIssue(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetIssue(1) error = %v", err)
+	}
+	if iss1.State != github.IssueStateOpen || !slices.Contains(iss1.Labels, reconciler.DefaultSolverLabel) {
+		t.Fatalf("issue #1 after TOO_HIGH: state=%s labels=%v", iss1.State, iss1.Labels)
+	}
+	if len(iss1.Comments) != 2 {
+		t.Fatalf("issue #1 comments after TOO_HIGH = %d, want 2", len(iss1.Comments))
+	}
+	c2 := iss1.Comments[1].Body
+	if !strings.Contains(c2, "wrong_answer_too_high") || !strings.Contains(c2, "< 999") {
+		t.Fatalf("unexpected TOO_HIGH diagnostic comment:\n%s", c2)
+	}
+
+	code, stdout, stderr = runCLIAtClock("--addr", ctrlAddr, "status")
+	if code != 0 {
+		t.Fatalf("status after TOO_HIGH exit code = %d, stderr = %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "wrong=1/2, runtime=1/2, cycle=1") {
+		t.Fatalf("status after TOO_HIGH missing retry counts:\n%s", stdout)
+	}
+
+	// 4. Duplicate-answer guard + budget exhaustion -> parks Issue #1 and advances to Issue #2.
+	advanceClock(2 * time.Minute)
+	if err := ghFake.RemoveLabel(ctx, 1, reconciler.DefaultSolverLabel); err != nil {
+		t.Fatalf("RemoveLabel(#1) error = %v", err)
+	}
+	tracker.Register("v1.0.3", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	solverFake.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{
+		Answer:       "999",
+		DurationMs:   11,
+		BuildVersion: "v1.0.3",
+	})
+
+	if err := rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce (duplicate park) error = %v", err)
+	}
+	if got := day1SubmitPosts.Load(); got != 1 {
+		t.Fatalf("day 1 submit POSTs after duplicate answer = %d, want 1 (0 extra submits)", got)
+	}
+	iss1, err = ghFake.GetIssue(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetIssue(1) after park error = %v", err)
+	}
+	if iss1.State != github.IssueStateOpen {
+		t.Fatalf("issue #1 state after park = %s, want open", iss1.State)
+	}
+	if slices.Contains(iss1.Labels, reconciler.DefaultSolverLabel) {
+		t.Fatalf("parked issue #1 still carries %s: %v", reconciler.DefaultSolverLabel, iss1.Labels)
+	}
+	if !slices.Contains(iss1.Labels, reconciler.DefaultStuckLabel) || !slices.Contains(iss1.Labels, "failure:duplicate_answer") {
+		t.Fatalf("parked issue #1 labels = %v, want stuck and failure:duplicate_answer", iss1.Labels)
+	}
+	if len(iss1.Comments) != 3 {
+		t.Fatalf("issue #1 comments after park = %d, want 3", len(iss1.Comments))
+	}
+	c3 := iss1.Comments[2].Body
+	if !strings.Contains(c3, "duplicate_answer") || !strings.Contains(c3, "aocctl unstick") {
+		t.Fatalf("unexpected parked summary comment:\n%s", c3)
+	}
+
+	iss2, err := ghFake.GetIssue(ctx, 2)
+	if err != nil {
+		t.Fatalf("GetIssue(2) after park advance error = %v", err)
+	}
+	if iss2.State != github.IssueStateOpen || iss2.Title != "Solve 2015 Day 2 Part 1" || !slices.Contains(iss2.Labels, reconciler.DefaultSolverLabel) {
+		t.Fatalf("unexpected issue #2 after park advance: %+v", iss2)
+	}
+
+	if metricsBody := scrapeMetrics(t, metricsAddr); !strings.Contains(metricsBody, `aoc_agentic_puzzles_stuck_total{reason="duplicate_answer"} 1`) {
+		t.Fatalf("/metrics missing stuck gauge:\n%s", metricsBody)
+	}
+
+	// 5. aocctl status displays stuck puzzle and active Issue #2 retry counts.
+	code, stdout, stderr = runCLIAtClock("--addr", ctrlAddr, "status")
+	if code != 0 {
+		t.Fatalf("status while parked exit code = %d, stderr = %q", code, stderr)
+	}
+	for _, want := range []string{
+		"Active Issue: #2 (2015 Day 2 Part 1, phase=coding, age=0s, wrong=0/2, runtime=0/2, cycle=1)",
+		"Stuck Puzzles:\n  2015 Day 1 Part 1 (#1, reason=duplicate_answer)",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("status while parked missing %q:\n%s", want, stdout)
+		}
+	}
+
+	// 6. aocctl unstick unparks 2015 Day 1 Part 1 without disturbing active Issue #2.
+	code, stdout, stderr = runCLIAtClock("--addr", ctrlAddr, "unstick", "--year", "2015", "--day", "1", "--part", "1")
+	if code != 0 {
+		t.Fatalf("aocctl unstick exit code = %d, stderr = %q", code, stderr)
+	}
+	for _, want := range []string{
+		"Unstuck: 2015 Day 1 Part 1",
+		"Issue: #1",
+		"Previous Reason: duplicate_answer",
+		"Remaining Stuck: 0",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("aocctl unstick stdout missing %q:\n%s", want, stdout)
+		}
+	}
+
+	code, stdout, stderr = runCLIAtClock("--addr", ctrlAddr, "status")
+	if code != 0 {
+		t.Fatalf("status after unstick exit code = %d, stderr = %q", code, stderr)
+	}
+	for _, want := range []string{
+		"Active Issue: #2 (2015 Day 2 Part 1, phase=coding, age=0s, wrong=0/2, runtime=0/2, cycle=1)",
+		"Stuck Puzzles: none",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("status after unstick missing %q:\n%s", want, stdout)
+		}
+	}
+	if metricsBody := scrapeMetrics(t, metricsAddr); strings.Contains(metricsBody, `aoc_agentic_puzzles_stuck_total{reason="duplicate_answer"}`) {
+		t.Fatalf("/metrics still contains unstuck series:\n%s", metricsBody)
+	}
+
+	// 7. Solving Issue #2 advances to next turn and reuses open Issue #1 for cycle 2.
+	if err := ghFake.RemoveLabel(ctx, 2, reconciler.DefaultSolverLabel); err != nil {
+		t.Fatalf("RemoveLabel(#2) error = %v", err)
+	}
+	tracker.Register("v1.0.4", []*pb.PuzzleKey{
+		{Year: 2015, Day: 1, Part: 1},
+		{Year: 2015, Day: 2, Part: 1},
+	})
+	solverFake.SetSolveResponse(2015, 2, 1, &pb.SolveResponse{
+		Answer:       "58",
+		DurationMs:   8,
+		BuildVersion: "v1.0.4",
+	})
+
+	if err := rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce (Day 2 Part 1 solve) error = %v", err)
+	}
+	if got := day2SubmitPosts.Load(); got != 1 {
+		t.Fatalf("day 2 submit POSTs = %d, want 1", got)
+	}
+	iss2After, err := ghFake.GetIssue(ctx, 2)
+	if err != nil {
+		t.Fatalf("GetIssue(2) after solve error = %v", err)
+	}
+	if iss2After.State != github.IssueStateClosed {
+		t.Fatalf("issue #2 state = %s, want closed", iss2After.State)
+	}
+
+	iss1Reused, err := ghFake.GetIssue(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetIssue(1) after reuse error = %v", err)
+	}
+	if iss1Reused.State != github.IssueStateOpen {
+		t.Fatalf("reused issue #1 state = %s, want open", iss1Reused.State)
+	}
+	if !slices.Contains(iss1Reused.Labels, reconciler.DefaultSolverLabel) {
+		t.Fatalf("reused issue #1 missing %s: %v", reconciler.DefaultSolverLabel, iss1Reused.Labels)
+	}
+	if slices.Contains(iss1Reused.Labels, reconciler.DefaultStuckLabel) || slices.Contains(iss1Reused.Labels, "failure:duplicate_answer") {
+		t.Fatalf("reused issue #1 still carries stuck/failure labels: %v", iss1Reused.Labels)
+	}
+	if len(iss1Reused.Comments) != 4 {
+		t.Fatalf("reused issue #1 comments = %d, want 4", len(iss1Reused.Comments))
+	}
+	if !strings.Contains(iss1Reused.Comments[3].Body, "attempt cycle `2`") {
+		t.Fatalf("reused issue #1 new-cycle comment missing cycle 2:\n%s", iss1Reused.Comments[3].Body)
+	}
+
+	code, stdout, stderr = runCLIAtClock("--addr", ctrlAddr, "status")
+	if code != 0 {
+		t.Fatalf("status after issue reuse exit code = %d, stderr = %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "Active Issue: #1 (2015 Day 1 Part 1, phase=coding, age=0s, wrong=0/2, runtime=0/2, cycle=2)") {
+		t.Fatalf("status after reuse missing cycle=2 active issue:\n%s", stdout)
+	}
+
+	// 8. Verified CORRECT solve closes Issue #1 and opens Issue #3 (2015 Day 1 Part 2).
+	advanceClock(time.Second)
+	if err := ghFake.RemoveLabel(ctx, 1, reconciler.DefaultSolverLabel); err != nil {
+		t.Fatalf("RemoveLabel(#1) before final solve error = %v", err)
+	}
+	tracker.Register("v1.0.5", []*pb.PuzzleKey{
+		{Year: 2015, Day: 1, Part: 1},
+		{Year: 2015, Day: 2, Part: 1},
+	})
+	solverFake.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{
+		Answer:       "232",
+		DurationMs:   9,
+		BuildVersion: "v1.0.5",
+	})
+
+	if err := rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce (Day 1 Part 1 verified solve) error = %v", err)
+	}
+	if got := day1SubmitPosts.Load(); got != 2 {
+		t.Fatalf("day 1 submit POSTs after verified solve = %d, want 2", got)
+	}
+	iss1Closed, err := ghFake.GetIssue(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetIssue(1) after final solve error = %v", err)
+	}
+	if iss1Closed.State != github.IssueStateClosed {
+		t.Fatalf("issue #1 state after verified solve = %s, want closed", iss1Closed.State)
+	}
+	if len(iss1Closed.Comments) != 5 || !strings.Contains(iss1Closed.Comments[4].Body, "v1.0.5") {
+		t.Fatalf("issue #1 missing final verified comment: %+v", iss1Closed.Comments)
+	}
+
+	openFinal, err := ghFake.ListOpenIssues(ctx)
+	if err != nil {
+		t.Fatalf("ListOpenIssues() after final solve error = %v", err)
+	}
+	if len(openFinal) != 1 || openFinal[0].Number != 3 || openFinal[0].Title != "Solve 2015 Day 1 Part 2" {
+		t.Fatalf("unexpected open issues after final solve: %+v", openFinal)
+	}
+	if !slices.Contains(openFinal[0].Labels, reconciler.DefaultSolverLabel) {
+		t.Fatalf("issue #3 missing %s: %v", reconciler.DefaultSolverLabel, openFinal[0].Labels)
 	}
 }
