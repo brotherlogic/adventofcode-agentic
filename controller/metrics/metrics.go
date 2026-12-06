@@ -15,11 +15,12 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/internal/version"
 )
 
-// AoCMetricsSnapshot captures the AoC session validity and per-year star totals
-// exported by Collector.
+// AoCMetricsSnapshot captures the AoC session validity, per-year star totals,
+// and parked (stuck) puzzle counts by failure reason exported by Collector.
 type AoCMetricsSnapshot struct {
-	SessionValid bool
-	YearStars    map[int32]int32
+	SessionValid  bool
+	YearStars     map[int32]int32
+	StuckByReason map[string]int32
 }
 
 // AoCMetricsProvider supplies a lock-safe AoCMetricsSnapshot during Prometheus scrapes.
@@ -73,7 +74,8 @@ func WithReconcilerMetricsProvider(p ReconcilerMetricsProvider) Option {
 
 // Collector implements prometheus.Collector to export live solver health,
 // heartbeat recency, capability count, AoC session validity, per-year stars,
-// active issue age, and active build_version metrics without retaining stale label series.
+// parked (stuck) puzzles by reason, active issue age, and active build_version
+// metrics without retaining stale label series.
 type Collector struct {
 	tracker            *state.Tracker
 	aocProvider        AoCMetricsProvider
@@ -89,6 +91,7 @@ type Collector struct {
 	controllerInfoDesc      *prometheus.Desc
 	sessionValidDesc        *prometheus.Desc
 	starsTotalDesc          *prometheus.Desc
+	puzzlesStuckDesc        *prometheus.Desc
 	activeIssueAgeDesc      *prometheus.Desc
 }
 
@@ -148,6 +151,11 @@ func NewCollector(tracker *state.Tracker, controllerVersion string, opts ...Opti
 			"Total verified Advent of Code stars earned per year.",
 			[]string{"year"}, nil,
 		),
+		puzzlesStuckDesc: prometheus.NewDesc(
+			"aoc_agentic_puzzles_stuck_total",
+			"Number of currently parked (stuck) puzzles partitioned by failure reason.",
+			[]string{"reason"}, nil,
+		),
 		activeIssueAgeDesc: prometheus.NewDesc(
 			"aoc_agentic_active_issue_age_seconds",
 			"Seconds elapsed since the currently active puzzle GitHub issue was opened (0 when no active issue).",
@@ -173,6 +181,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.controllerInfoDesc
 	ch <- c.sessionValidDesc
 	ch <- c.starsTotalDesc
+	ch <- c.puzzlesStuckDesc
 	ch <- c.activeIssueAgeDesc
 }
 
@@ -260,6 +269,35 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 				float64(aocSnap.YearStars[y]),
 				strconv.Itoa(int(y)),
 			)
+		}
+	}
+
+	if len(aocSnap.StuckByReason) > 0 {
+		stuckByReason := make(map[string]int32, len(aocSnap.StuckByReason))
+		for rawReason, count := range aocSnap.StuckByReason {
+			if count <= 0 {
+				continue
+			}
+			reason := strings.TrimSpace(rawReason)
+			if reason == "" {
+				reason = "unknown"
+			}
+			stuckByReason[reason] += count
+		}
+		if len(stuckByReason) > 0 {
+			reasons := make([]string, 0, len(stuckByReason))
+			for reason := range stuckByReason {
+				reasons = append(reasons, reason)
+			}
+			slices.Sort(reasons)
+			for _, reason := range reasons {
+				ch <- prometheus.MustNewConstMetric(
+					c.puzzlesStuckDesc,
+					prometheus.GaugeValue,
+					float64(stuckByReason[reason]),
+					reason,
+				)
+			}
 		}
 	}
 
