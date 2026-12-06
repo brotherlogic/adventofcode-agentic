@@ -204,6 +204,9 @@ Hardened public-repo automerge guardrails, network-isolated Super Solver, and co
     5. Monitoring GitHub-hosted CI (`validate-pr`, `test`, `automerge`) in-session and fixing any test/lint/guardrail failures until automerge lands on `main`.
     6. Removing the `seraphine-adventofcode-agentic-solve` label as the **very final step** and terminating immediately.
   - Add a Seraphine ruleset exemption in `brotherlogic/seraphine` (`internal/server/server.go` `runSync`) so `brotherlogic/adventofcode-agentic` retains its `required_approving_review_count: 0` ruleset and custom hands-free `ubuntu-latest` CI workflows (`validate-pr.yml`, `automerge.yml`) ([brotherlogic/seraphine#272](https://github.com/brotherlogic/seraphine/issues/272)).
+- [ ] Cross-repo `brotherlogic/githubridge` assignee support (tracked in [brotherlogic/githubridge#187](https://github.com/brotherlogic/githubridge/issues/187)):
+  - Add `CreateIssueRequest.assignees`, an `AddAssignee` RPC, and assignee fields on `GetIssue`/`GetIssues` in `brotherlogic/githubridge` so the Controller can assign `brotherlogic-automation` on issue creation and whenever re-applying `seraphine-adventofcode-agentic-solve` (retries, unstuck reuse, label repair).
+  - Once released, bump `github.com/brotherlogic/githubridge` in `go.mod` and wire `GithubridgeAdapter` + `Reconciler` to assign `brotherlogic-automation` automatically.
 
 ### Deliverable
 `seraphine-adventofcode-agentic-solve` running live against `brotherlogic/adventofcode-agentic` and autonomously solving the already-open `Solve 2015 Day 1 Part 2` issue (#78, once relabeled).
