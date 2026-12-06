@@ -41,6 +41,12 @@ message StoredStuckMap {
   map<string, StuckEntry> entries = 1;
 }
 
+enum PendingIssueAction {
+  PENDING_ISSUE_ACTION_UNSPECIFIED = 0;
+  PENDING_ISSUE_ACTION_RETRY = 1;
+  PENDING_ISSUE_ACTION_PARK = 2;
+}
+
 // Stored under: adventofcode-agentic/state/active_issue
 message StoredActiveIssue {
   int64 issue_id = 1;
@@ -50,6 +56,49 @@ message StoredActiveIssue {
   string last_dry_run_version = 5;
   ActiveIssuePhase phase = 6;
   int64 updated_at_unix = 7;
+  PendingIssueAction pending_action = 8;
+  string pending_failure_class = 9;
+  string pending_park_reason = 10;
+  string pending_build_version = 11;
+  int64 pending_duration_ms = 12;
+  int64 pending_cooldown_seconds = 13;
+  string pending_error_detail = 14;
+  string pending_answer = 15;
+}
+
+message PuzzleAttemptRecord {
+  int32 attempt_number = 1;
+  int32 cycle = 2;
+  string build_version = 3;
+  string failure_class = 4;
+  string sanitized_answer = 5;
+  string aoc_hint = 6;
+  int64 duration_ms = 7;
+  int64 recorded_at_unix = 8;
+  string sanitized_detail = 9;
+}
+
+message NumericBounds {
+  bool has_lower = 1;
+  int64 lower = 2;
+  bool has_upper = 3;
+  int64 upper = 4;
+}
+
+// Stored under: adventofcode-agentic/state/attempts/{year}-{day}-{part}
+message StoredPuzzleAttempts {
+  PuzzleKey puzzle = 1;
+  int64 issue_id = 2;
+  int32 cycle = 3;
+  int32 wrong_answer_retries = 4;
+  int32 runtime_retries = 5;
+  // Normalized rejected answer -> prior AoC outcome hint ("too_high", "too_low", "wrong").
+  map<string, string> rejected_answers = 6;
+  NumericBounds bounds = 7;
+  repeated PuzzleAttemptRecord attempts = 8;
+  int32 last_recorded_cycle = 9;
+  string last_recorded_version = 10;
+  int64 updated_at_unix = 11;
 }
 
 message VerifiedSolution {
