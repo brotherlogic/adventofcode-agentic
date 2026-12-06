@@ -36,7 +36,7 @@ const (
 	// DefaultAssignee is the default GitHub assignee applied to puzzle issues.
 	DefaultAssignee = "brotherlogic-automation"
 	// DefaultSolverLabel is the default baton-pass label applied to puzzle issues.
-	DefaultSolverLabel = "seraphine-solver"
+	DefaultSolverLabel = "seraphine-adventofcode-agentic-solve"
 	// DefaultMaxWrongAnswerRetries is the default wrong-answer retry budget per attempt cycle.
 	DefaultMaxWrongAnswerRetries = 5
 	// DefaultMaxRuntimeRetries is the default runtime/timeout retry budget per attempt cycle.
@@ -551,7 +551,7 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 	nowUnix := r.cfg.Now().Unix()
 	id, createErr := r.deps.GitHub.CreateIssue(ctx, github.CreateIssueRequest{
 		Title:     puzzle.FormatIssueTitle(y, d, p),
-		Body:      formatIssueBody(y, d, p),
+		Body:      formatIssueBody(y, d, p, r.cfg.SolverLabel),
 		Labels:    []string{r.cfg.SolverLabel},
 		Assignees: []string{r.cfg.Assignee},
 	})

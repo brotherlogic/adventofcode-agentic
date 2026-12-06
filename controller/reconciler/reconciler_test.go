@@ -390,6 +390,12 @@ func TestConcurrentReconcileAndPostNextProblem(t *testing.T) {
 	if !strings.Contains(iss.Body, "Refs #") {
 		t.Fatalf("Body missing Refs #<N> workflow note: %s", iss.Body)
 	}
+	if !strings.Contains(iss.Body, "`seraphine-adventofcode-agentic-solve`") {
+		t.Fatalf("Body missing default solver label: %s", iss.Body)
+	}
+	if strings.Contains(iss.Body, "`seraphine-solver`") {
+		t.Fatalf("Body unexpectedly contained legacy label: %s", iss.Body)
+	}
 	if strings.Contains(iss.Body, "((()") || strings.Contains(iss.Body, "test-session") {
 		t.Fatalf("Body leaked input or cookie: %s", iss.Body)
 	}
@@ -400,7 +406,7 @@ func TestDriftAdoption(t *testing.T) {
 	env := newTestEnv(t, true)
 	env.seedValidCookie(t)
 
-	// Pre-create an open matching issue without seraphine-solver (already removed by contributor)
+	// Pre-create an open matching issue without DefaultSolverLabel (already removed by contributor)
 	// and verify OpenedAtUnix == 0 falls back to now.Unix().
 	var preID int64
 	env.gh.getFn = func(ctx context.Context, issueNumber int64) (*github.Issue, error) {
@@ -447,13 +453,13 @@ func TestDriftAdoption(t *testing.T) {
 		t.Fatalf("OpenedAtUnix = %d, want fallback %d", resp.GetActiveIssue().GetOpenedAtUnix(), env.clock.Now().Unix())
 	}
 
-	// Ensure no duplicate issue was created and existing labels were preserved (no seraphine-solver re-added).
+	// Ensure no duplicate issue was created and existing labels were preserved (no DefaultSolverLabel re-added).
 	issues, _ := env.gh.ListOpenIssues(ctx)
 	if len(issues) != 1 {
 		t.Fatalf("expected 1 open issue, got %d", len(issues))
 	}
 	if slices.Contains(issues[0].Labels, DefaultSolverLabel) {
-		t.Fatalf("expected seraphine-solver NOT to be re-added on adoption, labels = %v", issues[0].Labels)
+		t.Fatalf("expected %s NOT to be re-added on adoption, labels = %v", DefaultSolverLabel, issues[0].Labels)
 	}
 	if !slices.Contains(issues[0].Labels, "custom-label") {
 		t.Fatalf("expected custom-label preserved, labels = %v", issues[0].Labels)
@@ -560,7 +566,7 @@ func TestTransientAddLabelFailureRecovery(t *testing.T) {
 	}
 	id := stored.GetIssueId()
 
-	// Second tick repairs missing seraphine-solver label without creating a duplicate or invoking solver.
+	// Second tick repairs missing DefaultSolverLabel without creating a duplicate or invoking solver.
 	if err := env.rec.ReconcileOnce(ctx); err != nil {
 		t.Fatalf("ReconcileOnce(repair) error = %v", err)
 	}
@@ -596,7 +602,7 @@ func TestBatonPassAndReadinessGate(t *testing.T) {
 		t.Fatalf("phase = %v, want CODING", st.GetPhase())
 	}
 
-	// Remove seraphine-solver while solver unregistered -> WAITING_FOR_DEPLOY.
+	// Remove DefaultSolverLabel while solver unregistered -> WAITING_FOR_DEPLOY.
 	if err := env.gh.RemoveLabel(ctx, st.GetIssueId(), DefaultSolverLabel); err != nil {
 		t.Fatalf("RemoveLabel() error = %v", err)
 	}
@@ -706,7 +712,7 @@ func TestDryRunDedupThenLiveSubmit(t *testing.T) {
 		t.Fatalf("expected CODING with WrongAnswerRetries=1 Cycle=1 after wrong answer, got %+v", st)
 	}
 
-	// Agent iterates and removes seraphine-solver, but v1 is still deduped by LastTestedVersion == "v1".
+	// Agent iterates and removes DefaultSolverLabel, but v1 is still deduped by LastTestedVersion == "v1".
 	if err := env.gh.RemoveLabel(ctx, id, DefaultSolverLabel); err != nil {
 		t.Fatalf("RemoveLabel(after retry) error = %v", err)
 	}
@@ -1622,7 +1628,7 @@ func TestIndependentMixedBudgetsAndParkAdvance(t *testing.T) {
 			t.Fatalf("final failing ReconcileOnce() error = %v", err)
 		}
 
-		// Issue stays open, labeled stuck + failure:<category>, without seraphine-solver.
+		// Issue stays open, labeled stuck + failure:<category>, without DefaultSolverLabel.
 		p1Iss, err := env.gh.GetIssue(ctx, p1ID)
 		if err != nil {
 			t.Fatalf("GetIssue(p1) error = %v", err)
@@ -1830,7 +1836,7 @@ func TestCrashRecoveryMidRetryAndMidPark(t *testing.T) {
 			t.Fatalf("expected 1 comment and %s label applied, got comments=%d labels=%v", DefaultSolverLabel, len(iss.Comments), iss.Labels)
 		}
 
-		// Simulate second restart with pstore recovered: skips duplicate comment because seraphine-solver is already present, clears pending action!
+		// Simulate second restart with pstore recovered: skips duplicate comment because DefaultSolverLabel is already present, clears pending action!
 		env.st.writeFn = nil
 		restarted2 := env.newReconciler(false)
 		_ = restarted2.Hydrate(ctx)
@@ -2029,7 +2035,7 @@ func TestUnstickPuzzleAndExistingIssueReuse(t *testing.T) {
 			t.Fatalf("ReconcileOnce(solve 2015-2-1) error = %v", err)
 		}
 
-		// Active issue should now be p1ID (2015-1-1) in CODING, cycle 2, with stuck & failure:* stripped and seraphine-solver added.
+		// Active issue should now be p1ID (2015-1-1) in CODING, cycle 2, with stuck & failure:* stripped and DefaultSolverLabel added.
 		st, _, _ = env.rec.Status()
 		if !st.GetHasActive() || st.GetIssueId() != p1ID || st.GetPuzzle().GetDay() != 1 ||
 			st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING || st.GetAttemptCycle() != 2 {
@@ -2156,6 +2162,190 @@ func TestUnstickPuzzleAndExistingIssueReuse(t *testing.T) {
 					t.Fatalf("expected attempts updated to IssueId=%d with preserved history, got %+v", newID, att)
 				}
 			})
+		}
+	})
+}
+
+func TestCreateIssueBodyUsesConfiguredSolverLabel(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, true)
+	env.seedValidCookie(t)
+	rec := env.newReconciler(true, func(c *Config) {
+		c.SolverLabel = "custom-solver"
+	})
+	if err := rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+	resp, err := rec.PostNextProblem(ctx)
+	if err != nil {
+		t.Fatalf("PostNextProblem() error = %v", err)
+	}
+	iss, err := env.gh.GetIssue(ctx, resp.GetActiveIssue().GetIssueId())
+	if err != nil {
+		t.Fatalf("GetIssue() error = %v", err)
+	}
+	if !slices.Contains(iss.Labels, "custom-solver") {
+		t.Fatalf("Labels = %v, want custom-solver", iss.Labels)
+	}
+	if !strings.Contains(iss.Body, "`custom-solver`") {
+		t.Fatalf("Body missing custom solver label: %s", iss.Body)
+	}
+	if strings.Contains(iss.Body, DefaultSolverLabel) || strings.Contains(iss.Body, "seraphine-solver") {
+		t.Fatalf("Body should not contain default/legacy label: %s", iss.Body)
+	}
+}
+
+func TestLegacySolverLabelRollout(t *testing.T) {
+	if DefaultSolverLabel != "seraphine-adventofcode-agentic-solve" {
+		t.Fatalf("DefaultSolverLabel = %q, want %q", DefaultSolverLabel, "seraphine-adventofcode-agentic-solve")
+	}
+
+	ctx := context.Background()
+	setupPart1Solved := func(t *testing.T) *testEnv {
+		t.Helper()
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		if err := env.vault.RecordSolvedStar(ctx, 2015, 1, 1); err != nil {
+			t.Fatalf("RecordSolvedStar(2015, 1, 1) error = %v", err)
+		}
+		env.tracker.Register("v1.0.0", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		return env
+	}
+
+	t.Run("adopted_open_legacy_issue", func(t *testing.T) {
+		env := setupPart1Solved(t)
+		legacyID, err := env.gh.FakeClient.CreateIssue(ctx, github.CreateIssueRequest{
+			Title:     "Solve 2015 Day 1 Part 2",
+			Body:      "legacy issue #78",
+			Labels:    []string{"seraphine-solver"},
+			Assignees: []string{DefaultAssignee},
+		})
+		if err != nil {
+			t.Fatalf("CreateIssue() error = %v", err)
+		}
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		// First tick adopts #78 without creating a duplicate; since (2015,1,2) is absent from capabilities,
+		// and "seraphine-adventofcode-agentic-solve" is absent, it lands in WAITING_FOR_DEPLOY.
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(1) error = %v", err)
+		}
+		openIssues, err := env.gh.ListOpenIssues(ctx)
+		if err != nil {
+			t.Fatalf("ListOpenIssues() error = %v", err)
+		}
+		if len(openIssues) != 1 || openIssues[0].Number != legacyID {
+			t.Fatalf("openIssues = %+v, want single legacy issue %d", openIssues, legacyID)
+		}
+		st, _, _ := env.rec.Status()
+		if !st.GetHasActive() || st.GetIssueId() != legacyID || st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY {
+			t.Fatalf("status after adoption = %+v, want issue %d in WAITING_FOR_DEPLOY", st, legacyID)
+		}
+		if len(env.solver.SolveCalls()) != 0 || len(env.aoc.Submissions()) != 0 {
+			t.Fatalf("expected 0 solve calls and 0 AoC submissions")
+		}
+
+		// Second tick while capability is still absent remains safely in WAITING_FOR_DEPLOY with no duplicate issue.
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(2) error = %v", err)
+		}
+		openIssues, _ = env.gh.ListOpenIssues(ctx)
+		if len(openIssues) != 1 {
+			t.Fatalf("expected still 1 open issue, got %d", len(openIssues))
+		}
+		st, _, _ = env.rec.Status()
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY {
+			t.Fatalf("phase on second tick = %v, want WAITING_FOR_DEPLOY", st.GetPhase())
+		}
+		if len(env.solver.SolveCalls()) != 0 {
+			t.Fatalf("expected 0 solve calls while waiting for deploy")
+		}
+
+		// Manually relabel from legacy "seraphine-solver" to "seraphine-adventofcode-agentic-solve".
+		if err := env.gh.RemoveLabel(ctx, legacyID, "seraphine-solver"); err != nil {
+			t.Fatalf("RemoveLabel() error = %v", err)
+		}
+		if err := env.gh.AddLabel(ctx, legacyID, "seraphine-adventofcode-agentic-solve"); err != nil {
+			t.Fatalf("AddLabel() error = %v", err)
+		}
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(relabeled) error = %v", err)
+		}
+		openIssues, _ = env.gh.ListOpenIssues(ctx)
+		if len(openIssues) != 1 {
+			t.Fatalf("expected 1 open issue after relabel, got %d", len(openIssues))
+		}
+		st, _, _ = env.rec.Status()
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING {
+			t.Fatalf("phase after relabel = %v, want CODING", st.GetPhase())
+		}
+		if len(env.solver.SolveCalls()) != 0 {
+			t.Fatalf("expected 0 solve calls while in CODING")
+		}
+	})
+
+	t.Run("persisted_active_legacy_issue", func(t *testing.T) {
+		env := setupPart1Solved(t)
+		legacyID, err := env.gh.FakeClient.CreateIssue(ctx, github.CreateIssueRequest{
+			Title:     "Solve 2015 Day 1 Part 2",
+			Body:      "legacy issue #78",
+			Labels:    []string{"seraphine-solver"},
+			Assignees: []string{DefaultAssignee},
+		})
+		if err != nil {
+			t.Fatalf("CreateIssue() error = %v", err)
+		}
+		raw, err := proto.Marshal(&pb.StoredActiveIssue{
+			IssueId:       legacyID,
+			Puzzle:        &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2},
+			OpenedAtUnix:  env.clock.Now().Unix(),
+			Phase:         pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+			UpdatedAtUnix: env.clock.Now().Unix(),
+		})
+		if err != nil {
+			t.Fatalf("Marshal() error = %v", err)
+		}
+		if err := env.st.Write(ctx, vault.KeyActiveIssue, raw); err != nil {
+			t.Fatalf("Write(KeyActiveIssue) error = %v", err)
+		}
+
+		restarted := env.newReconciler(false)
+		if err := restarted.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		if err := restarted.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(initial) error = %v", err)
+		}
+		openIssues, _ := env.gh.ListOpenIssues(ctx)
+		if len(openIssues) != 1 || openIssues[0].Number != legacyID {
+			t.Fatalf("openIssues = %+v, want single legacy issue %d", openIssues, legacyID)
+		}
+		st, _, _ := restarted.Status()
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY {
+			t.Fatalf("phase = %v, want WAITING_FOR_DEPLOY", st.GetPhase())
+		}
+		if len(env.solver.SolveCalls()) != 0 {
+			t.Fatalf("expected 0 solve calls while waiting for deploy")
+		}
+
+		if err := env.gh.RemoveLabel(ctx, legacyID, "seraphine-solver"); err != nil {
+			t.Fatalf("RemoveLabel() error = %v", err)
+		}
+		if err := env.gh.AddLabel(ctx, legacyID, "seraphine-adventofcode-agentic-solve"); err != nil {
+			t.Fatalf("AddLabel() error = %v", err)
+		}
+		if err := restarted.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(relabeled) error = %v", err)
+		}
+		st, _, _ = restarted.Status()
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING {
+			t.Fatalf("phase after relabel = %v, want CODING", st.GetPhase())
+		}
+		if len(env.solver.SolveCalls()) != 0 {
+			t.Fatalf("expected 0 solve calls while in CODING")
 		}
 	})
 }
