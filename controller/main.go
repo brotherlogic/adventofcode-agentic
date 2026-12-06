@@ -50,6 +50,7 @@ type config struct {
 	reconcileInterval     time.Duration
 	maxWrongAnswerRetries int
 	maxRuntimeRetries     int
+	solverLabel           string
 }
 
 func parseConfig(args []string) (config, error) {
@@ -71,6 +72,7 @@ func parseConfig(args []string) (config, error) {
 	fs.DurationVar(&cfg.reconcileInterval, "reconcile-interval", reconciler.DefaultReconcileInterval, "Interval between periodic puzzle reconciliation ticks")
 	fs.IntVar(&cfg.maxWrongAnswerRetries, "max-wrong-answer-retries", reconciler.DefaultMaxWrongAnswerRetries, "Maximum wrong-answer retries before parking a puzzle as stuck")
 	fs.IntVar(&cfg.maxRuntimeRetries, "max-runtime-retries", reconciler.DefaultMaxRuntimeRetries, "Maximum runtime/timeout retries before parking a puzzle as stuck")
+	fs.StringVar(&cfg.solverLabel, "solver-label", reconciler.DefaultSolverLabel, "GitHub label used for solver baton-pass")
 
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
@@ -119,6 +121,9 @@ func parseConfig(args []string) (config, error) {
 	}
 	if cfg.maxRuntimeRetries <= 0 {
 		return config{}, errors.New("--max-runtime-retries must be positive")
+	}
+	if strings.TrimSpace(cfg.solverLabel) == "" {
+		return config{}, errors.New("--solver-label must not be empty")
 	}
 	return cfg, nil
 }
@@ -183,6 +188,7 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 		DryRunSubmit:          cfg.dryRunSubmit,
 		ReconcileInterval:     cfg.reconcileInterval,
 		SolveTimeout:          cfg.solveTimeout,
+		SolverLabel:           cfg.solverLabel,
 		MaxWrongAnswerRetries: cfg.maxWrongAnswerRetries,
 		MaxRuntimeRetries:     cfg.maxRuntimeRetries,
 		Recorder:              recorder,
@@ -323,8 +329,8 @@ func main() {
 	defer stop()
 
 	onReady := func(grpcAddr, metricsAddr string) {
-		log.Printf("controller starting (version=%s, grpc=%s, metrics=%s, solver=%s, dry_run=%t, reconcile_interval=%s)",
-			version.Get(), grpcAddr, metricsAddr, cfg.solverAddr, cfg.dryRunSubmit, cfg.reconcileInterval)
+		log.Printf("controller starting (version=%s, grpc=%s, metrics=%s, solver=%s, dry_run=%t, reconcile_interval=%s, solver_label=%s)",
+			version.Get(), grpcAddr, metricsAddr, cfg.solverAddr, cfg.dryRunSubmit, cfg.reconcileInterval, cfg.solverLabel)
 	}
 	if err := run(ctx, cfg, onReady); err != nil {
 		log.Fatalf("controller exited with error: %v", err)

@@ -145,7 +145,7 @@ func TestGithubridgeLazyDialAndMethods(t *testing.T) {
 	id, err := adapter.CreateIssue(ctx, CreateIssueRequest{
 		Title:  "Solve 2015 Day 1 Part 1",
 		Body:   "Spec",
-		Labels: []string{"seraphine-solver"},
+		Labels: []string{"seraphine-adventofcode-agentic-solve"},
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue failed: %v", err)
@@ -156,7 +156,7 @@ func TestGithubridgeLazyDialAndMethods(t *testing.T) {
 	if err := adapter.AddLabel(ctx, id, "retry"); err != nil {
 		t.Fatalf("AddLabel failed: %v", err)
 	}
-	if err := adapter.RemoveLabel(ctx, id, "seraphine-solver"); err != nil {
+	if err := adapter.RemoveLabel(ctx, id, "seraphine-adventofcode-agentic-solve"); err != nil {
 		t.Fatalf("RemoveLabel failed: %v", err)
 	}
 
@@ -203,7 +203,7 @@ func TestGithubridgeCreateIssueAssigneesNoOp(t *testing.T) {
 	id, err := adapter.CreateIssue(ctx, CreateIssueRequest{
 		Title:     "Solve 2015 Day 1 Part 1",
 		Body:      "Metadata only",
-		Labels:    []string{"seraphine-solver"},
+		Labels:    []string{"seraphine-adventofcode-agentic-solve"},
 		Assignees: []string{"brotherlogic-automation"},
 	})
 	if err != nil {
@@ -220,8 +220,8 @@ func TestGithubridgeCreateIssueAssigneesNoOp(t *testing.T) {
 	if iss.Title != "Solve 2015 Day 1 Part 1" || iss.State != IssueStateOpen {
 		t.Fatalf("GetIssue = %+v, want open issue with expected title", iss)
 	}
-	if !reflect.DeepEqual(iss.Labels, []string{"seraphine-solver"}) {
-		t.Fatalf("Labels = %v, want [seraphine-solver]", iss.Labels)
+	if !reflect.DeepEqual(iss.Labels, []string{"seraphine-adventofcode-agentic-solve"}) {
+		t.Fatalf("Labels = %v, want [seraphine-adventofcode-agentic-solve]", iss.Labels)
 	}
 }
 
@@ -236,7 +236,7 @@ func TestGithubridgeCreateIssuePartialAddLabelFailure(t *testing.T) {
 	id, err := adapter.CreateIssue(ctx, CreateIssueRequest{
 		Title:     "Solve 2015 Day 1 Part 1",
 		Body:      "Metadata only",
-		Labels:    []string{"seraphine-solver"},
+		Labels:    []string{"seraphine-adventofcode-agentic-solve"},
 		Assignees: []string{"brotherlogic-automation"},
 	})
 	if err == nil {
@@ -261,14 +261,14 @@ func TestGithubridgeCreateIssuePartialAddLabelFailure(t *testing.T) {
 	if len(iss.Labels) != 0 {
 		t.Fatalf("Labels = %v, want empty before retry", iss.Labels)
 	}
-	if err := adapter.AddLabel(ctx, id, "seraphine-solver"); err != nil {
+	if err := adapter.AddLabel(ctx, id, "seraphine-adventofcode-agentic-solve"); err != nil {
 		t.Fatalf("retry AddLabel failed: %v", err)
 	}
 	iss, err = adapter.GetIssue(ctx, id)
 	if err != nil {
 		t.Fatalf("GetIssue after retry AddLabel failed: %v", err)
 	}
-	if !reflect.DeepEqual(iss.Labels, []string{"seraphine-solver"}) {
-		t.Fatalf("Labels after retry = %v, want [seraphine-solver]", iss.Labels)
+	if !reflect.DeepEqual(iss.Labels, []string{"seraphine-adventofcode-agentic-solve"}) {
+		t.Fatalf("Labels after retry = %v, want [seraphine-adventofcode-agentic-solve]", iss.Labels)
 	}
 }
