@@ -275,8 +275,9 @@ func (f *fakeAoCMetricsProvider) Set(snap AoCMetricsSnapshot) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.snap = AoCMetricsSnapshot{
-		SessionValid: snap.SessionValid,
-		YearStars:    maps.Clone(snap.YearStars),
+		SessionValid:  snap.SessionValid,
+		YearStars:     maps.Clone(snap.YearStars),
+		StuckByReason: maps.Clone(snap.StuckByReason),
 	}
 }
 
@@ -284,8 +285,9 @@ func (f *fakeAoCMetricsProvider) AoCMetricsSnapshot() AoCMetricsSnapshot {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	return AoCMetricsSnapshot{
-		SessionValid: f.snap.SessionValid,
-		YearStars:    maps.Clone(f.snap.YearStars),
+		SessionValid:  f.snap.SessionValid,
+		YearStars:     maps.Clone(f.snap.YearStars),
+		StuckByReason: maps.Clone(f.snap.StuckByReason),
 	}
 }
 
@@ -324,6 +326,9 @@ func TestCollector_AoCMetrics_NilProvider(t *testing.T) {
 			assertSingleGauge(t, families, "aoc_agentic_session_valid", 0)
 			if mf := findMetricFamily(t, families, "aoc_agentic_stars_total"); mf != nil {
 				t.Fatalf("expected no aoc_agentic_stars_total series when nil provider, got %v", mf.GetMetric())
+			}
+			if mf := findMetricFamily(t, families, "aoc_agentic_puzzles_stuck_total"); mf != nil {
+				t.Fatalf("expected no aoc_agentic_puzzles_stuck_total series when nil provider, got %v", mf.GetMetric())
 			}
 		})
 	}
@@ -405,6 +410,118 @@ aoc_agentic_stars_total{year="2015"} 44
 	}
 }
 
+func TestCollector_PuzzlesStuck_DeterministicOrderAndNoStaleSeries(t *testing.T) {
+	clk := newTestClock(time.Unix(1700000000, 0).UTC())
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, clk.Now)
+	provider := &fakeAoCMetricsProvider{}
+	provider.Set(AoCMetricsSnapshot{
+		SessionValid: true,
+		StuckByReason: map[string]int32{
+			"timeout":          2,
+			"runtime_error":    1,
+			"wrong_answer":     3,
+			"duplicate_answer": 1,
+			"ignored_zero":     0,
+			"ignored_neg":      -2,
+			"":                 1,
+			"   ":              2,
+		},
+	})
+
+	collector := NewCollector(tracker, "v1.0.0", WithAoCMetricsProvider(provider))
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(collector); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather() error = %v", err)
+	}
+	mf := findMetricFamily(t, families, "aoc_agentic_puzzles_stuck_total")
+	if mf == nil {
+		t.Fatalf("expected aoc_agentic_puzzles_stuck_total metric family")
+	}
+
+	wantOrder := []struct {
+		reason string
+		count  float64
+	}{
+		{reason: "duplicate_answer", count: 1},
+		{reason: "runtime_error", count: 1},
+		{reason: "timeout", count: 2},
+		{reason: "unknown", count: 3},
+		{reason: "wrong_answer", count: 3},
+	}
+	if len(mf.GetMetric()) != len(wantOrder) {
+		t.Fatalf("expected %d aoc_agentic_puzzles_stuck_total series, got %d (%v)", len(wantOrder), len(mf.GetMetric()), mf.GetMetric())
+	}
+	for i, w := range wantOrder {
+		m := mf.GetMetric()[i]
+		if len(m.GetLabel()) != 1 || m.GetLabel()[0].GetName() != "reason" || m.GetLabel()[0].GetValue() != w.reason {
+			t.Fatalf("series[%d] labels = %v, want reason=%q", i, m.GetLabel(), w.reason)
+		}
+		if got := m.GetGauge().GetValue(); got != w.count {
+			t.Fatalf("series[%d] reason=%q value = %v, want %v", i, w.reason, got, w.count)
+		}
+	}
+
+	// Colliding blank key and explicit "unknown" key must aggregate cleanly without duplicate-series errors.
+	provider.Set(AoCMetricsSnapshot{
+		SessionValid: true,
+		StuckByReason: map[string]int32{
+			"":        1,
+			"unknown": 2,
+		},
+	})
+	expectedUnknown := fmt.Sprintf(`
+# HELP %s %s
+# TYPE %s gauge
+aoc_agentic_puzzles_stuck_total{reason="unknown"} 3
+`, "aoc_agentic_puzzles_stuck_total", mf.GetHelp(), "aoc_agentic_puzzles_stuck_total")
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(expectedUnknown), "aoc_agentic_puzzles_stuck_total"); err != nil {
+		t.Fatalf("GatherAndCompare(colliding unknown) error = %v", err)
+	}
+
+	// Simulate UnstickPuzzle removing "timeout" and "unknown": no stale series remain.
+	provider.Set(AoCMetricsSnapshot{
+		SessionValid: true,
+		StuckByReason: map[string]int32{
+			"duplicate_answer": 1,
+			"runtime_error":    1,
+			"wrong_answer":     3,
+		},
+	})
+	expectedUnstuck := fmt.Sprintf(`
+# HELP %s %s
+# TYPE %s gauge
+aoc_agentic_puzzles_stuck_total{reason="duplicate_answer"} 1
+aoc_agentic_puzzles_stuck_total{reason="runtime_error"} 1
+aoc_agentic_puzzles_stuck_total{reason="wrong_answer"} 3
+`, "aoc_agentic_puzzles_stuck_total", mf.GetHelp(), "aoc_agentic_puzzles_stuck_total")
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(expectedUnstuck), "aoc_agentic_puzzles_stuck_total"); err != nil {
+		t.Fatalf("GatherAndCompare(after unstick) error = %v", err)
+	}
+
+	// Zero stuck puzzles (empty map and non-positive-only map) emits no series.
+	for _, zeroSnap := range []map[string]int32{
+		{},
+		{"timeout": 0, "wrong_answer": -1},
+	} {
+		provider.Set(AoCMetricsSnapshot{
+			SessionValid:  true,
+			StuckByReason: zeroSnap,
+		})
+		zeroFamilies, err := reg.Gather()
+		if err != nil {
+			t.Fatalf("Gather(zero stuck %v) error = %v", zeroSnap, err)
+		}
+		if gotMF := findMetricFamily(t, zeroFamilies, "aoc_agentic_puzzles_stuck_total"); gotMF != nil {
+			t.Fatalf("expected no aoc_agentic_puzzles_stuck_total series for %v, got %v", zeroSnap, gotMF.GetMetric())
+		}
+	}
+}
+
 func TestCollector_AoCMetrics_ConcurrentScrapes(t *testing.T) {
 	clk := newTestClock(time.Unix(1700000000, 0).UTC())
 	tracker := state.NewTracker(state.DefaultStalenessThreshold, clk.Now)
@@ -430,6 +547,10 @@ func TestCollector_AoCMetrics_ConcurrentScrapes(t *testing.T) {
 						YearStars: map[int32]int32{
 							2015: int32(i),
 							2024: int32(id),
+						},
+						StuckByReason: map[string]int32{
+							"timeout":      int32(i % 3),
+							"wrong_answer": int32((id + i) % 4),
 						},
 					})
 				} else {
