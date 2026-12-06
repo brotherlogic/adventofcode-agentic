@@ -195,15 +195,15 @@ Hardened public-repo automerge guardrails, network-isolated Super Solver, and co
 - [ ] Controller & Repo alignment (`brotherlogic/adventofcode-agentic`):
   - Update `reconciler.DefaultSolverLabel` to `seraphine-adventofcode-agentic-solve`, parameterize issue body templates, expose the Controller `--solver-label` CLI flag, and create the `seraphine-adventofcode-agentic-solve` GitHub label.
   - Install `aocctl` onto `$PATH` in `postCreate.sh` (`go install ./cmd/aocctl`, alongside `AOCCTL_ADDR` in `.devcontainer/devcontainer.json`) so devcontainer workflow sessions can invoke `aocctl spec` directly.
-- [ ] Cross-repo `brotherlogic/seraphine` integration (filed as dedicated issues):
-  - Add `.agent/workflows/seraphine-adventofcode-agentic-solve.md` (with symlink `.agent/workflows/seraphine-adventofcode-agentic-solve`), register it in `ISSUES.md`, and add workflow test coverage in `internal/workflow/workflow_test.go`, codifying:
+- [ ] Cross-repo `brotherlogic/seraphine` integration (tracked in [brotherlogic/seraphine#271](https://github.com/brotherlogic/seraphine/issues/271) and [brotherlogic/seraphine#272](https://github.com/brotherlogic/seraphine/issues/272)):
+  - Add `.agent/workflows/seraphine-adventofcode-agentic-solve.md` (with symlink `.agent/workflows/seraphine-adventofcode-agentic-solve`), register it in `ISSUES.md`, and add workflow test coverage in `internal/workflow/workflow_test.go` ([brotherlogic/seraphine#271](https://github.com/brotherlogic/seraphine/issues/271)), codifying:
     1. Trusted-owner/Controller issue verification, eligibility checks (open, not `stuck`, valid title), and reading full issue comment history (including prior diagnostics, rejected answers, and numeric bounds).
     2. Fetching puzzle prose strictly via `aocctl spec --year <Y> --day <D> --part <P>` (with `go run ./cmd/aocctl` fallback; strictly blind to real input).
     3. Checking for existing open solver PRs to prevent duplicates, then strict TDD strictly within `solver/puzzles/y<YYYY>/day<DD>.go`, `day<DD>_test.go`, and `solver/puzzles/all.go` (`^solver/puzzles/.+\.go$`, verified with `go vet ./...` and `go test -race ./...`).
     4. Pushing a `solver/...` branch and opening a PR using **`Refs #<ISSUE_NUMBER>`** (explicitly **never** `Closes #<ISSUE_NUMBER>`).
     5. Monitoring GitHub-hosted CI (`validate-pr`, `test`, `automerge`) in-session and fixing any test/lint/guardrail failures until automerge lands on `main`.
     6. Removing the `seraphine-adventofcode-agentic-solve` label as the **very final step** and terminating immediately.
-  - Add a Seraphine ruleset exemption in `brotherlogic/seraphine` (`internal/server/server.go` `runSync`) so `brotherlogic/adventofcode-agentic` retains its `required_approving_review_count: 0` ruleset and custom hands-free `ubuntu-latest` CI workflows (`validate-pr.yml`, `automerge.yml`).
+  - Add a Seraphine ruleset exemption in `brotherlogic/seraphine` (`internal/server/server.go` `runSync`) so `brotherlogic/adventofcode-agentic` retains its `required_approving_review_count: 0` ruleset and custom hands-free `ubuntu-latest` CI workflows (`validate-pr.yml`, `automerge.yml`) ([brotherlogic/seraphine#272](https://github.com/brotherlogic/seraphine/issues/272)).
 
 ### Deliverable
 `seraphine-adventofcode-agentic-solve` running live against `brotherlogic/adventofcode-agentic` and autonomously solving the already-open `Solve 2015 Day 1 Part 2` issue (#78, once relabeled).
