@@ -13,11 +13,13 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
 	"github.com/brotherlogic/adventofcode-agentic/controller/github"
 	"github.com/brotherlogic/adventofcode-agentic/controller/reconciler"
 	"github.com/brotherlogic/adventofcode-agentic/controller/store"
+	"github.com/brotherlogic/adventofcode-agentic/controller/vault"
 	pb "github.com/brotherlogic/adventofcode-agentic/proto"
 )
 
@@ -68,6 +70,18 @@ func TestParseConfigDefaults(t *testing.T) {
 	if cfg.reconcileInterval != reconciler.DefaultReconcileInterval {
 		t.Fatalf("reconcileInterval = %v, want %v", cfg.reconcileInterval, reconciler.DefaultReconcileInterval)
 	}
+	if cfg.maxWrongAnswerRetries != reconciler.DefaultMaxWrongAnswerRetries {
+		t.Fatalf("maxWrongAnswerRetries = %d, want %d", cfg.maxWrongAnswerRetries, reconciler.DefaultMaxWrongAnswerRetries)
+	}
+	if cfg.maxWrongAnswerRetries != 5 {
+		t.Fatalf("maxWrongAnswerRetries = %d, want 5", cfg.maxWrongAnswerRetries)
+	}
+	if cfg.maxRuntimeRetries != reconciler.DefaultMaxRuntimeRetries {
+		t.Fatalf("maxRuntimeRetries = %d, want %d", cfg.maxRuntimeRetries, reconciler.DefaultMaxRuntimeRetries)
+	}
+	if cfg.maxRuntimeRetries != 3 {
+		t.Fatalf("maxRuntimeRetries = %d, want 3", cfg.maxRuntimeRetries)
+	}
 }
 
 func TestParseConfigValidation(t *testing.T) {
@@ -80,6 +94,8 @@ func TestParseConfigValidation(t *testing.T) {
 		"--github-caller=mycaller",
 		"--dry-run-submit=false",
 		"--reconcile-interval=5s",
+		"--max-wrong-answer-retries=7",
+		"--max-runtime-retries=4",
 	})
 	if err != nil {
 		t.Fatalf("parseConfig(valid overrides) error = %v", err)
@@ -87,7 +103,8 @@ func TestParseConfigValidation(t *testing.T) {
 	if cfg.aocBaseURL != "http://127.0.0.1:8888" || cfg.aocContact != "ops@example.com" ||
 		cfg.aocMinInterval != 2*time.Second || cfg.githubOwner != "myorg" ||
 		cfg.githubRepo != "myrepo" || cfg.githubCaller != "mycaller" ||
-		cfg.dryRunSubmit || cfg.reconcileInterval != 5*time.Second {
+		cfg.dryRunSubmit || cfg.reconcileInterval != 5*time.Second ||
+		cfg.maxWrongAnswerRetries != 7 || cfg.maxRuntimeRetries != 4 {
 		t.Fatalf("unexpected overridden config: %+v", cfg)
 	}
 
@@ -101,6 +118,10 @@ func TestParseConfigValidation(t *testing.T) {
 		{"--github-caller="},
 		{"--reconcile-interval=0s"},
 		{"--reconcile-interval=-1s"},
+		{"--max-wrong-answer-retries=0"},
+		{"--max-wrong-answer-retries=-1"},
+		{"--max-runtime-retries=0"},
+		{"--max-runtime-retries=-2"},
 	}
 	for _, args := range badArgs {
 		if _, err := parseConfig(args); err == nil {
@@ -464,11 +485,105 @@ func TestRun_ReconcilerLifecycleAndGracefulShutdown(t *testing.T) {
 		t.Fatalf("PostNextProblem() err = %v, want FailedPrecondition (session unconfigured)", err)
 	}
 
+	_, err = client.UnstickPuzzle(callCtx, &pb.UnstickPuzzleRequest{
+		Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+	})
+	st, ok = status.FromError(err)
+	if !ok || st.Code() != codes.FailedPrecondition {
+		_ = conn.Close()
+		t.Fatalf("UnstickPuzzle() err = %v, want FailedPrecondition (not stuck)", err)
+	}
+
 	_ = conn.Close()
 	httpClient.CloseIdleConnections()
 
 	// Allow periodic reconciler ticks to execute under -race before canceling.
 	time.Sleep(60 * time.Millisecond)
+
+	cancel()
+	select {
+	case runErr := <-errCh:
+		if runErr != nil {
+			t.Fatalf("runWithDeps() returned error on shutdown: %v", runErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for graceful shutdown")
+	}
+}
+
+func TestRunWithDeps_PassesRetryBudgetsToReconciler(t *testing.T) {
+	cfg, err := parseConfig([]string{
+		"--grpc-addr=127.0.0.1:0",
+		"--metrics-addr=127.0.0.1:0",
+		"--solver-addr=127.0.0.1:1",
+		"--reconcile-interval=1h",
+		"--max-wrong-answer-retries=7",
+		"--max-runtime-retries=4",
+	})
+	if err != nil {
+		t.Fatalf("parseConfig() error = %v", err)
+	}
+
+	st := store.NewMemoryStore()
+	activeBytes, err := proto.Marshal(&pb.StoredActiveIssue{
+		IssueId:      42,
+		Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+		Phase:        pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+		OpenedAtUnix: time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatalf("proto.Marshal() error = %v", err)
+	}
+	if err := st.Write(context.Background(), vault.KeyActiveIssue, activeBytes); err != nil {
+		t.Fatalf("st.Write() error = %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	type addrs struct {
+		grpc    string
+		metrics string
+	}
+	readyCh := make(chan addrs, 1)
+	errCh := make(chan error, 1)
+
+	go func() {
+		errCh <- runWithDeps(ctx, cfg, runDeps{
+			store:          st,
+			gh:             github.NewFakeClient(),
+			hydrateTimeout: time.Second,
+		}, func(grpcAddr, metricsAddr string) {
+			readyCh <- addrs{grpc: grpcAddr, metrics: metricsAddr}
+		})
+	}()
+
+	var bound addrs
+	select {
+	case bound = <-readyCh:
+	case runErr := <-errCh:
+		t.Fatalf("runWithDeps() exited prematurely: %v", runErr)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for controller startup")
+	}
+
+	conn, err := grpc.NewClient(bound.grpc, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc.NewClient() error = %v", err)
+	}
+	client := pb.NewControllerServiceClient(conn)
+	callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer callCancel()
+
+	resp, err := client.GetStatus(callCtx, &pb.GetStatusRequest{})
+	_ = conn.Close()
+	if err != nil {
+		t.Fatalf("GetStatus() error = %v", err)
+	}
+	ai := resp.GetActiveIssue()
+	if !ai.GetHasActive() || ai.GetMaxWrongAnswerRetries() != 7 || ai.GetMaxRuntimeRetries() != 4 {
+		t.Fatalf("ActiveIssue = %+v, want HasActive=true MaxWrongAnswerRetries=7 MaxRuntimeRetries=4", ai)
+	}
 
 	cancel()
 	select {
