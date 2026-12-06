@@ -1,6 +1,6 @@
 # Advent of Code Agentic — System Architecture
 
-> **Purpose:** High-level architecture for `brotherlogic/adventofcode-agentic` — a hands-free, purely agentic system that discovers unsolved Advent of Code puzzles, dispatches them through a GitHub-driven coding loop (`seraphine-solver`), builds and deploys solutions into a unified Go Super Solver, validates answers against Advent of Code, and iterates automatically on failures.
+> **Purpose:** High-level architecture for `brotherlogic/adventofcode-agentic` — a hands-free, purely agentic system that discovers unsolved Advent of Code puzzles, dispatches them through a GitHub-driven coding loop (`seraphine-adventofcode-agentic-solve`), builds and deploys solutions into a unified Go Super Solver, validates answers against Advent of Code, and iterates automatically on failures.
 
 ---
 
@@ -9,7 +9,7 @@
 Every component in this system upholds the following invariants:
 
 1. **Public Repo, Private AoC Assets (Copyright Compliance):** `brotherlogic/adventofcode-agentic` is a **public** repository. Full AoC puzzle prose and real puzzle inputs are **never** committed to git or posted to public GitHub issues. Issues contain only metadata (e.g., `Solve 2015 Day 1 Part 1`) and structured validation feedback.
-2. **Strictly Blind Coding Agent:** The coding agent (`seraphine-solver`) sees **only** the puzzle specification (including sample inputs/outputs) served privately by the Controller. Real puzzle inputs are owned exclusively by the Controller and only ever passed to the deployed Super Solver at runtime.
+2. **Strictly Blind Coding Agent:** The coding agent (`seraphine-adventofcode-agentic-solve`) sees **only** the puzzle specification (including sample inputs/outputs) served privately by the Controller. Real puzzle inputs are owned exclusively by the Controller and only ever passed to the deployed Super Solver at runtime.
 3. **Dedicated AoC Account:** All AoC interactions run against a dedicated `brotherlogic-automation` AoC account, completely isolated from personal hand-solved progress.
 4. **24-Hour Release Buffer:** The Controller never selects or fetches the current day's puzzle during December. A day is only eligible once at least **24 hours** have elapsed since its release in `America/New_York` time (`day < current_est_day` in the current December).
 5. **Single Active Puzzle, Oldest-First:** At most **one** puzzle issue is actively being worked on at a time, progressing oldest-first (`2015 Day 1 Part 1 → Part 2 → Day 2 ... → present`). This prevents PR merge conflicts, respects AoC's account-wide submission cooldowns, and tests the pipeline on simpler early years first.
@@ -42,7 +42,7 @@ flowchart TB
         end
 
         subgraph SeraphineSys["Existing Seraphine Infrastructure"]
-            SERA["Seraphine + Devcontainer Manager<br/>(seraphine-solver skill)"]
+            SERA["Seraphine + Devcontainer Manager<br/>(seraphine-adventofcode-agentic-solve workflow)"]
             CLI["aocctl CLI<br/>(spec / cookie / status)"]
         end
     end
@@ -55,7 +55,7 @@ flowchart TB
     PROM -->|"Scrape /metrics"| CTRL
 
     GHB <-->|"GitHub API"| GH
-    SERA <-->|"Watch seraphine-solver issues & push PRs"| GH
+    SERA <-->|"Watch seraphine-adventofcode-agentic-solve issues & push PRs"| GH
     SERA -->|"Run aocctl spec"| CLI
     CLI -->|"Private gRPC GetPuzzleSpec"| CTRL
 
@@ -96,9 +96,9 @@ A single long-running Go Kubernetes Deployment that consolidates the hub and fin
   - Deduplicates candidate answers against prior failed attempts stored in `pstore` so the Controller **never** submits the exact same wrong answer twice.
 - **GitHub Issue & Baton-Pass Orchestration (`PostNextProblem` & Reconciler):**
   - Runs `PostNextProblem` when no active puzzle issue is open to select the oldest eligible unsolved `(year, day, part)` that is not marked `stuck`.
-  - Creates a metadata-only GitHub issue (`Solve <Year> Day <Day> Part <Part>`), assigns `brotherlogic-automation`, and applies the `seraphine-solver` label.
+  - Creates a metadata-only GitHub issue (`Solve <Year> Day <Day> Part <Part>`), assigns `brotherlogic-automation`, and applies the `seraphine-adventofcode-agentic-solve` label.
   - Tracks the Super Solver's reported `build_version` and implemented `(year, day, part)` capabilities so it only invokes `Solve` once a newly merged PR has actually rolled out via Flux.
-  - Owns posting structured failure diagnostics, re-applying `seraphine-solver` for retries, parking `stuck` issues after max attempts, and closing issues once AoC confirms the answer.
+  - Owns posting structured failure diagnostics, re-applying `seraphine-adventofcode-agentic-solve` for retries, parking `stuck` issues after max attempts, and closing issues once AoC confirms the answer.
 - **Session Cookie Circuit Breaker:**
   - On detecting an expired/invalid AoC session cookie (`AUTH_EXPIRED`), immediately pauses all outbound AoC HTTP calls, sets Prometheus gauge `aoc_session_valid=0`, and opens a single operational GitHub issue (`Refresh AoC session cookie`, with **no** `seraphine-*` label).
   - Accepting a fresh cookie via `SetCookie` validates it against AoC, resets the circuit breaker (`aoc_session_valid=1`), and automatically closes the operational alert issue.
@@ -107,7 +107,7 @@ A single long-running Go Kubernetes Deployment that consolidates the hub and fin
 
 ```protobuf
 service ControllerService {
-  // Used by seraphine-solver (via aocctl) — returns puzzle prose ONLY, never real input.
+  // Used by seraphine-adventofcode-agentic-solve (via aocctl) — returns puzzle prose ONLY, never real input.
   rpc GetPuzzleSpec(GetPuzzleSpecRequest) returns (GetPuzzleSpecResponse);
 
   // Used by Super Solver heartbeat/startup to advertise build SHA & implemented puzzles.
@@ -145,12 +145,12 @@ A single long-running Go Kubernetes Deployment capable of solving any `(year, da
 
 ---
 
-### 3.3 Seraphine Coding Agent (`seraphine-solver`)
+### 3.3 Seraphine Coding Agent (`seraphine-adventofcode-agentic-solve`)
 
-Reuses the existing `seraphine` + `devcontainer-manager` infrastructure by adding a dedicated `seraphine-solver` workflow/skill tailored to AoC puzzle solving.
+Reuses the existing `seraphine` + `devcontainer-manager` infrastructure by adding a dedicated `seraphine-adventofcode-agentic-solve` workflow tailored to AoC puzzle solving.
 
 - **Trigger & Scope:**
-  - Triggered when an issue in `brotherlogic/adventofcode-agentic` is assigned to `brotherlogic-automation`, authored by the trusted owner/Controller account, and labeled `seraphine-solver`.
+  - Triggered when an issue in `brotherlogic/adventofcode-agentic` is assigned to `brotherlogic-automation`, authored by the trusted owner/Controller account, and labeled `seraphine-adventofcode-agentic-solve`.
   - Runs inside a homelab devcontainer with private network access to the Controller's internal gRPC endpoint.
 - **Solving Protocol:**
   1. Reads the GitHub issue title and full comment history (including any prior attempt diagnostics, observed `TOO_HIGH`/`TOO_LOW` bounds, or timeout errors).
@@ -160,15 +160,15 @@ Reuses the existing `seraphine` + `devcontainer-manager` infrastructure by addin
   5. Edits **only** files under `solver/puzzles/...` (enforced by CI guardrails).
   6. Creates a branch and opens a PR with **`Refs #<ISSUE_NUMBER>`** (explicitly **not** `Closes #<ISSUE_NUMBER>` so the issue stays open for live AoC verification).
   7. Monitors GitHub-hosted CI checks in-session, fixing any lint/test/build failures until CI is green and hands-free automerge merges the PR to `main`.
-  8. **Final Step (Seraphine Termination Rule):** Removes the `seraphine-solver` label from the issue and terminates immediately, handing control back to the Controller.
+  8. **Final Step (Seraphine Termination Rule):** Removes the `seraphine-adventofcode-agentic-solve` label from the issue and terminates immediately, handing control back to the Controller.
 
 ---
 
 ### 3.4 Operator & Agent CLI (`cmd/aocctl`)
 
-A thin Go CLI living in this repo used by both `seraphine-solver` and the human operator:
+A thin Go CLI living in this repo used by both `seraphine-adventofcode-agentic-solve` and the human operator:
 
-- `aocctl spec --year Y --day D --part P` — Fetch cached puzzle prose from the Controller (used by `seraphine-solver`).
+- `aocctl spec --year Y --day D --part P` — Fetch cached puzzle prose from the Controller (used by `seraphine-adventofcode-agentic-solve`).
 - `aocctl cookie <session>` — Update/rotate the AoC session cookie via `SetCookie`.
 - `aocctl status` — Print active issue, Super Solver version, star progress, cooldown state, and stuck puzzles.
 - `aocctl next` — Manually trigger `PostNextProblem`.
@@ -198,16 +198,16 @@ sequenceDiagram
     participant CTRL as Unified Controller
     participant AOC as Advent of Code
     participant GH as GitHub Issue / PR
-    participant SERA as Seraphine (seraphine-solver)
+    participant SERA as Seraphine (seraphine-adventofcode-agentic-solve)
     participant CI as GitHub Actions + Flux
     participant SOLV as Go Super Solver
 
     Note over CTRL: Reconciler sees no active issue
     CTRL->>CTRL: Select oldest eligible unsolved (Y, D, P)<br/>(not stuck, >=24h past release)
-    CTRL->>GH: Create issue "Solve Y Day D Part P"<br/>Assignee: brotherlogic-automation<br/>Label: seraphine-solver
+    CTRL->>GH: Create issue "Solve Y Day D Part P"<br/>Assignee: brotherlogic-automation<br/>Label: seraphine-adventofcode-agentic-solve
 
     Note over GH,SERA: Baton -> Seraphine
-    SERA->>GH: Pick up issue with label seraphine-solver
+    SERA->>GH: Pick up issue with label seraphine-adventofcode-agentic-solve
     SERA->>CTRL: aocctl spec (GetPuzzleSpec Y, D, P)
     CTRL->>AOC: GET /{Y}/day/{D} (if not cached in pstore)
     AOC-->>CTRL: Puzzle HTML (cached in pstore)
@@ -217,7 +217,7 @@ sequenceDiagram
     SERA->>GH: Push branch & open PR ("Refs #N")
     GH->>CI: Run guardrails (path/author/fork) + go test
     CI-->>GH: Checks pass -> Automerge PR to main
-    SERA->>GH: Remove label seraphine-solver (final step)
+    SERA->>GH: Remove label seraphine-adventofcode-agentic-solve (final step)
 
     Note over CI,SOLV: Build & Rollout
     CI->>SOLV: Tag -> Multi-arch image -> Flux deploys new version (v2)
@@ -231,7 +231,7 @@ sequenceDiagram
 
     alt Solver Error or Timeout (no AoC submission burned)
         CTRL->>GH: Comment structured runtime/timeout diagnostic
-        CTRL->>GH: Re-add label seraphine-solver (if retries left)
+        CTRL->>GH: Re-add label seraphine-adventofcode-agentic-solve (if retries left)
     else Candidate Answer Produced
         CTRL->>CTRL: Check answer not already attempted & cooldown elapsed
         CTRL->>AOC: POST /{Y}/day/{D}/answer (level=P, answer=ans)
@@ -246,7 +246,7 @@ sequenceDiagram
             CTRL->>CTRL: Record failed answer + AoC wait timer in pstore
             alt Retries Remaining
                 CTRL->>GH: Comment structured attempt feedback & bounds
-                CTRL->>GH: Re-add label seraphine-solver
+                CTRL->>GH: Re-add label seraphine-adventofcode-agentic-solve
             else Max Retries Reached
                 CTRL->>GH: Comment full diagnostic summary
                 CTRL->>GH: Add label "stuck" + failure-class label
@@ -261,19 +261,19 @@ sequenceDiagram
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Coding: Controller opens issue\n(+seraphine-solver)
+    [*] --> Coding: Controller opens issue\n(+seraphine-adventofcode-agentic-solve)
 
-    Coding --> WaitingForDeploy: Agent merges PR (Refs #N)\n& removes seraphine-solver
+    Coding --> WaitingForDeploy: Agent merges PR (Refs #N)\n& removes seraphine-adventofcode-agentic-solve
 
     WaitingForDeploy --> Validating: Super Solver registers\nnew build_version with (Y,D,P)
 
     Validating --> Solved: AoC accepts answer\n(Controller closes issue)
 
-    Validating --> Coding: Wrong answer / error / timeout\n& retries remaining\n(Controller comments & +seraphine-solver)
+    Validating --> Coding: Wrong answer / error / timeout\n& retries remaining\n(Controller comments & +seraphine-adventofcode-agentic-solve)
 
     Validating --> Parked: Max retries exhausted\n(Controller comments summary\n& adds label stuck)
 
-    Parked --> Coding: Future human or stronger-model\nremoves stuck & adds seraphine-solver
+    Parked --> Coding: Future human or stronger-model\nremoves stuck & adds seraphine-adventofcode-agentic-solve
 
     Solved --> [*]
 ```
@@ -282,7 +282,7 @@ stateDiagram-v2
 
 ## 5. Failure Diagnostics & Stuck-Puzzle Policy
 
-Because `seraphine-solver` operates strictly blind to real puzzle input, some puzzles (e.g., input-structure-dependent Part 2s, performance scale traps, or visual ASCII-art OCR outputs) may not succeed within the automated retry budget.
+Because `seraphine-adventofcode-agentic-solve` operates strictly blind to real puzzle input, some puzzles (e.g., input-structure-dependent Part 2s, performance scale traps, or visual ASCII-art OCR outputs) may not succeed within the automated retry budget.
 
 - **Retry Budget (configurable defaults):**
   - Separate counters for **AoC wrong-answer submissions** (e.g., max `5`) and **build/runtime/timeout failures** (e.g., max `3`) so transient bugs don't silently exhaust answer attempts, while preventing infinite loops.
@@ -367,13 +367,13 @@ adventofcode-agentic/
 │   ├── main.go                # gRPC SolverService + build_version heartbeat
 │   └── Dockerfile
 ├── cmd/
-│   └── aocctl/                # CLI for seraphine-solver (spec) and operator (cookie, status, next, unstick)
+│   └── aocctl/                # CLI for seraphine-adventofcode-agentic-solve (spec) and operator (cookie, status, next, unstick)
 ├── deployment/                # Kubernetes manifests, NetworkPolicy, ServiceMonitor, Flux annotations
 └── .github/
     └── workflows/             # ubuntu-latest CI: PR path/author guardrails, go test, automerge, tag, Docker build
 ```
 
-*(The `seraphine-solver` workflow skill itself will be added to the existing `brotherlogic/seraphine` repository following its `.agent/workflows/seraphine-*.md` convention.)*
+*(The `seraphine-adventofcode-agentic-solve` workflow itself will be added to the existing `brotherlogic/seraphine` repository following its `.agent/workflows/seraphine-*.md` convention.)*
 
 ---
 
@@ -384,4 +384,4 @@ adventofcode-agentic/
 3. **Go Super Solver Skeleton:** Implement `SolverService`, puzzle registry, `build_version` embedding, Day 0 smoke test, K8s manifests + `NetworkPolicy`.
 4. **Unified Controller & `aocctl`:** Implement gRPC endpoints (`GetPuzzleSpec`, `RegisterSolver`, `SetCookie`, `PostNextProblem`) and the issue reconciliation state machine.
 5. **CI/CD Guardrails & Flux Deployment:** Set up `ubuntu-latest` PR path/fork guardrails, `go test`, automerge, multi-arch image builds, and Flux rollout in the `adventofcode-agentic` namespace.
-6. **`seraphine-solver` Skill:** Add the `seraphine-solver` workflow to `brotherlogic/seraphine` (calling `aocctl spec`, TDD under `solver/puzzles/...`, PR with `Refs #N`, waiting for CI/automerge, removing label last) and run an end-to-end validation on 2015 Day 1!
+6. **`seraphine-adventofcode-agentic-solve` Workflow:** Add the `seraphine-adventofcode-agentic-solve` workflow to `brotherlogic/seraphine` (calling `aocctl spec`, TDD under `solver/puzzles/...`, PR with `Refs #N`, waiting for CI/automerge, removing label last) and run an end-to-end validation on 2015 Day 1!
