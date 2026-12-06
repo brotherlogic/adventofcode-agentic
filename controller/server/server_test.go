@@ -986,6 +986,10 @@ type fakeReconciler struct {
 	postResp *pb.PostNextProblemResponse
 	postErr  error
 
+	unstickResp       *pb.UnstickPuzzleResponse
+	unstickErr        error
+	lastUnstickPuzzle *pb.PuzzleKey
+
 	activeIssue           *pb.ActiveIssueStatus
 	dryRunSubmit          bool
 	nextSubmitAllowedUnix int64
@@ -993,6 +997,11 @@ type fakeReconciler struct {
 
 func (f *fakeReconciler) PostNextProblem(_ context.Context) (*pb.PostNextProblemResponse, error) {
 	return f.postResp, f.postErr
+}
+
+func (f *fakeReconciler) UnstickPuzzle(_ context.Context, p *pb.PuzzleKey) (*pb.UnstickPuzzleResponse, error) {
+	f.lastUnstickPuzzle = p
+	return f.unstickResp, f.unstickErr
 }
 
 func (f *fakeReconciler) Status() (*pb.ActiveIssueStatus, bool, int64) {
@@ -1232,6 +1241,256 @@ func TestGetStatus_WithReconciler(t *testing.T) {
 	}
 	if respNoRec.GetActiveIssue() != nil || respNoRec.GetDryRunSubmit() || respNoRec.GetNextSubmitAllowedUnix() != 0 {
 		t.Fatalf("expected zero reconciler status fields when unconfigured, got %+v", respNoRec)
+	}
+	if len(respNoRec.GetStuckPuzzles()) != 0 {
+		t.Fatalf("expected empty StuckPuzzles when vault unconfigured, got %+v", respNoRec.GetStuckPuzzles())
+	}
+}
+
+func TestUnstickPuzzle(t *testing.T) {
+	t.Run("nil request or nil puzzle returns InvalidArgument", func(t *testing.T) {
+		srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(&fakeReconciler{}))
+
+		_, err := srv.UnstickPuzzle(context.Background(), nil)
+		assertStatusCode(t, err, codes.InvalidArgument, "puzzle")
+
+		_, err = srv.UnstickPuzzle(context.Background(), &pb.UnstickPuzzleRequest{})
+		assertStatusCode(t, err, codes.InvalidArgument, "puzzle")
+	})
+
+	t.Run("unconfigured reconciler returns FailedPrecondition", func(t *testing.T) {
+		srv := New(nil, nil, DefaultSolveTimeout)
+		_, err := srv.UnstickPuzzle(context.Background(), &pb.UnstickPuzzleRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+		})
+		assertStatusCode(t, err, codes.FailedPrecondition, "reconciler")
+	})
+
+	t.Run("maps error types to gRPC status codes", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			err      error
+			wantCode codes.Code
+		}{
+			{
+				name:     "invalid puzzle key",
+				err:      vault.ErrInvalidPuzzleKey,
+				wantCode: codes.InvalidArgument,
+			},
+			{
+				name:     "wrapped invalid puzzle key",
+				err:      fmt.Errorf("bad puzzle: %w", vault.ErrInvalidPuzzleKey),
+				wantCode: codes.InvalidArgument,
+			},
+			{
+				name:     "not stuck",
+				err:      vault.ErrNotStuck,
+				wantCode: codes.FailedPrecondition,
+			},
+			{
+				name:     "already solved",
+				err:      vault.ErrAlreadySolved,
+				wantCode: codes.FailedPrecondition,
+			},
+			{
+				name:     "context canceled",
+				err:      context.Canceled,
+				wantCode: codes.Canceled,
+			},
+			{
+				name:     "wrapped context canceled",
+				err:      fmt.Errorf("wrapped: %w", context.Canceled),
+				wantCode: codes.Canceled,
+			},
+			{
+				name:     "context deadline exceeded",
+				err:      context.DeadlineExceeded,
+				wantCode: codes.DeadlineExceeded,
+			},
+			{
+				name:     "wrapped context deadline exceeded",
+				err:      fmt.Errorf("wrapped: %w", context.DeadlineExceeded),
+				wantCode: codes.DeadlineExceeded,
+			},
+			{
+				name:     "transient storage unavailable",
+				err:      vault.ErrStorageUnavailable,
+				wantCode: codes.Unavailable,
+			},
+			{
+				name:     "generic error",
+				err:      errors.New("pstore rpc timeout"),
+				wantCode: codes.Unavailable,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(&fakeReconciler{unstickErr: tc.err}))
+				_, err := srv.UnstickPuzzle(context.Background(), &pb.UnstickPuzzleRequest{
+					Puzzle: &pb.PuzzleKey{Year: 2015, Day: 2, Part: 1},
+				})
+				assertStatusCode(t, err, tc.wantCode, "")
+			})
+		}
+	})
+
+	t.Run("forwards puzzle and returns response on success", func(t *testing.T) {
+		rec := &fakeReconciler{
+			unstickResp: &pb.UnstickPuzzleResponse{
+				Puzzle:              &pb.PuzzleKey{Year: 2015, Day: 3, Part: 2},
+				IssueId:             88,
+				PreviousReason:      "wrong_answer",
+				RemainingStuckCount: 1,
+			},
+		}
+		srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(rec))
+		wantPuzzle := &pb.PuzzleKey{Year: 2015, Day: 3, Part: 2}
+		got, err := srv.UnstickPuzzle(context.Background(), &pb.UnstickPuzzleRequest{Puzzle: wantPuzzle})
+		if err != nil {
+			t.Fatalf("UnstickPuzzle() error = %v", err)
+		}
+		if rec.lastUnstickPuzzle != wantPuzzle {
+			t.Fatalf("reconciler received puzzle %+v, want %+v", rec.lastUnstickPuzzle, wantPuzzle)
+		}
+		if got.GetPuzzle().GetYear() != 2015 || got.GetPuzzle().GetDay() != 3 || got.GetPuzzle().GetPart() != 2 {
+			t.Fatalf("Puzzle = %+v, want 2015-3-2", got.GetPuzzle())
+		}
+		if got.GetIssueId() != 88 || got.GetPreviousReason() != "wrong_answer" || got.GetRemainingStuckCount() != 1 {
+			t.Fatalf("unexpected response: %+v", got)
+		}
+	})
+
+	t.Run("nil response with nil error returns empty response", func(t *testing.T) {
+		srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(&fakeReconciler{}))
+		got, err := srv.UnstickPuzzle(context.Background(), &pb.UnstickPuzzleRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+		})
+		if err != nil {
+			t.Fatalf("UnstickPuzzle() error = %v", err)
+		}
+		if got == nil {
+			t.Fatalf("UnstickPuzzle() returned nil response, want non-nil empty response")
+		}
+	})
+}
+
+func TestGetStatus_StuckPuzzlesAndRetryFields(t *testing.T) {
+	now := time.Date(2025, 12, 1, 12, 0, 0, 0, time.UTC)
+	st := store.NewMemoryStore()
+	fakeAoC := aoc.NewFakeClient()
+	fakeAoC.SetValidSession("tok")
+	fakeAoC.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 0}})
+	fakeAoC.SetStars(2015, &aoc.StarCalendar{Year: 2015, Stars: map[int32]int32{}})
+	mgr := vault.NewManager(st, fakeAoC, github.NewFakeClient(), func() time.Time { return now })
+	if _, err := mgr.SetCookie(context.Background(), "tok"); err != nil {
+		t.Fatalf("SetCookie() error = %v", err)
+	}
+
+	// Park out of puzzle order to verify oldest-first sorting in GetStatus.
+	if err := mgr.ParkPuzzle(context.Background(), &pb.StuckEntry{
+		Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 2, Part: 1},
+		IssueId:      202,
+		Reason:       "timeout",
+		ParkedAtUnix: 1700000200,
+	}); err != nil {
+		t.Fatalf("ParkPuzzle(2015-2-1) error = %v", err)
+	}
+	if err := mgr.ParkPuzzle(context.Background(), &pb.StuckEntry{
+		Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2},
+		IssueId:      201,
+		Reason:       "wrong_answer",
+		ParkedAtUnix: 1700000100,
+	}); err != nil {
+		t.Fatalf("ParkPuzzle(2015-1-2) error = %v", err)
+	}
+
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, func() time.Time { return now })
+	rec := &fakeReconciler{
+		activeIssue: &pb.ActiveIssueStatus{
+			HasActive:             true,
+			IssueId:               303,
+			Puzzle:                &pb.PuzzleKey{Year: 2015, Day: 3, Part: 1},
+			Phase:                 pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+			WrongAnswerRetries:    2,
+			MaxWrongAnswerRetries: 5,
+			RuntimeRetries:        1,
+			MaxRuntimeRetries:     3,
+			AttemptCycle:          4,
+		},
+	}
+
+	srv := New(tracker, solverclient.NewFakeClient(), DefaultSolveTimeout, WithVault(mgr), WithReconciler(rec))
+	resp, err := srv.GetStatus(context.Background(), &pb.GetStatusRequest{})
+	if err != nil {
+		t.Fatalf("GetStatus() error = %v", err)
+	}
+
+	gotStuck := resp.GetStuckPuzzles()
+	if len(gotStuck) != 2 {
+		t.Fatalf("len(StuckPuzzles) = %d, want 2: %+v", len(gotStuck), gotStuck)
+	}
+	if gotStuck[0].GetPuzzle().GetYear() != 2015 || gotStuck[0].GetPuzzle().GetDay() != 1 || gotStuck[0].GetPuzzle().GetPart() != 2 ||
+		gotStuck[0].GetIssueId() != 201 || gotStuck[0].GetReason() != "wrong_answer" || gotStuck[0].GetParkedAtUnix() != 1700000100 {
+		t.Fatalf("StuckPuzzles[0] = %+v, want 2015-1-2 issue=201 wrong_answer @1700000100", gotStuck[0])
+	}
+	if gotStuck[1].GetPuzzle().GetYear() != 2015 || gotStuck[1].GetPuzzle().GetDay() != 2 || gotStuck[1].GetPuzzle().GetPart() != 1 ||
+		gotStuck[1].GetIssueId() != 202 || gotStuck[1].GetReason() != "timeout" || gotStuck[1].GetParkedAtUnix() != 1700000200 {
+		t.Fatalf("StuckPuzzles[1] = %+v, want 2015-2-1 issue=202 timeout @1700000200", gotStuck[1])
+	}
+
+	ai := resp.GetActiveIssue()
+	if ai.GetWrongAnswerRetries() != 2 || ai.GetMaxWrongAnswerRetries() != 5 ||
+		ai.GetRuntimeRetries() != 1 || ai.GetMaxRuntimeRetries() != 3 || ai.GetAttemptCycle() != 4 {
+		t.Fatalf("ActiveIssue retry fields = %+v, want wrong=2/5 runtime=1/3 cycle=4", ai)
+	}
+}
+
+func TestHTTPHandler_VaultStuckMetrics(t *testing.T) {
+	now := time.Date(2025, 12, 1, 12, 0, 0, 0, time.UTC)
+	st := store.NewMemoryStore()
+	mgr := vault.NewManager(st, aoc.NewFakeClient(), github.NewFakeClient(), func() time.Time { return now })
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, func() time.Time { return now })
+
+	for _, entry := range []*pb.StuckEntry{
+		{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}, IssueId: 11, Reason: "wrong_answer", ParkedAtUnix: now.Unix()},
+		{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2}, IssueId: 12, Reason: "wrong_answer", ParkedAtUnix: now.Unix()},
+		{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 2, Part: 1}, IssueId: 13, Reason: "timeout", ParkedAtUnix: now.Unix()},
+	} {
+		if err := mgr.ParkPuzzle(context.Background(), entry); err != nil {
+			t.Fatalf("ParkPuzzle(%+v) error = %v", entry, err)
+		}
+	}
+
+	handler := NewHTTPHandler(tracker, "v1.0.0", WithHTTPVault(mgr))
+	scrape := func() string {
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET /metrics status = %d, want 200", rr.Code)
+		}
+		return rr.Body.String()
+	}
+
+	body := scrape()
+	for _, want := range []string{
+		`aoc_agentic_puzzles_stuck_total{reason="timeout"} 1`,
+		`aoc_agentic_puzzles_stuck_total{reason="wrong_answer"} 2`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("/metrics missing %q in:\n%s", want, body)
+		}
+	}
+
+	if _, _, err := mgr.UnstickPuzzle(context.Background(), 2015, 2, 1); err != nil {
+		t.Fatalf("UnstickPuzzle() error = %v", err)
+	}
+	bodyAfter := scrape()
+	if !strings.Contains(bodyAfter, `aoc_agentic_puzzles_stuck_total{reason="wrong_answer"} 2`) {
+		t.Fatalf("/metrics missing remaining wrong_answer stuck gauge after unstick:\n%s", bodyAfter)
+	}
+	if strings.Contains(bodyAfter, `aoc_agentic_puzzles_stuck_total{reason="timeout"}`) {
+		t.Fatalf("/metrics unexpectedly retained unstuck timeout series:\n%s", bodyAfter)
 	}
 }
 

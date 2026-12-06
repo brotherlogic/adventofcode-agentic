@@ -28,9 +28,10 @@ import (
 const DefaultSolveTimeout = 60 * time.Second
 
 // Reconciler is the narrow subset of controller/reconciler.Reconciler
-// required by Server for PostNextProblem and expanded GetStatus RPCs.
+// required by Server for PostNextProblem, UnstickPuzzle, and expanded GetStatus RPCs.
 type Reconciler interface {
 	PostNextProblem(ctx context.Context) (*pb.PostNextProblemResponse, error)
+	UnstickPuzzle(ctx context.Context, p *pb.PuzzleKey) (*pb.UnstickPuzzleResponse, error)
 	Status() (active *pb.ActiveIssueStatus, dryRun bool, nextSubmitAllowedUnix int64)
 }
 
@@ -149,6 +150,28 @@ func (s *Server) GetStatus(ctx context.Context, req *pb.GetStatusRequest) (*pb.G
 			resp.Stars = vs.Stars
 			resp.NextPuzzle = vs.NextPuzzle
 		}
+		if stuck := s.vault.StuckEntries(); len(stuck) > 0 {
+			resp.StuckPuzzles = make([]*pb.StuckPuzzleStatus, 0, len(stuck))
+			for _, entry := range stuck {
+				if entry == nil {
+					continue
+				}
+				var pk *pb.PuzzleKey
+				if p := entry.GetPuzzle(); p != nil {
+					pk = &pb.PuzzleKey{
+						Year: p.GetYear(),
+						Day:  p.GetDay(),
+						Part: p.GetPart(),
+					}
+				}
+				resp.StuckPuzzles = append(resp.StuckPuzzles, &pb.StuckPuzzleStatus{
+					Puzzle:       pk,
+					IssueId:      entry.GetIssueId(),
+					Reason:       entry.GetReason(),
+					ParkedAtUnix: entry.GetParkedAtUnix(),
+				})
+			}
+		}
 	}
 
 	if s.reconciler != nil {
@@ -185,6 +208,35 @@ func (s *Server) PostNextProblem(ctx context.Context, _ *pb.PostNextProblemReque
 	}
 	if resp == nil {
 		return &pb.PostNextProblemResponse{}, nil
+	}
+	return resp, nil
+}
+
+// UnstickPuzzle clears a parked puzzle's stuck state and resets its retry
+// budgets via the configured Reconciler.
+func (s *Server) UnstickPuzzle(ctx context.Context, req *pb.UnstickPuzzleRequest) (*pb.UnstickPuzzleResponse, error) {
+	if req == nil || req.GetPuzzle() == nil {
+		return nil, status.Error(codes.InvalidArgument, "puzzle must not be nil")
+	}
+	if s.reconciler == nil {
+		return nil, status.Error(codes.FailedPrecondition, "reconciler is not configured")
+	}
+
+	resp, err := s.reconciler.UnstickPuzzle(ctx, req.GetPuzzle())
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrInvalidPuzzleKey):
+			return nil, status.Errorf(codes.InvalidArgument, "invalid puzzle: %v", err)
+		case errors.Is(err, vault.ErrNotStuck), errors.Is(err, vault.ErrAlreadySolved):
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			return nil, status.FromContextError(err).Err()
+		default:
+			return nil, status.Errorf(codes.Unavailable, "unstick puzzle unavailable: %v", err)
+		}
+	}
+	if resp == nil {
+		return &pb.UnstickPuzzleResponse{}, nil
 	}
 	return resp, nil
 }
@@ -372,8 +424,9 @@ func WithHTTPVault(mgr *vault.Manager) HTTPOption {
 		cfg.aocProvider = metrics.AoCMetricsProviderFunc(func() metrics.AoCMetricsSnapshot {
 			snap := mgr.Snapshot()
 			return metrics.AoCMetricsSnapshot{
-				SessionValid: snap.SessionValid,
-				YearStars:    snap.YearStars,
+				SessionValid:  snap.SessionValid,
+				YearStars:     snap.YearStars,
+				StuckByReason: snap.StuckByReason,
 			}
 		})
 	}

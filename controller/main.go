@@ -46,8 +46,10 @@ type config struct {
 	githubOwner        string
 	githubRepo         string
 	githubCaller       string
-	dryRunSubmit       bool
-	reconcileInterval  time.Duration
+	dryRunSubmit          bool
+	reconcileInterval     time.Duration
+	maxWrongAnswerRetries int
+	maxRuntimeRetries     int
 }
 
 func parseConfig(args []string) (config, error) {
@@ -67,6 +69,8 @@ func parseConfig(args []string) (config, error) {
 	fs.StringVar(&cfg.githubCaller, "github-caller", "adventofcode-agentic-controller", "GitHubridge caller identifier")
 	fs.BoolVar(&cfg.dryRunSubmit, "dry-run-submit", true, "Execute full solve and throttle checks without submitting answers live to AoC")
 	fs.DurationVar(&cfg.reconcileInterval, "reconcile-interval", reconciler.DefaultReconcileInterval, "Interval between periodic puzzle reconciliation ticks")
+	fs.IntVar(&cfg.maxWrongAnswerRetries, "max-wrong-answer-retries", reconciler.DefaultMaxWrongAnswerRetries, "Maximum wrong-answer retries before parking a puzzle as stuck")
+	fs.IntVar(&cfg.maxRuntimeRetries, "max-runtime-retries", reconciler.DefaultMaxRuntimeRetries, "Maximum runtime/timeout retries before parking a puzzle as stuck")
 
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
@@ -109,6 +113,12 @@ func parseConfig(args []string) (config, error) {
 	}
 	if cfg.reconcileInterval <= 0 {
 		return config{}, errors.New("--reconcile-interval must be positive")
+	}
+	if cfg.maxWrongAnswerRetries <= 0 {
+		return config{}, errors.New("--max-wrong-answer-retries must be positive")
+	}
+	if cfg.maxRuntimeRetries <= 0 {
+		return config{}, errors.New("--max-runtime-retries must be positive")
 	}
 	return cfg, nil
 }
@@ -170,10 +180,12 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 		Tracker:  tracker,
 		Solver:   solverClient,
 	}, reconciler.Config{
-		DryRunSubmit:      cfg.dryRunSubmit,
-		ReconcileInterval: cfg.reconcileInterval,
-		SolveTimeout:      cfg.solveTimeout,
-		Recorder:          recorder,
+		DryRunSubmit:          cfg.dryRunSubmit,
+		ReconcileInterval:     cfg.reconcileInterval,
+		SolveTimeout:          cfg.solveTimeout,
+		MaxWrongAnswerRetries: cfg.maxWrongAnswerRetries,
+		MaxRuntimeRetries:     cfg.maxRuntimeRetries,
+		Recorder:              recorder,
 	})
 
 	hydrateCtx, hydrateCancel := context.WithTimeout(ctx, hydrateTimeout)
