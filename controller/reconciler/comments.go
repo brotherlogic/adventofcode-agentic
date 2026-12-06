@@ -24,13 +24,17 @@ var (
 	longHexPattern    = regexp.MustCompile(`[0-9a-fA-F]{64,}`)
 )
 
-func formatIssueBody(year, day, part int32) string {
+func formatIssueBody(year, day, part int32, solverLabel string) string {
+	label := strings.TrimSpace(solverLabel)
+	if label == "" {
+		label = DefaultSolverLabel
+	}
 	return fmt.Sprintf(`Solve Advent of Code **%d Day %d Part %d**.
 
 - **Puzzle Spec:** `+"`aocctl spec --year %d --day %d --part %d`"+`
-- **Workflow:** Implement the solver for (%d, %d, %d), open a PR referencing this issue with `+"`Refs #<N>`"+` (do **not** use `+"`Closes #<N>`"+`), merge the PR, and remove the `+"`seraphine-solver`"+` label once ready so the Controller can verify and close this issue upon AoC acceptance.
+- **Workflow:** Implement the solver for (%d, %d, %d), open a PR referencing this issue with `+"`Refs #<N>`"+` (do **not** use `+"`Closes #<N>`"+`), merge the PR, and remove the `+"`%s`"+` label once ready so the Controller can verify and close this issue upon AoC acceptance.
 - **Privacy Notice:** This issue is strictly metadata-only; never paste puzzle prose, real puzzle input, or session cookies into issues or comments.`,
-		year, day, part, year, day, part, year, day, part)
+		year, day, part, year, day, part, year, day, part, label)
 }
 
 func formatVerifiedComment(year, day, part int32, buildVersion string, durationMs int64) string {

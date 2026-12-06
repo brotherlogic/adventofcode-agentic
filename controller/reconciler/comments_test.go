@@ -149,7 +149,7 @@ func TestFormatFailureDiagnosticComment(t *testing.T) {
 			"| 1 | 1 | v1.2.2 | runtime_error |",
 			"| 2 | 1 | v1.2.3 | wrong_answer_too_low |",
 			"too_low",
-			"seraphine-solver",
+			DefaultSolverLabel,
 		} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("comment missing %q:\n%s", want, got)
@@ -281,7 +281,7 @@ func TestFormatNewCycleComment(t *testing.T) {
 			"0/3",
 			"`4`",
 			"answer > 120",
-			"seraphine-solver",
+			DefaultSolverLabel,
 		} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("new cycle comment missing %q:\n%s", want, got)
@@ -302,6 +302,46 @@ func TestFormatNewCycleComment(t *testing.T) {
 		})
 		if strings.Contains(got, "Inferred numeric bounds") {
 			t.Fatalf("unexpected numeric bounds line when bounds are nil:\n%s", got)
+		}
+	})
+}
+
+func TestFormatIssueBody(t *testing.T) {
+	if DefaultSolverLabel != "seraphine-adventofcode-agentic-solve" {
+		t.Fatalf("DefaultSolverLabel = %q, want %q", DefaultSolverLabel, "seraphine-adventofcode-agentic-solve")
+	}
+
+	t.Run("default_when_empty", func(t *testing.T) {
+		got := formatIssueBody(2015, 1, 2, "")
+		for _, want := range []string{
+			"2015 Day 1 Part 2",
+			"aocctl spec --year 2015 --day 1 --part 2",
+			"Refs #<N>",
+			"`seraphine-adventofcode-agentic-solve`",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("issue body missing %q:\n%s", want, got)
+			}
+		}
+		if strings.Contains(got, "`seraphine-solver`") {
+			t.Fatalf("issue body unexpectedly contained legacy label:\n%s", got)
+		}
+	})
+
+	t.Run("default_when_whitespace", func(t *testing.T) {
+		got := formatIssueBody(2015, 1, 2, "  \t\n ")
+		if !strings.Contains(got, "`seraphine-adventofcode-agentic-solve`") {
+			t.Fatalf("issue body missing default label fallback:\n%s", got)
+		}
+	})
+
+	t.Run("custom_label_trimmed", func(t *testing.T) {
+		got := formatIssueBody(2015, 1, 2, "  custom-solver-label  ")
+		if !strings.Contains(got, "`custom-solver-label`") {
+			t.Fatalf("issue body missing trimmed custom label:\n%s", got)
+		}
+		if strings.Contains(got, DefaultSolverLabel) || strings.Contains(got, "seraphine-solver") {
+			t.Fatalf("issue body should use custom label instead of default/legacy:\n%s", got)
 		}
 	})
 }
