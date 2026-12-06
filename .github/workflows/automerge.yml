@@ -1,8 +1,9 @@
 name: Auto Merge
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: ["Validate PR"]
+    types: [completed]
 
 permissions:
   contents: read
@@ -11,20 +12,76 @@ permissions:
 jobs:
   enable-automerge:
     runs-on: ubuntu-latest
-    if: >-
-      !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      contains(fromJSON('["brotherlogic","brotherlogic-automation"]'), github.event.pull_request.user.login)
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
     steps:
-      - name: Enable GitHub Auto-Merge
+      - name: Enable GitHub Auto-Merge or Squash Merge Clean PR
         env:
           GH_TOKEN: ${{ secrets.PERSONAL_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
-          if [ -z "$GH_TOKEN" ]; then
+          if [ -z "${GH_TOKEN:-}" ]; then
             echo "::error::PERSONAL_TOKEN secret is not configured. Owner action required."
             exit 1
           fi
-          echo "Enabling squash auto-merge for trusted non-fork PR #$PR_NUMBER"
-          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash
+          if [ -z "${HEAD_SHA:-}" ]; then
+            echo "::error::workflow_run.head_sha is empty."
+            exit 1
+          fi
+
+          PR_NUMBER="$(
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" \
+              | jq -s --arg head_sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" -r '
+                [add[]? | select(
+                  .state == "open" and
+                  .draft == false and
+                  .head.sha == $head_sha and
+                  (.head.repo.full_name // "") == $repo and
+                  ((.user.login // "") == "brotherlogic" or (.user.login // "") == "brotherlogic-automation")
+                ) | .number] | .[0] // empty'
+          )"
+
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No matching open, non-draft, non-fork, trusted-author PR found for ${HEAD_SHA}; skipping."
+            exit 0
+          fi
+
+          echo "Attempting squash auto-merge for trusted non-fork PR #$PR_NUMBER (sha=$HEAD_SHA)"
+          set +e
+          merge_output="$(gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash 2>&1)"
+          merge_rc=$?
+          set -e
+
+          if [ "$merge_rc" -eq 0 ]; then
+            echo "$merge_output"
+            exit 0
+          fi
+
+          if printf '%s' "$merge_output" | grep -Eiq 'clean status|already.*merge'; then
+            echo "Auto-merge reported clean/already-mergeable status; verifying check runs on $HEAD_SHA..."
+            check_runs_json="$(
+              gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?per_page=100" \
+                | jq -s '{check_runs: map(.check_runs[])}'
+            )"
+
+            for required_check in validate-pr test; do
+              state="$(
+                printf '%s' "$check_runs_json" | jq -r --arg name "$required_check" '
+                  [.check_runs[] | select(.name == $name)]
+                  | sort_by(.id)
+                  | last
+                  | if . == null then "missing" else "\(.status):\(.conclusion // "null")" end'
+              )"
+              echo "Check run '$required_check' state: $state"
+              if [ "$state" != "completed:success" ]; then
+                echo "::error::Cannot squash-merge PR #$PR_NUMBER: required check '$required_check' is '$state' (expected completed:success)."
+                exit 1
+              fi
+            done
+
+            echo "All required checks succeeded; executing direct squash merge for PR #$PR_NUMBER"
+            gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --squash
+          else
+            echo "::error::$merge_output"
+            exit "$merge_rc"
+          fi
