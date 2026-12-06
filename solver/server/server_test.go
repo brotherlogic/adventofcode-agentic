@@ -3,8 +3,10 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -357,4 +359,193 @@ func TestSolveConcurrency(t *testing.T) {
 			t.Fatalf("concurrent RPC returned unexpected error: %v", err)
 		}
 	}
+}
+
+func TestSolveCancellationAndPreExpiredContext(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pre-canceled context returns Canceled without invoking solver", func(t *testing.T) {
+		t.Parallel()
+		var called atomic.Bool
+		reg := registry.New()
+		reg.Register(2025, 4, 1, func(context.Context, string) (string, error) {
+			called.Store(true)
+			return "should-not-run", nil
+		})
+		srv := server.New(reg, time.Second)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := srv.Solve(ctx, &pb.SolveRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2025, Day: 4, Part: 1},
+		})
+		if status.Code(err) != codes.Canceled {
+			t.Fatalf("code = %v, want Canceled (err=%v)", status.Code(err), err)
+		}
+		if called.Load() {
+			t.Fatal("solver should not be invoked when caller context is already canceled")
+		}
+	})
+
+	t.Run("pre-expired context returns DeadlineExceeded without invoking solver", func(t *testing.T) {
+		t.Parallel()
+		var called atomic.Bool
+		reg := registry.New()
+		reg.Register(2025, 4, 2, func(context.Context, string) (string, error) {
+			called.Store(true)
+			return "should-not-run", nil
+		})
+		srv := server.New(reg, time.Second)
+
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+
+		_, err := srv.Solve(ctx, &pb.SolveRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2025, Day: 4, Part: 2},
+		})
+		if status.Code(err) != codes.DeadlineExceeded {
+			t.Fatalf("code = %v, want DeadlineExceeded (err=%v)", status.Code(err), err)
+		}
+		if called.Load() {
+			t.Fatal("solver should not be invoked when caller context is already expired")
+		}
+	})
+
+	t.Run("mid-flight caller cancellation on blocking solver", func(t *testing.T) {
+		t.Parallel()
+		unblock := make(chan struct{})
+		t.Cleanup(func() {
+			close(unblock)
+		})
+		started := make(chan struct{}, 1)
+
+		reg := registry.New()
+		reg.Register(2025, 5, 1, func(_ context.Context, _ string) (string, error) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-unblock
+			return "never", nil
+		})
+		reg.Register(0, 0, 1, func(context.Context, string) (string, error) {
+			return "123", nil
+		})
+		srv := server.New(reg, 5*time.Second)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := srv.Solve(ctx, &pb.SolveRequest{
+				Puzzle: &pb.PuzzleKey{Year: 2025, Day: 5, Part: 1},
+			})
+			errCh <- err
+		}()
+
+		<-started
+		cancel()
+
+		select {
+		case err := <-errCh:
+			if status.Code(err) != codes.Canceled {
+				t.Fatalf("code = %v, want Canceled (err=%v)", status.Code(err), err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Solve did not return promptly after caller cancellation")
+		}
+
+		// Subsequent valid Solve must succeed cleanly.
+		resp, err := srv.Solve(context.Background(), &pb.SolveRequest{
+			Puzzle: &pb.PuzzleKey{Year: 0, Day: 0, Part: 1},
+		})
+		if err != nil {
+			t.Fatalf("subsequent Solve failed: %v", err)
+		}
+		if resp.GetAnswer() != "123" {
+			t.Fatalf("Answer = %q, want %q", resp.GetAnswer(), "123")
+		}
+	})
+
+	t.Run("context-aware solver returning ctx.Err on cancellation", func(t *testing.T) {
+		t.Parallel()
+		started := make(chan struct{}, 1)
+		reg := registry.New()
+		reg.Register(2025, 5, 2, func(ctx context.Context, _ string) (string, error) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			return "", ctx.Err()
+		})
+		srv := server.New(reg, 5*time.Second)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := srv.Solve(ctx, &pb.SolveRequest{
+				Puzzle: &pb.PuzzleKey{Year: 2025, Day: 5, Part: 2},
+			})
+			errCh <- err
+		}()
+
+		<-started
+		cancel()
+
+		if err := <-errCh; status.Code(err) != codes.Canceled {
+			t.Fatalf("code = %v, want Canceled (err=%v)", status.Code(err), err)
+		}
+	})
+}
+
+func TestSolveContextAwareTimeoutAndErrorMapping(t *testing.T) {
+	t.Parallel()
+
+	t.Run("context-aware solver returning ctx.Err on timeout", func(t *testing.T) {
+		t.Parallel()
+		reg := registry.New()
+		reg.Register(2025, 6, 1, func(ctx context.Context, _ string) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		})
+		reg.Register(0, 0, 1, func(context.Context, string) (string, error) {
+			return "123", nil
+		})
+		srv := server.New(reg, 30*time.Millisecond)
+
+		_, err := srv.Solve(context.Background(), &pb.SolveRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2025, Day: 6, Part: 1},
+		})
+		if status.Code(err) != codes.DeadlineExceeded {
+			t.Fatalf("code = %v, want DeadlineExceeded (err=%v)", status.Code(err), err)
+		}
+
+		// Subsequent valid Solve must succeed cleanly.
+		resp, err := srv.Solve(context.Background(), &pb.SolveRequest{
+			Puzzle: &pb.PuzzleKey{Year: 0, Day: 0, Part: 1},
+		})
+		if err != nil {
+			t.Fatalf("subsequent Solve failed: %v", err)
+		}
+		if resp.GetAnswer() != "123" {
+			t.Fatalf("Answer = %q, want %q", resp.GetAnswer(), "123")
+		}
+	})
+
+	t.Run("plain solver error maps to Internal", func(t *testing.T) {
+		t.Parallel()
+		reg := registry.New()
+		reg.Register(2025, 6, 2, func(context.Context, string) (string, error) {
+			return "", errors.New("boom")
+		})
+		srv := server.New(reg, time.Second)
+
+		_, err := srv.Solve(context.Background(), &pb.SolveRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2025, Day: 6, Part: 2},
+		})
+		if status.Code(err) != codes.Internal {
+			t.Fatalf("code = %v, want Internal (err=%v)", status.Code(err), err)
+		}
+	})
 }

@@ -26,6 +26,9 @@ spec:
             - --solver-addr=solver:50052
             - --dry-run-submit=true
             - --reconcile-interval=30s
+            - --solve-timeout=65s
+            - --max-wrong-answer-retries=5
+            - --max-runtime-retries=3
           ports:
             - name: grpc
               containerPort: 50051
