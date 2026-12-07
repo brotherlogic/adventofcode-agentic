@@ -491,3 +491,21 @@ func TestAllRegisters2015Day15Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "62842880")
 	}
 }
+
+func TestAllRegisters2015Day15Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2015, Day: 15, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2015, 15, 2)")
+	}
+
+	sample := "Butterscotch: capacity -1, durability -2, flavor 6, texture 3, calories 8\n" +
+		"Cinnamon: capacity 2, durability 3, flavor -2, texture -1, calories 3\n"
+
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "57600000" {
+		t.Fatalf("got %q, want %q", got, "57600000")
+	}
+}
