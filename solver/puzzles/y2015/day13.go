@@ -13,6 +13,7 @@ const maxDay13Guests = 20
 
 func init() {
 	registry.Register(2015, 13, 1, solveDay13Part1)
+	registry.Register(2015, 13, 2, solveDay13Part2)
 }
 
 type day13Graph struct {
@@ -125,9 +126,6 @@ func parseDay13Graph(ctx context.Context, input string) (*day13Graph, error) {
 	}
 
 	n := len(guestIndex)
-	if n < 3 {
-		return nil, fmt.Errorf("y2015 day13: need at least 3 attendees for circular seating, got %d", n)
-	}
 
 	dir := make([][]int, n)
 	hasDir := make([][]bool, n)
@@ -175,6 +173,9 @@ func parseDay13Graph(ctx context.Context, input string) (*day13Graph, error) {
 func day13MaxCircularHappiness(ctx context.Context, g *day13Graph) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
+	}
+	if g.n < 3 {
+		return 0, fmt.Errorf("y2015 day13: need at least 3 attendees for circular seating, got %d", g.n)
 	}
 
 	m := g.n - 1
@@ -243,6 +244,35 @@ func day13MaxCircularHappiness(ctx context.Context, g *day13Graph) (int, error) 
 	return best, nil
 }
 
+func day13AddSelf(g *day13Graph) *day13Graph {
+	n := g.n + 1
+	weight := make([][]int, n)
+	hasEdge := make([][]bool, n)
+	for i := range n {
+		weight[i] = make([]int, n)
+		hasEdge[i] = make([]bool, n)
+	}
+
+	// Vertex 0 is the neutral self-attendee with zero-weight edges to all guests.
+	for i := 1; i < n; i++ {
+		hasEdge[0][i] = true
+		hasEdge[i][0] = true
+	}
+
+	for u := range g.n {
+		for v := range g.n {
+			weight[u+1][v+1] = g.weight[u][v]
+			hasEdge[u+1][v+1] = g.hasEdge[u][v]
+		}
+	}
+
+	return &day13Graph{
+		n:       n,
+		weight:  weight,
+		hasEdge: hasEdge,
+	}
+}
+
 func solveDay13Part1(ctx context.Context, input string) (string, error) {
 	g, err := parseDay13Graph(ctx, input)
 	if err != nil {
@@ -250,6 +280,20 @@ func solveDay13Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	best, err := day13MaxCircularHappiness(ctx, g)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(best), nil
+}
+
+func solveDay13Part2(ctx context.Context, input string) (string, error) {
+	g, err := parseDay13Graph(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	best, err := day13MaxCircularHappiness(ctx, day13AddSelf(g))
 	if err != nil {
 		return "", err
 	}
