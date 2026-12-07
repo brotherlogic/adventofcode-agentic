@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2015, 16, 1, solveDay16Part1)
+	registry.Register(2015, 16, 2, solveDay16Part2)
 }
 
 var day16Target = map[string]int{
@@ -115,7 +116,31 @@ func matchesDay16Part1(sue day16Sue) bool {
 	return true
 }
 
-func solveDay16Part1(ctx context.Context, input string) (string, error) {
+func matchesDay16Part2(sue day16Sue) bool {
+	for k, v := range sue.props {
+		targetVal, ok := day16Target[k]
+		if !ok {
+			return false
+		}
+		switch k {
+		case "cats", "trees":
+			if v <= targetVal {
+				return false
+			}
+		case "pomeranians", "goldfish":
+			if v >= targetVal {
+				return false
+			}
+		default:
+			if v != targetVal {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func solveDay16(ctx context.Context, input string, match func(day16Sue) bool) (string, error) {
 	sues, err := parseDay16Input(ctx, input)
 	if err != nil {
 		return "", err
@@ -127,7 +152,7 @@ func solveDay16Part1(ctx context.Context, input string) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		if matchesDay16Part1(sue) {
+		if match(sue) {
 			matchNum = sue.number
 			matches++
 		}
@@ -141,4 +166,12 @@ func solveDay16Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(matchNum), nil
+}
+
+func solveDay16Part1(ctx context.Context, input string) (string, error) {
+	return solveDay16(ctx, input, matchesDay16Part1)
+}
+
+func solveDay16Part2(ctx context.Context, input string) (string, error) {
+	return solveDay16(ctx, input, matchesDay16Part2)
 }
