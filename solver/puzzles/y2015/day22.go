@@ -80,6 +80,7 @@ func (h *day22MinHeap) Pop() any {
 
 func init() {
 	registry.Register(2015, 22, 1, solveDay22Part1)
+	registry.Register(2015, 22, 2, solveDay22Part2)
 }
 
 func parseDay22Boss(ctx context.Context, input string) (day22Boss, error) {
@@ -160,6 +161,10 @@ func applyDay22Effects(s *day22State) int {
 }
 
 func day22MinWinningMana(ctx context.Context, playerHP, playerMana int, boss day22Boss) (int, error) {
+	return day22MinWinningManaWithDifficulty(ctx, playerHP, playerMana, boss, false)
+}
+
+func day22MinWinningManaWithDifficulty(ctx context.Context, playerHP, playerMana int, boss day22Boss, hardMode bool) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -205,8 +210,14 @@ func day22MinWinningMana(ctx context.Context, playerHP, playerMana int, boss day
 			continue
 		}
 
-		// Start of player turn: apply effects before spell selection.
+		// Start of player turn: apply hard-mode HP loss before effects and spell selection.
 		s := cur.state
+		if hardMode {
+			s.playerHP--
+			if s.playerHP <= 0 {
+				continue
+			}
+		}
 		applyDay22Effects(&s)
 		if s.bossHP <= 0 {
 			return cur.manaSpent, nil
@@ -272,7 +283,21 @@ func solveDay22Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	cost, err := day22MinWinningMana(ctx, day22PlayerHP, day22PlayerMana, boss)
+	cost, err := day22MinWinningManaWithDifficulty(ctx, day22PlayerHP, day22PlayerMana, boss, false)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(cost), nil
+}
+
+func solveDay22Part2(ctx context.Context, input string) (string, error) {
+	boss, err := parseDay22Boss(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	cost, err := day22MinWinningManaWithDifficulty(ctx, day22PlayerHP, day22PlayerMana, boss, true)
 	if err != nil {
 		return "", err
 	}
