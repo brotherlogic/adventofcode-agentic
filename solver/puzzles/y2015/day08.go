@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2015, 8, 1, solveDay08Part1)
+	registry.Register(2015, 8, 2, solveDay08Part2)
 }
 
 func isDay08HexDigit(b byte) bool {
@@ -75,6 +76,48 @@ func solveDay08Part1(ctx context.Context, input string) (string, error) {
 		}
 
 		totalDiff += len(line) - memLen
+	}
+
+	return strconv.Itoa(totalDiff), nil
+}
+
+func day08EncodedLen(line string) (int, error) {
+	if _, err := day08MemoryLen(line); err != nil {
+		return 0, err
+	}
+
+	encodedLen := len(line) + 2
+	for i := 0; i < len(line); i++ {
+		if line[i] == '"' || line[i] == '\\' {
+			encodedLen++
+		}
+	}
+
+	return encodedLen, nil
+}
+
+func solveDay08Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	totalDiff := 0
+	for i, rawLine := range strings.Split(input, "\n") {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+
+		encodedLen, err := day08EncodedLen(line)
+		if err != nil {
+			return "", fmt.Errorf("y2015 day08: line %d: %w", i+1, err)
+		}
+
+		totalDiff += encodedLen - len(line)
 	}
 
 	return strconv.Itoa(totalDiff), nil
