@@ -13,6 +13,7 @@ const day14RaceDuration = 2503
 
 func init() {
 	registry.Register(2015, 14, 1, solveDay14Part1)
+	registry.Register(2015, 14, 2, solveDay14Part2)
 }
 
 type day14Reindeer struct {
@@ -142,4 +143,50 @@ func solveDay14Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 	return strconv.Itoa(day14MaxDistanceAt(reindeer, day14RaceDuration)), nil
+}
+
+func day14PointsAt(reindeer []day14Reindeer, seconds int) []int {
+	points := make([]int, len(reindeer))
+	if len(reindeer) == 0 || seconds <= 0 {
+		return points
+	}
+
+	distances := make([]int, len(reindeer))
+	for t := 1; t <= seconds; t++ {
+		best := -1
+		for i, r := range reindeer {
+			d := day14DistanceAt(r, t)
+			distances[i] = d
+			if d > best {
+				best = d
+			}
+		}
+		for i, d := range distances {
+			if d == best {
+				points[i]++
+			}
+		}
+	}
+	return points
+}
+
+func day14MaxPointsAt(reindeer []day14Reindeer, seconds int) int {
+	best := 0
+	for _, p := range day14PointsAt(reindeer, seconds) {
+		if p > best {
+			best = p
+		}
+	}
+	return best
+}
+
+func solveDay14Part2(ctx context.Context, input string) (string, error) {
+	reindeer, err := parseDay14Input(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return strconv.Itoa(day14MaxPointsAt(reindeer, day14RaceDuration)), nil
 }
