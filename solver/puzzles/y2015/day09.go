@@ -14,6 +14,7 @@ const maxDay09Locations = 20
 
 func init() {
 	registry.Register(2015, 9, 1, solveDay09Part1)
+	registry.Register(2015, 9, 2, solveDay09Part2)
 }
 
 type day09Graph struct {
@@ -191,6 +192,79 @@ func solveDay09Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	best, err := day09ShortestPath(ctx, g)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(best), nil
+}
+
+// day09LongestPath computes the maximum Hamiltonian path cost using Held-Karp bitmask DP.
+func day09LongestPath(ctx context.Context, g *day09Graph) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	n := g.n
+	totalMasks := 1 << n
+
+	dp := make([]int, totalMasks*n)
+	for i := range dp {
+		dp[i] = -1
+	}
+	for u := range n {
+		dp[(1<<u)*n+u] = 0
+	}
+
+	for mask := 1; mask < totalMasks; mask++ {
+		if mask&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+
+		base := mask * n
+		for u := range n {
+			if mask&(1<<u) == 0 {
+				continue
+			}
+			cur := dp[base+u]
+			if cur < 0 {
+				continue
+			}
+			for v := range n {
+				if mask&(1<<v) != 0 || !g.hasEdge[u][v] {
+					continue
+				}
+				nextIdx := (mask|(1<<v))*n + v
+				if cand := cur + g.dist[u][v]; cand > dp[nextIdx] {
+					dp[nextIdx] = cand
+				}
+			}
+		}
+	}
+
+	fullMaskBase := (totalMasks - 1) * n
+	best := -1
+	for u := range n {
+		if dp[fullMaskBase+u] > best {
+			best = dp[fullMaskBase+u]
+		}
+	}
+	if best < 0 {
+		return 0, fmt.Errorf("y2015 day09: no Hamiltonian path visits all locations")
+	}
+
+	return best, nil
+}
+
+func solveDay09Part2(ctx context.Context, input string) (string, error) {
+	g, err := parseDay09Graph(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	best, err := day09LongestPath(ctx, g)
 	if err != nil {
 		return "", err
 	}
