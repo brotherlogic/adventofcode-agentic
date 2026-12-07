@@ -9,10 +9,14 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
-const day15TotalTeaspoons = int64(100)
+const (
+	day15TotalTeaspoons = int64(100)
+	day15TargetCalories = int64(500)
+)
 
 func init() {
 	registry.Register(2015, 15, 1, solveDay15Part1)
+	registry.Register(2015, 15, 2, solveDay15Part2)
 }
 
 type day15Ingredient struct {
@@ -117,13 +121,16 @@ func parseDay15Input(ctx context.Context, input string) ([]day15Ingredient, erro
 	return ingredients, nil
 }
 
-func day15BestScore(ctx context.Context, ingredients []day15Ingredient, totalTeaspoons int64) (int64, error) {
+func day15BestScore(ctx context.Context, ingredients []day15Ingredient, totalTeaspoons int64, requireCalories bool, targetCalories int64) (int64, error) {
 	best := int64(0)
 
-	var search func(idx int, rem, capSum, durSum, flaSum, texSum int64) error
-	search = func(idx int, rem, capSum, durSum, flaSum, texSum int64) error {
+	var search func(idx int, rem, capSum, durSum, flaSum, texSum, calSum int64) error
+	search = func(idx int, rem, capSum, durSum, flaSum, texSum, calSum int64) error {
 		ing := ingredients[idx]
 		if idx == len(ingredients)-1 {
+			if requireCalories && calSum+rem*ing.calories != targetCalories {
+				return nil
+			}
 			c := capSum + rem*ing.capacity
 			d := durSum + rem*ing.durability
 			f := flaSum + rem*ing.flavor
@@ -149,6 +156,7 @@ func day15BestScore(ctx context.Context, ingredients []day15Ingredient, totalTea
 				durSum+amt*ing.durability,
 				flaSum+amt*ing.flavor,
 				texSum+amt*ing.texture,
+				calSum+amt*ing.calories,
 			); err != nil {
 				return err
 			}
@@ -156,13 +164,13 @@ func day15BestScore(ctx context.Context, ingredients []day15Ingredient, totalTea
 		return nil
 	}
 
-	if err := search(0, totalTeaspoons, 0, 0, 0, 0); err != nil {
+	if err := search(0, totalTeaspoons, 0, 0, 0, 0, 0); err != nil {
 		return 0, err
 	}
 	return best, nil
 }
 
-func solveDay15Part1(ctx context.Context, input string) (string, error) {
+func solveDay15(ctx context.Context, input string, requireCalories bool, targetCalories int64) (string, error) {
 	ingredients, err := parseDay15Input(ctx, input)
 	if err != nil {
 		return "", err
@@ -171,9 +179,17 @@ func solveDay15Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	best, err := day15BestScore(ctx, ingredients, day15TotalTeaspoons)
+	best, err := day15BestScore(ctx, ingredients, day15TotalTeaspoons, requireCalories, targetCalories)
 	if err != nil {
 		return "", err
 	}
 	return strconv.FormatInt(best, 10), nil
+}
+
+func solveDay15Part1(ctx context.Context, input string) (string, error) {
+	return solveDay15(ctx, input, false, 0)
+}
+
+func solveDay15Part2(ctx context.Context, input string) (string, error) {
+	return solveDay15(ctx, input, true, day15TargetCalories)
 }
