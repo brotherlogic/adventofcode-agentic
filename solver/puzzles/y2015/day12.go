@@ -13,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2015, 12, 1, solveDay12Part1)
+	registry.Register(2015, 12, 2, solveDay12Part2)
 }
 
 func parseDay12Input(ctx context.Context, input string) (any, error) {
@@ -41,7 +42,16 @@ func parseDay12Input(ctx context.Context, input string) (any, error) {
 	return root, nil
 }
 
-func sumDay12JSON(ctx context.Context, root any) (int64, error) {
+func objectHasRedValue(m map[string]any) bool {
+	for _, elem := range m {
+		if s, ok := elem.(string); ok && s == "red" {
+			return true
+		}
+	}
+	return false
+}
+
+func sumDay12JSON(ctx context.Context, root any, ignoreRedObjects bool) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -70,6 +80,9 @@ func sumDay12JSON(ctx context.Context, root any) (int64, error) {
 		case []any:
 			stack = append(stack, v...)
 		case map[string]any:
+			if ignoreRedObjects && objectHasRedValue(v) {
+				continue
+			}
 			for _, elem := range v {
 				stack = append(stack, elem)
 			}
@@ -89,7 +102,21 @@ func solveDay12Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	sum, err := sumDay12JSON(ctx, root)
+	sum, err := sumDay12JSON(ctx, root, false)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(sum, 10), nil
+}
+
+func solveDay12Part2(ctx context.Context, input string) (string, error) {
+	root, err := parseDay12Input(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	sum, err := sumDay12JSON(ctx, root, true)
 	if err != nil {
 		return "", err
 	}
