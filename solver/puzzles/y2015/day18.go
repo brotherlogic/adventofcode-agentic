@@ -9,10 +9,14 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
-const day18Part1Steps = 100
+const (
+	day18Part1Steps = 100
+	day18Part2Steps = 100
+)
 
 func init() {
 	registry.Register(2015, 18, 1, solveDay18Part1)
+	registry.Register(2015, 18, 2, solveDay18Part2)
 }
 
 type day18Grid struct {
@@ -138,7 +142,17 @@ func stepDay18Grid(cur, next []byte, rows, cols int) {
 	}
 }
 
-func simulateDay18Part1(ctx context.Context, g day18Grid, steps int) (day18Grid, error) {
+func setDay18CornersOn(cells []byte, rows, cols int) {
+	if rows <= 0 || cols <= 0 {
+		return
+	}
+	cells[0] = 1
+	cells[cols-1] = 1
+	cells[(rows-1)*cols] = 1
+	cells[rows*cols-1] = 1
+}
+
+func simulateDay18(ctx context.Context, g day18Grid, steps int, stuckCorners bool) (day18Grid, error) {
 	if err := ctx.Err(); err != nil {
 		return day18Grid{}, err
 	}
@@ -149,6 +163,9 @@ func simulateDay18Part1(ctx context.Context, g day18Grid, steps int) (day18Grid,
 	cur := make([]byte, len(g.cells))
 	copy(cur, g.cells)
 	next := make([]byte, len(g.cells))
+	if stuckCorners {
+		setDay18CornersOn(cur, g.rows, g.cols)
+	}
 
 	for step := 0; step < steps; step++ {
 		if err := ctx.Err(); err != nil {
@@ -156,21 +173,40 @@ func simulateDay18Part1(ctx context.Context, g day18Grid, steps int) (day18Grid,
 		}
 		stepDay18Grid(cur, next, g.rows, g.cols)
 		cur, next = next, cur
+		if stuckCorners {
+			setDay18CornersOn(cur, g.rows, g.cols)
+		}
 	}
 
 	return day18Grid{rows: g.rows, cols: g.cols, cells: cur}, nil
 }
 
-func solveDay18Part1(ctx context.Context, input string) (string, error) {
+func simulateDay18Part1(ctx context.Context, g day18Grid, steps int) (day18Grid, error) {
+	return simulateDay18(ctx, g, steps, false)
+}
+
+func simulateDay18Part2(ctx context.Context, g day18Grid, steps int) (day18Grid, error) {
+	return simulateDay18(ctx, g, steps, true)
+}
+
+func solveDay18(ctx context.Context, input string, steps int, stuckCorners bool) (string, error) {
 	grid, err := parseDay18Grid(ctx, input)
 	if err != nil {
 		return "", err
 	}
 
-	result, err := simulateDay18Part1(ctx, grid, day18Part1Steps)
+	result, err := simulateDay18(ctx, grid, steps, stuckCorners)
 	if err != nil {
 		return "", err
 	}
 
 	return strconv.Itoa(result.countOn()), nil
+}
+
+func solveDay18Part1(ctx context.Context, input string) (string, error) {
+	return solveDay18(ctx, input, day18Part1Steps, false)
+}
+
+func solveDay18Part2(ctx context.Context, input string) (string, error) {
+	return solveDay18(ctx, input, day18Part2Steps, true)
 }
