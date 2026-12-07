@@ -455,3 +455,21 @@ func TestAllRegisters2015Day14Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "2660")
 	}
 }
+
+func TestAllRegisters2015Day14Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2015, Day: 14, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2015, 14, 2)")
+	}
+
+	sample := "Comet can fly 14 km/s for 10 seconds, but then must rest for 127 seconds.\n" +
+		"Dancer can fly 16 km/s for 11 seconds, but then must rest for 162 seconds.\n"
+
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "1564" {
+		t.Fatalf("got %q, want %q", got, "1564")
+	}
+}
