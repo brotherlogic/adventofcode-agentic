@@ -9,10 +9,14 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
-const day10Part1Iterations = 40
+const (
+	day10Part1Iterations = 40
+	day10Part2Iterations = 50
+)
 
 func init() {
 	registry.Register(2015, 10, 1, solveDay10Part1)
+	registry.Register(2015, 10, 2, solveDay10Part2)
 }
 
 func parseDay10Input(ctx context.Context, input string) ([]byte, error) {
@@ -98,16 +102,24 @@ func lookAndSayLength(ctx context.Context, seed []byte, iterations int) (int, er
 	return len(cur), nil
 }
 
-func solveDay10Part1(ctx context.Context, input string) (string, error) {
+func solveDay10(ctx context.Context, input string, iterations int) (string, error) {
 	seed, err := parseDay10Input(ctx, input)
 	if err != nil {
 		return "", err
 	}
 
-	length, err := lookAndSayLength(ctx, seed, day10Part1Iterations)
+	length, err := lookAndSayLength(ctx, seed, iterations)
 	if err != nil {
 		return "", err
 	}
 
 	return strconv.Itoa(length), nil
+}
+
+func solveDay10Part1(ctx context.Context, input string) (string, error) {
+	return solveDay10(ctx, input, day10Part1Iterations)
+}
+
+func solveDay10Part2(ctx context.Context, input string) (string, error) {
+	return solveDay10(ctx, input, day10Part2Iterations)
 }
