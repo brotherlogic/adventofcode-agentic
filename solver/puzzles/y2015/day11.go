@@ -12,6 +12,7 @@ const day11PasswordLen = 8
 
 func init() {
 	registry.Register(2015, 11, 1, solveDay11Part1)
+	registry.Register(2015, 11, 2, solveDay11Part2)
 }
 
 func parseDay11Input(ctx context.Context, input string) ([]byte, error) {
@@ -133,4 +134,16 @@ func solveDay11Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 	return nextDay11Password(ctx, start)
+}
+
+func solveDay11Part2(ctx context.Context, input string) (string, error) {
+	start, err := parseDay11Input(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	first, err := nextDay11Password(ctx, start)
+	if err != nil {
+		return "", err
+	}
+	return nextDay11Password(ctx, []byte(first))
 }
