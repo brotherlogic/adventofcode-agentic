@@ -66,6 +66,7 @@ func TestDay10LookAndSayLength(t *testing.T) {
 		{name: "four_iterations", seed: "1", iterations: 4, want: 6},
 		{name: "five_iterations", seed: "1", iterations: 5, want: 6},
 		{name: "forty_iterations", seed: "1", iterations: 40, want: 82350},
+		{name: "fifty_iterations", seed: "1", iterations: 50, want: 1166642},
 	}
 
 	for _, tc := range tests {
@@ -142,6 +143,91 @@ func TestDay10Part1CanceledContext(t *testing.T) {
 	fn, ok := registry.Default().Lookup(registry.Key{Year: 2015, Day: 10, Part: 1})
 	if !ok || fn == nil {
 		t.Fatalf("expected (2015, 10, 1) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := fn(ctx, "1")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err=%v, want context.Canceled", err)
+	}
+}
+
+func TestDay10Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2015, Day: 10, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2015, 10, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay10Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2015, Day: 10, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2015, 10, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "seed_1", input: "1", want: "1166642"},
+		{name: "seed_211", input: "211", want: "1227900"},
+		{name: "seed_111221", input: "111221", want: "3369156"},
+		{name: "whitespace_and_crlf", input: "  1\r\n", want: "1166642"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay10Part2InvalidInput(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2015, Day: 10, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2015, 10, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty_input", input: ""},
+		{name: "whitespace_only", input: " \t\r\n "},
+		{name: "letters_in_input", input: "12a3"},
+		{name: "internal_space", input: "12 34"},
+		{name: "internal_newline", input: "12\n34"},
+		{name: "negative_sign", input: "-123"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got nil", tc.input)
+			}
+		})
+	}
+}
+
+func TestDay10Part2CanceledContext(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2015, Day: 10, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2015, 10, 2) to be registered")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
