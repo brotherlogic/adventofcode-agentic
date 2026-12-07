@@ -2619,3 +2619,256 @@ func TestEnsureSolverAssigneeAcrossPaths(t *testing.T) {
 		}
 	})
 }
+
+func TestAutoRemoveSolverLabelWhenCapabilityAlreadyDeployed(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("attempt_1_healthy_solver_with_capability_removes_label_and_submits", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(open) error = %v", err)
+		}
+
+		st, _, _ := env.rec.Status()
+		issueID := st.GetIssueId()
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING {
+			t.Fatalf("phase = %v, want CODING", st.GetPhase())
+		}
+
+		var removed []string
+		env.gh.removeLabelFn = func(ctx context.Context, issueNumber int64, label string) error {
+			removed = append(removed, fmt.Sprintf("%d:%s", issueNumber, label))
+			return env.gh.FakeClient.RemoveLabel(ctx, issueNumber, label)
+		}
+
+		env.tracker.Register("v0.67.0", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "42", DurationMs: 5, BuildVersion: "v0.67.0"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(auto-recover) error = %v", err)
+		}
+
+		wantRemoved := []string{fmt.Sprintf("%d:%s", issueID, DefaultSolverLabel)}
+		if !slices.Equal(removed, wantRemoved) {
+			t.Fatalf("RemoveLabel calls = %v, want %v", removed, wantRemoved)
+		}
+		iss, err := env.gh.GetIssue(ctx, issueID)
+		if err != nil {
+			t.Fatalf("GetIssue() error = %v", err)
+		}
+		if iss.State != github.IssueStateClosed {
+			t.Fatalf("issue state = %v, want closed", iss.State)
+		}
+		if slices.Contains(iss.Labels, DefaultSolverLabel) {
+			t.Fatalf("expected %s removed from issue, labels = %v", DefaultSolverLabel, iss.Labels)
+		}
+		if len(env.solver.SolveCalls()) != 1 {
+			t.Fatalf("SolveCalls = %d, want 1", len(env.solver.SolveCalls()))
+		}
+		if !env.vault.IsPuzzleSolved(2015, 1, 1) {
+			t.Fatalf("expected IsPuzzleSolved(2015, 1, 1) == true")
+		}
+	})
+
+	t.Run("attempt_1_wrong_answer_after_auto_remove_reapplies_label_and_comments", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(open) error = %v", err)
+		}
+
+		st, _, _ := env.rec.Status()
+		issueID := st.GetIssueId()
+
+		var removed []string
+		env.gh.removeLabelFn = func(ctx context.Context, issueNumber int64, label string) error {
+			removed = append(removed, fmt.Sprintf("%d:%s", issueNumber, label))
+			return env.gh.FakeClient.RemoveLabel(ctx, issueNumber, label)
+		}
+
+		env.tracker.Register("v0.67.0", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "99", DurationMs: 5, BuildVersion: "v0.67.0"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeWrong, WaitDuration: time.Minute})
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(wrong) error = %v", err)
+		}
+
+		wantRemoved := []string{fmt.Sprintf("%d:%s", issueID, DefaultSolverLabel)}
+		if !slices.Equal(removed, wantRemoved) {
+			t.Fatalf("RemoveLabel calls = %v, want %v", removed, wantRemoved)
+		}
+		if len(env.solver.SolveCalls()) != 1 {
+			t.Fatalf("SolveCalls = %d, want 1", len(env.solver.SolveCalls()))
+		}
+		iss, err := env.gh.GetIssue(ctx, issueID)
+		if err != nil {
+			t.Fatalf("GetIssue() error = %v", err)
+		}
+		if len(iss.Comments) != 1 {
+			t.Fatalf("Comments = %d, want 1", len(iss.Comments))
+		}
+		if !slices.Contains(iss.Labels, DefaultSolverLabel) {
+			t.Fatalf("expected %s re-added onto issue, labels = %v", DefaultSolverLabel, iss.Labels)
+		}
+		st, _, _ = env.rec.Status()
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING ||
+			st.GetLastTestedVersion() != "v0.67.0" ||
+			st.GetWrongAnswerRetries() != 1 {
+			t.Fatalf("status = %+v, want CODING, LastTestedVersion=v0.67.0, WrongAnswerRetries=1", st)
+		}
+	})
+
+	t.Run("attempt_1_solver_missing_capability_or_unhealthy_remains_in_coding", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(open) error = %v", err)
+		}
+		st, _, _ := env.rec.Status()
+		issueID := st.GetIssueId()
+
+		// Unregistered solver -> stays in CODING with label.
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(unregistered) error = %v", err)
+		}
+		iss, _ := env.gh.GetIssue(ctx, issueID)
+		st, _, _ = env.rec.Status()
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING || !slices.Contains(iss.Labels, DefaultSolverLabel) {
+			t.Fatalf("unregistered: phase=%v labels=%v, want CODING with %s", st.GetPhase(), iss.Labels, DefaultSolverLabel)
+		}
+
+		// Healthy solver without (2015, 1, 1) -> stays in CODING with label.
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 0, Day: 0, Part: 1}})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(missing cap) error = %v", err)
+		}
+		iss, _ = env.gh.GetIssue(ctx, issueID)
+		st, _, _ = env.rec.Status()
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING || !slices.Contains(iss.Labels, DefaultSolverLabel) {
+			t.Fatalf("missing cap: phase=%v labels=%v, want CODING with %s", st.GetPhase(), iss.Labels, DefaultSolverLabel)
+		}
+
+		// Stale/unhealthy solver with (2015, 1, 1) -> stays in CODING with label.
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.clock.Advance(state.DefaultStalenessThreshold + time.Second)
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(stale) error = %v", err)
+		}
+		iss, _ = env.gh.GetIssue(ctx, issueID)
+		st, _, _ = env.rec.Status()
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING || !slices.Contains(iss.Labels, DefaultSolverLabel) {
+			t.Fatalf("stale: phase=%v labels=%v, want CODING with %s", st.GetPhase(), iss.Labels, DefaultSolverLabel)
+		}
+		if len(env.solver.SolveCalls()) != 0 {
+			t.Fatalf("SolveCalls = %d, want 0", len(env.solver.SolveCalls()))
+		}
+	})
+
+	t.Run("retry_cycle_1_with_label_and_deployed_capability_remains_in_coding", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(open) error = %v", err)
+		}
+		st, _, _ := env.rec.Status()
+		issueID := st.GetIssueId()
+
+		if err := env.gh.RemoveLabel(ctx, issueID, DefaultSolverLabel); err != nil {
+			t.Fatalf("RemoveLabel() error = %v", err)
+		}
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "99", DurationMs: 5, BuildVersion: "v1"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeWrong, WaitDuration: time.Minute})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(attempt1 wrong) error = %v", err)
+		}
+		if len(env.solver.SolveCalls()) != 1 {
+			t.Fatalf("SolveCalls after attempt 1 = %d, want 1", len(env.solver.SolveCalls()))
+		}
+
+		// Advance past cooldown and register a new healthy version still advertising (2015, 1, 1).
+		env.clock.Advance(2 * time.Minute)
+		env.tracker.Register("v2", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(unrelated deploy) error = %v", err)
+		}
+
+		iss, _ := env.gh.GetIssue(ctx, issueID)
+		st, _, _ = env.rec.Status()
+		if !slices.Contains(iss.Labels, DefaultSolverLabel) {
+			t.Fatalf("expected %s retained during retry, labels = %v", DefaultSolverLabel, iss.Labels)
+		}
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING {
+			t.Fatalf("phase = %v, want CODING", st.GetPhase())
+		}
+		if len(env.solver.SolveCalls()) != 1 {
+			t.Fatalf("SolveCalls = %d, want 1 (no premature re-run)", len(env.solver.SolveCalls()))
+		}
+	})
+
+	t.Run("unstuck_cycle_2_with_label_and_deployed_capability_remains_in_coding", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		issueID, err := env.gh.FakeClient.CreateIssue(ctx, github.CreateIssueRequest{
+			Title:     "Solve 2015 Day 1 Part 1",
+			Body:      "parked issue for cycle 2 test",
+			Labels:    []string{DefaultStuckLabel, FailureLabelPrefix + FailureClassWrong},
+			Assignees: []string{DefaultAssignee},
+		})
+		if err != nil {
+			t.Fatalf("CreateIssue() error = %v", err)
+		}
+		if err := env.vault.ParkPuzzle(ctx, &pb.StuckEntry{
+			Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+			IssueId:      issueID,
+			Reason:       FailureClassWrong,
+			ParkedAtUnix: env.clock.Now().Unix(),
+		}); err != nil {
+			t.Fatalf("ParkPuzzle() error = %v", err)
+		}
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		if _, err := env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}); err != nil {
+			t.Fatalf("UnstickPuzzle() error = %v", err)
+		}
+
+		env.tracker.Register("v2", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+
+		// First tick adopts/reuses the unstuck issue into CODING with DefaultSolverLabel.
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(reuse) error = %v", err)
+		}
+		// Second tick reconciles active issue while DefaultSolverLabel is still present and solver advertises (2015, 1, 1).
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(tick2) error = %v", err)
+		}
+
+		iss, _ := env.gh.GetIssue(ctx, issueID)
+		st, _, _ := env.rec.Status()
+		if !slices.Contains(iss.Labels, DefaultSolverLabel) {
+			t.Fatalf("expected %s retained in cycle 2, labels = %v", DefaultSolverLabel, iss.Labels)
+		}
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING || st.GetAttemptCycle() != 2 {
+			t.Fatalf("status = %+v, want CODING and AttemptCycle=2", st)
+		}
+		if len(env.solver.SolveCalls()) != 0 {
+			t.Fatalf("SolveCalls = %d, want 0", len(env.solver.SolveCalls()))
+		}
+	})
+}

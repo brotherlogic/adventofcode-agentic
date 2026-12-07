@@ -717,14 +717,39 @@ func (r *Reconciler) reconcileActiveIssueLocked(ctx context.Context, active *pb.
 		return r.updateActivePhaseLocked(ctx, active, pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING)
 	}
 
+	snap := r.deps.Tracker.Status()
 	if slices.Contains(iss.Labels, r.cfg.SolverLabel) {
-		if err := r.ensureSolverAssigneeLocked(ctx, active.GetIssueId(), iss.Assignees); err != nil {
+		autoRecover := false
+		if snap.Registered && snap.Healthy && hasCapability(snap.Capabilities, p) &&
+			active.GetLastTestedVersion() == "" && active.GetLastDryRunVersion() == "" {
+			attempts, err := r.loadAttemptsLocked(ctx, y, d, part)
+			if err != nil {
+				return err
+			}
+			autoRecover = !hasAttemptHistory(attempts)
+		}
+		if !autoRecover {
+			if err := r.ensureSolverAssigneeLocked(ctx, active.GetIssueId(), iss.Assignees); err != nil {
+				return err
+			}
+			return r.updateActivePhaseLocked(ctx, active, pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING)
+		}
+		r.cfg.Logger.Info("solver capability already deployed on first attempt; removing solver label",
+			"issue_id", active.GetIssueId(),
+			"year", y,
+			"day", d,
+			"part", part,
+			"build_version", snap.BuildVersion,
+			"label", r.cfg.SolverLabel,
+		)
+		if err := r.deps.GitHub.RemoveLabel(ctx, active.GetIssueId(), r.cfg.SolverLabel); err != nil {
 			return err
 		}
-		return r.updateActivePhaseLocked(ctx, active, pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING)
+		iss.Labels = slices.DeleteFunc(slices.Clone(iss.Labels), func(lbl string) bool {
+			return lbl == r.cfg.SolverLabel
+		})
 	}
 
-	snap := r.deps.Tracker.Status()
 	if !snap.Registered || !snap.Healthy || !hasCapability(snap.Capabilities, p) {
 		return r.updateActivePhaseLocked(ctx, active, pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY)
 	}
