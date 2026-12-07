@@ -577,3 +577,18 @@ func TestAllRegisters2015Day17Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "3")
 	}
 }
+
+func TestAllRegisters2015Day18Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2015, Day: 18, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2015, 18, 1)")
+	}
+
+	got, err := fn(context.Background(), ".#.#.#\n...##.\n#....#\n..#...\n#.#..#\n####..\n")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "4" {
+		t.Fatalf("got %q, want %q", got, "4")
+	}
+}
