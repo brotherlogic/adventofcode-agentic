@@ -10,6 +10,7 @@ import (
 
 func init() {
 	registry.Register(2015, 5, 1, solveDay05Part1)
+	registry.Register(2015, 5, 2, solveDay05Part2)
 }
 
 func isDay05Part1Nice(s string) bool {
@@ -40,7 +41,40 @@ func isDay05Part1Nice(s string) bool {
 	return vowels >= 3 && hasDouble
 }
 
-func solveDay05Part1(ctx context.Context, input string) (string, error) {
+func isDay05Part2Nice(s string) bool {
+	if len(s) < 4 {
+		return false
+	}
+
+	firstPair := make(map[[2]byte]int, len(s))
+	hasPair := false
+	hasRepeat := false
+
+	for i := 0; i < len(s)-1; i++ {
+		if !hasPair {
+			pair := [2]byte{s[i], s[i+1]}
+			if prevIdx, ok := firstPair[pair]; ok {
+				if i-prevIdx >= 2 {
+					hasPair = true
+				}
+			} else {
+				firstPair[pair] = i
+			}
+		}
+
+		if !hasRepeat && i+2 < len(s) && s[i] == s[i+2] {
+			hasRepeat = true
+		}
+
+		if hasPair && hasRepeat {
+			return true
+		}
+	}
+
+	return hasPair && hasRepeat
+}
+
+func countDay05NiceLines(ctx context.Context, input string, isNice func(string) bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -56,10 +90,18 @@ func solveDay05Part1(ctx context.Context, input string) (string, error) {
 			continue
 		}
 
-		if isDay05Part1Nice(line) {
+		if isNice(line) {
 			niceCount++
 		}
 	}
 
 	return strconv.Itoa(niceCount), nil
+}
+
+func solveDay05Part1(ctx context.Context, input string) (string, error) {
+	return countDay05NiceLines(ctx, input, isDay05Part1Nice)
+}
+
+func solveDay05Part2(ctx context.Context, input string) (string, error) {
+	return countDay05NiceLines(ctx, input, isDay05Part2Nice)
 }
