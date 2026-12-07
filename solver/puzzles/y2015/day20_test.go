@@ -186,3 +186,58 @@ func TestDay20Part1CanceledContext(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func directDivisorSum(n int64) int64 {
+	var sum int64
+	for d := int64(1); d <= n/d; d++ {
+		if n%d == 0 {
+			sum += d
+			if q := n / d; q != d {
+				sum += q
+			}
+		}
+	}
+	return sum
+}
+
+func TestDay20Part1SmallBoundaryAndDirectVerification(t *testing.T) {
+	// Exercise small targetSum values 1..4 where hi < 4 and hi == 4 so the d >= 2 loop
+	// executes 0 or 1 iterations.
+	smallCases := []struct {
+		input string
+		want  string
+	}{
+		{input: "1", want: "1"},
+		{input: "10", want: "1"},
+		{input: "11", want: "2"},
+		{input: "20", want: "2"},
+		{input: "30", want: "2"},
+		{input: "31", want: "3"},
+		{input: "40", want: "3"},
+		{input: "41", want: "4"},
+		{input: "70", want: "4"},
+	}
+	for _, tc := range smallCases {
+		got, err := solveDay20Part1(context.Background(), tc.input)
+		if err != nil {
+			t.Fatalf("solveDay20Part1(%q): unexpected error: %v", tc.input, err)
+		}
+		if got != tc.want {
+			t.Fatalf("solveDay20Part1(%q): got %q, want %q", tc.input, got, tc.want)
+		}
+	}
+
+	for _, target := range []int64{34_000_000, 36_000_000} {
+		got, err := findLowestDay20HousePart1(context.Background(), target)
+		if err != nil {
+			t.Fatalf("findLowestDay20HousePart1(%d): unexpected error: %v", target, err)
+		}
+		if presents := 10 * directDivisorSum(got); presents < target {
+			t.Fatalf("target %d: house %d only gets %d presents", target, got, presents)
+		}
+		want := referenceDay20LowestHouse(target)
+		if got != want {
+			t.Fatalf("target %d: got %d, want %d", target, got, want)
+		}
+	}
+}
