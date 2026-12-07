@@ -26,6 +26,7 @@ type day06Instruction struct {
 
 func init() {
 	registry.Register(2015, 6, 1, solveDay06Part1)
+	registry.Register(2015, 6, 2, solveDay06Part2)
 }
 
 func parseDay06Coord(raw string) (int, int, error) {
@@ -92,15 +93,14 @@ func parseDay06Instruction(lineNum int, line string) (day06Instruction, error) {
 	return day06Instruction{op: op, x1: x1, y1: y1, x2: x2, y2: y2}, nil
 }
 
-func solveDay06Part1(ctx context.Context, input string) (string, error) {
+func runDay06Instructions(ctx context.Context, input string, apply func(day06Instruction)) error {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return err
 	}
 
-	grid := make([]uint8, day06GridSize*day06GridSize)
 	for i, rawLine := range strings.Split(input, "\n") {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return err
 		}
 
 		line := strings.TrimSpace(rawLine)
@@ -110,9 +110,18 @@ func solveDay06Part1(ctx context.Context, input string) (string, error) {
 
 		inst, err := parseDay06Instruction(i+1, line)
 		if err != nil {
-			return "", err
+			return err
 		}
 
+		apply(inst)
+	}
+
+	return nil
+}
+
+func solveDay06Part1(ctx context.Context, input string) (string, error) {
+	grid := make([]uint8, day06GridSize*day06GridSize)
+	err := runDay06Instructions(ctx, input, func(inst day06Instruction) {
 		for y := inst.y1; y <= inst.y2; y++ {
 			row := y * day06GridSize
 			for x := inst.x1; x <= inst.x2; x++ {
@@ -126,6 +135,9 @@ func solveDay06Part1(ctx context.Context, input string) (string, error) {
 				}
 			}
 		}
+	})
+	if err != nil {
+		return "", err
 	}
 
 	lit := 0
@@ -136,4 +148,35 @@ func solveDay06Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(lit), nil
+}
+
+func solveDay06Part2(ctx context.Context, input string) (string, error) {
+	grid := make([]int64, day06GridSize*day06GridSize)
+	err := runDay06Instructions(ctx, input, func(inst day06Instruction) {
+		for y := inst.y1; y <= inst.y2; y++ {
+			row := y * day06GridSize
+			for x := inst.x1; x <= inst.x2; x++ {
+				switch inst.op {
+				case day06TurnOn:
+					grid[row+x]++
+				case day06TurnOff:
+					if grid[row+x] > 0 {
+						grid[row+x]--
+					}
+				case day06Toggle:
+					grid[row+x] += 2
+				}
+			}
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+
+	var total int64
+	for _, v := range grid {
+		total += v
+	}
+
+	return strconv.FormatInt(total, 10), nil
 }
