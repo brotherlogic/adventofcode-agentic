@@ -163,3 +163,122 @@ func TestDay07Part1CanceledContext(t *testing.T) {
 		t.Fatalf("got err=%v, want context.Canceled", err)
 	}
 }
+
+func TestDay07Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2015, Day: 7, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2015, 7, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay07Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2015, Day: 7, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2015, 7, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "simple_shift",
+			input: "1 -> b\nb LSHIFT 1 -> a\n",
+			want:  "4",
+		},
+		{
+			name:  "multi_wire_reset",
+			input: "123 -> b\n456 -> y\nb AND y -> d\nb OR y -> e\nd LSHIFT 2 -> f\ne RSHIFT 1 -> g\nf OR g -> a\n",
+			want:  "2046",
+		},
+		{
+			name:  "override_computed_wire_b",
+			input: "10 -> x\nx LSHIFT 1 -> b\nNOT b -> c\nc RSHIFT 1 -> a\n",
+			want:  "16389",
+		},
+		{
+			name:  "direct_b_to_a",
+			input: "123 -> b\nb -> a\n",
+			want:  "123",
+		},
+		{
+			name:  "no_wire_b_dependency",
+			input: "123 -> a\n",
+			want:  "123",
+		},
+		{
+			name:  "out_of_order_crlf",
+			input: "c -> a\r\n\r\nb LSHIFT 1 -> c\r\n3 -> b\r\n",
+			want:  "12",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay07Part2InvalidInput(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2015, Day: 7, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2015, 7, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: " \t\r\n "},
+		{name: "missing_wire_a", input: "123 -> x"},
+		{name: "undefined_wire", input: "b -> a"},
+		{name: "duplicate_destination", input: "1 -> a\n2 -> a"},
+		{name: "two_node_cycle", input: "b -> a\na -> b"},
+		{name: "self_cycle", input: "a -> a"},
+		{name: "missing_arrow", input: "123 a"},
+		{name: "unknown_operator", input: "123 XOR 456 -> a"},
+		{name: "extra_tokens", input: "1 AND 2 3 -> a"},
+		{name: "uppercase_wire_operand", input: "A -> a"},
+		{name: "numeric_destination", input: "x -> 123"},
+		{name: "out_of_range_uint16", input: "65536 -> a"},
+		{name: "negative_uint16", input: "-1 -> a"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got nil", tc.input)
+			}
+		})
+	}
+}
+
+func TestDay07Part2CanceledContext(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2015, Day: 7, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2015, 7, 2) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := fn(ctx, "1 -> b\nb LSHIFT 1 -> a\n")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err=%v, want context.Canceled", err)
+	}
+}
