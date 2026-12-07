@@ -34,6 +34,7 @@ type day07Expr struct {
 
 func init() {
 	registry.Register(2015, 7, 1, solveDay07Part1)
+	registry.Register(2015, 7, 2, solveDay07Part2)
 }
 
 func isValidDay07Wire(s string) bool {
@@ -218,4 +219,31 @@ func solveDay07Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatUint(uint64(val), 10), nil
+}
+
+func solveDay07Part2(ctx context.Context, input string) (string, error) {
+	circuit, err := parseDay07Circuit(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	valA, err := evalDay07Wire(ctx, circuit, "a")
+	if err != nil {
+		return "", err
+	}
+
+	circuit["b"] = day07Expr{
+		op: day07Assign,
+		left: day07Operand{
+			isLiteral: true,
+			value:     valA,
+		},
+	}
+
+	newValA, err := evalDay07Wire(ctx, circuit, "a")
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatUint(uint64(newValA), 10), nil
 }
