@@ -55,9 +55,16 @@ func findLowestDay20HousePart1(ctx context.Context, targetPresents int64) (int64
 		blockLen := min(day20BlockSize, targetSum-lo+1)
 		hi := lo + blockLen - 1
 		buf := sums[:blockLen]
-		clear(buf)
+		for i := int64(0); i < blockLen; i++ {
+			house := lo + i
+			if house == 1 {
+				buf[i] = 1
+			} else {
+				buf[i] = 1 + house
+			}
+		}
 
-		for d := int64(1); d <= hi/d; d++ {
+		for d := int64(2); d <= hi/d; d++ {
 			q := (lo-1)/d + 1
 			if q < d {
 				q = d
