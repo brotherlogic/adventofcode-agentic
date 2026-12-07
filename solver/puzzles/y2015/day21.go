@@ -52,6 +52,7 @@ var day21Rings = []day21Item{
 
 func init() {
 	registry.Register(2015, 21, 1, solveDay21Part1)
+	registry.Register(2015, 21, 2, solveDay21Part2)
 }
 
 func parseDay21Boss(ctx context.Context, input string) (day21Fighter, error) {
@@ -194,6 +195,59 @@ func solveDay21Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	cost, err := day21MinWinningCost(ctx, day21PlayerHP, boss)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(cost), nil
+}
+
+func day21MaxLosingCost(ctx context.Context, playerHP int, boss day21Fighter) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if playerHP <= 0 {
+		return 0, fmt.Errorf("y2015 day21: player HP must be positive, got %d", playerHP)
+	}
+
+	ringCombos := day21RingCombos()
+	bestCost := -1
+
+	for _, weapon := range day21Weapons {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		for _, armor := range day21Armors {
+			for _, rings := range ringCombos {
+				cost := weapon.cost + armor.cost + rings.cost
+				if bestCost != -1 && cost <= bestCost {
+					continue
+				}
+				player := day21Fighter{
+					hp:     playerHP,
+					damage: weapon.damage + armor.damage + rings.damage,
+					armor:  weapon.armor + armor.armor + rings.armor,
+				}
+				if !day21PlayerWins(player, boss) {
+					bestCost = cost
+				}
+			}
+		}
+	}
+
+	if bestCost == -1 {
+		return 0, fmt.Errorf("y2015 day21: no equipment loadout loses to boss %+v", boss)
+	}
+	return bestCost, nil
+}
+
+func solveDay21Part2(ctx context.Context, input string) (string, error) {
+	boss, err := parseDay21Boss(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	cost, err := day21MaxLosingCost(ctx, day21PlayerHP, boss)
 	if err != nil {
 		return "", err
 	}
