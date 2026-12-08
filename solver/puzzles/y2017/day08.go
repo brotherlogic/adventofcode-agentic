@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2017, 8, 1, solveDay08Part1)
+	registry.Register(2017, 8, 2, solveDay08Part2)
 }
 
 type registerInstruction struct {
@@ -110,17 +111,17 @@ func evalRegisterCondition(lhs int64, op string, rhs int64) (bool, error) {
 	}
 }
 
-func solveDay08Part1(ctx context.Context, input string) (string, error) {
+func executeRegisterInstructions(ctx context.Context, input string) (finalMax int64, everMax int64, err error) {
 	instructions, err := parseRegisterInstructions(ctx, input)
 	if err != nil {
-		return "", err
+		return 0, 0, err
 	}
 
 	regs := make(map[string]int64)
 	for i, inst := range instructions {
 		if i&1023 == 0 {
 			if err := ctx.Err(); err != nil {
-				return "", err
+				return 0, 0, err
 			}
 		}
 
@@ -133,21 +134,41 @@ func solveDay08Part1(ctx context.Context, input string) (string, error) {
 
 		matched, err := evalRegisterCondition(regs[inst.condReg], inst.condOp, inst.condVal)
 		if err != nil {
-			return "", err
+			return 0, 0, err
 		}
 		if matched {
 			regs[inst.target] += inst.delta
+			if regs[inst.target] > everMax {
+				everMax = regs[inst.target]
+			}
 		}
 	}
 
 	first := true
-	var maxVal int64
 	for _, v := range regs {
-		if first || v > maxVal {
-			maxVal = v
+		if first || v > finalMax {
+			finalMax = v
 			first = false
 		}
 	}
 
-	return strconv.FormatInt(maxVal, 10), nil
+	return finalMax, everMax, nil
+}
+
+func solveDay08Part1(ctx context.Context, input string) (string, error) {
+	finalMax, _, err := executeRegisterInstructions(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(finalMax, 10), nil
+}
+
+func solveDay08Part2(ctx context.Context, input string) (string, error) {
+	_, everMax, err := executeRegisterInstructions(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(everMax, 10), nil
 }
