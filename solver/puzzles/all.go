@@ -6,4 +6,5 @@ package puzzles
 import (
 	_ "github.com/brotherlogic/adventofcode-agentic/solver/puzzles/y0000"
 	_ "github.com/brotherlogic/adventofcode-agentic/solver/puzzles/y2015"
+	_ "github.com/brotherlogic/adventofcode-agentic/solver/puzzles/y2016"
 )
