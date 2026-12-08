@@ -36,6 +36,7 @@ type day23Inst struct {
 
 func init() {
 	registry.Register(2015, 23, 1, solveDay23Part1)
+	registry.Register(2015, 23, 2, solveDay23Part2)
 }
 
 func parseDay23Register(token string) (day23Reg, error) {
@@ -209,16 +210,24 @@ func runDay23Program(ctx context.Context, prog []day23Inst, initA, initB uint64)
 	return regs[day23RegA], regs[day23RegB], nil
 }
 
-func solveDay23Part1(ctx context.Context, input string) (string, error) {
+func solveDay23(ctx context.Context, input string, initA uint64) (string, error) {
 	prog, err := parseDay23Program(ctx, input)
 	if err != nil {
 		return "", err
 	}
 
-	_, b, err := runDay23Program(ctx, prog, 0, 0)
+	_, b, err := runDay23Program(ctx, prog, initA, 0)
 	if err != nil {
 		return "", err
 	}
 
 	return strconv.FormatUint(b, 10), nil
+}
+
+func solveDay23Part1(ctx context.Context, input string) (string, error) {
+	return solveDay23(ctx, input, 0)
+}
+
+func solveDay23Part2(ctx context.Context, input string) (string, error) {
+	return solveDay23(ctx, input, 1)
 }

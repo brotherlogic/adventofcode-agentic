@@ -24,6 +24,19 @@ func TestDay23Part1Registered(t *testing.T) {
 	}
 }
 
+func TestDay23Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2015, Day: 23, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2015, 23, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
 func TestDay23SpecExample(t *testing.T) {
 	input := "inc a\njio a, +2\ntpl a\ninc a\n"
 	prog, err := parseDay23Program(context.Background(), input)
@@ -234,4 +247,71 @@ func TestDay23Errors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDay23Part2(t *testing.T) {
+	t.Run("initial_register_a_is_one", func(t *testing.T) {
+		input := "jio a, +2\ninc b\ninc b\n"
+		got1, err := solveDay23Part1(context.Background(), input)
+		if err != nil {
+			t.Fatalf("solveDay23Part1 unexpected error: %v", err)
+		}
+		if got1 != "2" {
+			t.Fatalf("solveDay23Part1 got %q, want %q", got1, "2")
+		}
+
+		got2, err := solveDay23Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("solveDay23Part2 unexpected error: %v", err)
+		}
+		if got2 != "1" {
+			t.Fatalf("solveDay23Part2 got %q, want %q", got2, "1")
+		}
+	})
+
+	t.Run("branching_collatz_program", func(t *testing.T) {
+		input := "" +
+			"jio a, +4\n" +
+			"inc a\n" +
+			"inc a\n" +
+			"jmp +3\n" +
+			"tpl a\n" +
+			"jmp +1\n" +
+			"jio a, +8\n" +
+			"inc b\n" +
+			"jie a, +4\n" +
+			"tpl a\n" +
+			"inc a\n" +
+			"jmp +2\n" +
+			"hlf a\n" +
+			"jmp -7\n"
+
+		got1, err := solveDay23Part1(context.Background(), input)
+		if err != nil {
+			t.Fatalf("solveDay23Part1 unexpected error: %v", err)
+		}
+		if got1 != "1" {
+			t.Fatalf("solveDay23Part1 got %q, want %q", got1, "1")
+		}
+
+		got2, err := solveDay23Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("solveDay23Part2 unexpected error: %v", err)
+		}
+		if got2 != "7" {
+			t.Fatalf("solveDay23Part2 got %q, want %q", got2, "7")
+		}
+	})
+
+	t.Run("errors", func(t *testing.T) {
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		if _, err := solveDay23Part2(canceledCtx, "inc b\n"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from solveDay23Part2, got %v", err)
+		}
+		if _, err := solveDay23Part2(context.Background(), "nop a\n"); err == nil {
+			t.Fatalf("expected error for malformed input in solveDay23Part2, got nil")
+		}
+	})
 }
