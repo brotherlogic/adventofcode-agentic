@@ -15,6 +15,7 @@ import (
 
 func init() {
 	registry.Register(2016, 20, 1, solveDay20Part1)
+	registry.Register(2016, 20, 2, solveDay20Part2)
 }
 
 const maxDay20IP uint64 = math.MaxUint32
@@ -122,5 +123,42 @@ func solveDay20Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
+	return strconv.FormatUint(ans, 10), nil
+}
+
+// countAllowedIPs returns the number of IPs in [0, maxIP] not covered by any blocked range.
+func countAllowedIPs(ranges []ipRange, maxIP uint64) uint64 {
+	merged := mergeDay20Ranges(ranges)
+	var allowed uint64
+	var next uint64
+	for _, r := range merged {
+		if r.start > maxIP {
+			break
+		}
+		if r.start > next {
+			allowed += r.start - next
+		}
+		if r.end >= maxIP {
+			return allowed
+		}
+		next = r.end + 1
+	}
+	if next <= maxIP {
+		allowed += maxIP - next + 1
+	}
+	return allowed
+}
+
+func solveDay20Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	ranges, err := parseDay20Ranges(input)
+	if err != nil {
+		return "", err
+	}
+
+	ans := countAllowedIPs(ranges, maxDay20IP)
 	return strconv.FormatUint(ans, 10), nil
 }
