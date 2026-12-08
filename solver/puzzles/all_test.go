@@ -1521,3 +1521,27 @@ func TestAllRegisters2016Day21Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "fbdecgha")
 	}
 }
+
+func TestAllRegisters2016Day21Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 21, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2016, 21, 2)")
+	}
+
+	sample := "swap position 4 with position 0\n" +
+		"swap letter d with letter b\n" +
+		"reverse positions 0 through 4\n" +
+		"rotate left 1 step\n" +
+		"move position 1 to position 4\n" +
+		"move position 3 to position 0\n" +
+		"rotate based on position of letter b\n" +
+		"rotate based on position of letter d\n"
+
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "efghdabc" {
+		t.Fatalf("got %q, want %q", got, "efghdabc")
+	}
+}
