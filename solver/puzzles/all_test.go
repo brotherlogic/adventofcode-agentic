@@ -1133,3 +1133,24 @@ func TestAllRegisters2016Day09Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "445")
 	}
 }
+
+func TestAllRegisters2016Day10Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 10, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2016, 10, 1)")
+	}
+
+	sample := "value 61 goes to bot 2\n" +
+		"bot 2 gives low to bot 1 and high to bot 0\n" +
+		"value 3 goes to bot 1\n" +
+		"bot 1 gives low to output 1 and high to bot 0\n" +
+		"bot 0 gives low to output 2 and high to output 0\n" +
+		"value 17 goes to bot 2\n"
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "2" {
+		t.Fatalf("got %q, want %q", got, "2")
+	}
+}
