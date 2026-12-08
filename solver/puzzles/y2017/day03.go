@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2017, 3, 1, solveDay03Part1)
+	registry.Register(2017, 3, 2, solveDay03Part2)
 }
 
 func parseDay03Square(ctx context.Context, input string) (int64, error) {
@@ -86,4 +88,75 @@ func solveDay03Part1(ctx context.Context, input string) (string, error) {
 	dist := ring + along
 
 	return strconv.FormatUint(dist, 10), nil
+}
+
+type spiralPoint struct {
+	x int
+	y int
+}
+
+func solveDay03Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	n, err := parseDay03Square(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	target := big.NewInt(n)
+	grid := map[spiralPoint]*big.Int{
+		{x: 0, y: 0}: big.NewInt(1),
+	}
+
+	dirs := [4]spiralPoint{
+		{x: 1, y: 0},  // right
+		{x: 0, y: 1},  // up
+		{x: -1, y: 0}, // left
+		{x: 0, y: -1}, // down
+	}
+
+	x, y := 0, 0
+	dirIdx := 0
+	stepLen := 1
+	stepsInLeg := 0
+	legsCompleted := 0
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+
+		x += dirs[dirIdx].x
+		y += dirs[dirIdx].y
+
+		sum := new(big.Int)
+		for dx := -1; dx <= 1; dx++ {
+			for dy := -1; dy <= 1; dy++ {
+				if dx == 0 && dy == 0 {
+					continue
+				}
+				if v, ok := grid[spiralPoint{x: x + dx, y: y + dy}]; ok {
+					sum.Add(sum, v)
+				}
+			}
+		}
+
+		if sum.Cmp(target) > 0 {
+			return sum.String(), nil
+		}
+
+		grid[spiralPoint{x: x, y: y}] = sum
+
+		stepsInLeg++
+		if stepsInLeg == stepLen {
+			stepsInLeg = 0
+			dirIdx = (dirIdx + 1) % 4
+			legsCompleted++
+			if legsCompleted%2 == 0 {
+				stepLen++
+			}
+		}
+	}
 }
