@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2017, 5, 1, solveDay05Part1)
+	registry.Register(2017, 5, 2, solveDay05Part2)
 }
 
 func parseJumpOffsets(ctx context.Context, input string) ([]int, error) {
@@ -62,6 +63,33 @@ func solveDay05Part1(ctx context.Context, input string) (string, error) {
 
 		jump := offsets[ip]
 		offsets[ip]++
+		ip += jump
+		steps++
+	}
+
+	return strconv.FormatInt(steps, 10), nil
+}
+
+func solveDay05Part2(ctx context.Context, input string) (string, error) {
+	offsets, err := parseJumpOffsets(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	var steps int64
+	for ip := 0; ip >= 0 && ip < len(offsets); {
+		if steps&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		jump := offsets[ip]
+		if jump >= 3 {
+			offsets[ip]--
+		} else {
+			offsets[ip]++
+		}
 		ip += jump
 		steps++
 	}
