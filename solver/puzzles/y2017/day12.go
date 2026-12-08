@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2017, 12, 1, solveDay12Part1)
+	registry.Register(2017, 12, 2, solveDay12Part2)
 }
 
 func parseNonNegativeInt(s string) (int, error) {
@@ -90,9 +91,10 @@ func parseDay12Graph(ctx context.Context, input string) (map[int][]int, error) {
 	return adj, nil
 }
 
-func bfsComponentSize(ctx context.Context, adj map[int][]int, start int) (int, error) {
-	visited := map[int]struct{}{start: {}}
+func bfsMarkComponent(ctx context.Context, adj map[int][]int, start int, visited map[int]struct{}) (int, error) {
+	visited[start] = struct{}{}
 	queue := []int{start}
+	count := 1
 	steps := 0
 
 	for len(queue) > 0 {
@@ -112,10 +114,11 @@ func bfsComponentSize(ctx context.Context, adj map[int][]int, start int) (int, e
 			}
 			visited[next] = struct{}{}
 			queue = append(queue, next)
+			count++
 		}
 	}
 
-	return len(visited), nil
+	return count, nil
 }
 
 func solveDay12Part1(ctx context.Context, input string) (string, error) {
@@ -128,9 +131,39 @@ func solveDay12Part1(ctx context.Context, input string) (string, error) {
 		return "", fmt.Errorf("y2017 day12: program 0 not found")
 	}
 
-	count, err := bfsComponentSize(ctx, adj, 0)
+	visited := make(map[int]struct{})
+	count, err := bfsMarkComponent(ctx, adj, 0, visited)
 	if err != nil {
 		return "", err
 	}
 	return strconv.Itoa(count), nil
+}
+
+func solveDay12Part2(ctx context.Context, input string) (string, error) {
+	adj, err := parseDay12Graph(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	visited := make(map[int]struct{}, len(adj))
+	groups := 0
+	iters := 0
+	for node := range adj {
+		if iters&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		iters++
+
+		if _, seen := visited[node]; seen {
+			continue
+		}
+		if _, err := bfsMarkComponent(ctx, adj, node, visited); err != nil {
+			return "", err
+		}
+		groups++
+	}
+
+	return strconv.Itoa(groups), nil
 }
