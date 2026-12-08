@@ -1545,3 +1545,30 @@ func TestAllRegisters2016Day21Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "efghdabc")
 	}
 }
+
+func TestAllRegisters2016Day22Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 22, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2016, 22, 1)")
+	}
+
+	sample := "root@ebhq-gridcenter# df -h\n" +
+		"Filesystem              Size  Used  Avail  Use%\n" +
+		"/dev/grid/node-x0-y0     10T    8T     2T   80%\n" +
+		"/dev/grid/node-x0-y1     11T    6T     5T   54%\n" +
+		"/dev/grid/node-x0-y2     32T   28T     4T   87%\n" +
+		"/dev/grid/node-x1-y0      9T    7T     2T   77%\n" +
+		"/dev/grid/node-x1-y1      8T    0T     8T    0%\n" +
+		"/dev/grid/node-x1-y2     11T    7T     4T   63%\n" +
+		"/dev/grid/node-x2-y0     10T    6T     4T   60%\n" +
+		"/dev/grid/node-x2-y1      9T    8T     1T   88%\n" +
+		"/dev/grid/node-x2-y2      9T    6T     3T   66%\n"
+
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "7" {
+		t.Fatalf("got %q, want %q", got, "7")
+	}
+}
