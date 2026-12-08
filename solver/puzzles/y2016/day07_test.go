@@ -154,3 +154,148 @@ func TestDay07Part1CanceledContext(t *testing.T) {
 		t.Fatalf("got err=%v, want context.Canceled", err)
 	}
 }
+
+func TestDay07Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2016, Day: 7, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 7, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay07Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 7, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 7, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "aba_with_matching_bab",
+			input: "aba[bab]xyz\n",
+			want:  "1",
+		},
+		{
+			name:  "xyx_without_yxy_in_hypernet",
+			input: "xyx[xyx]xyx\n",
+			want:  "0",
+		},
+		{
+			name:  "overlapping_eke_with_kek_ignoring_aaa",
+			input: "aaa[kek]eke\n",
+			want:  "1",
+		},
+		{
+			name:  "overlapping_zaz_and_zbz_matches_bzb",
+			input: "zazbz[bzb]cdb\n",
+			want:  "1",
+		},
+		{
+			name: "combined_examples",
+			input: "aba[bab]xyz\n" +
+				"xyx[xyx]xyx\n" +
+				"aaa[kek]eke\n" +
+				"zazbz[bzb]cdb\n",
+			want: "3",
+		},
+		{
+			name:  "multiple_supernets_and_hypernets_cross_match",
+			input: "abcd[bab]efgh[xyz]aba\n",
+			want:  "1",
+		},
+		{
+			name:  "overlapping_bab_inside_hypernet",
+			input: "aba[zbab]xyz\n",
+			want:  "1",
+		},
+		{
+			name:  "boundary_across_brackets_does_not_form_aba_or_bab",
+			input: "ab[a]b[ab]\na[ba]b[ab]\n",
+			want:  "0",
+		},
+		{
+			name:  "identical_three_chars_not_aba_or_bab",
+			input: "aaa[aaa]bbb\naaa[bab]ccc\n",
+			want:  "0",
+		},
+		{
+			name: "leading_trailing_adjacent_hypernets",
+			input: "[bab]aba\n" +
+				"aba[bab]\n" +
+				"aba[xyz][bab]\n",
+			want: "3",
+		},
+		{
+			name:  "missing_hypernet_or_supernet",
+			input: "aba\n[bab]\n",
+			want:  "0",
+		},
+		{
+			name:  "mixed_whitespace_crlf_blank_lines",
+			input: "  aba[bab]xyz \r\n\n\t xyx[xyx]xyx\r\n  zazbz[bzb]cdb \n\n",
+			want:  "2",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay07Part2InvalidInputs(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 7, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 7, 2) to be registered")
+	}
+
+	invalid := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: "  \n\t\r\n  "},
+		{name: "unclosed_bracket", input: "aba[bab"},
+		{name: "unmatched_closing_bracket", input: "aba]bab"},
+		{name: "nested_bracket", input: "aba[ba[b]]"},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got %q", tc.input, got)
+			}
+		})
+	}
+}
+
+func TestDay07Part2CanceledContext(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 7, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 7, 2) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := fn(ctx, "aba[bab]xyz\n")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err=%v, want context.Canceled", err)
+	}
+}
