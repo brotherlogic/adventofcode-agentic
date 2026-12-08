@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2016, 23, 1, solveDay23Part1)
+	registry.Register(2016, 23, 2, solveDay23Part2)
 }
 
 type day23Op int
@@ -331,4 +332,8 @@ func solveDay23(ctx context.Context, input string, initRegs [4]int64) (string, e
 
 func solveDay23Part1(ctx context.Context, input string) (string, error) {
 	return solveDay23(ctx, input, [4]int64{7, 0, 0, 0})
+}
+
+func solveDay23Part2(ctx context.Context, input string) (string, error) {
+	return solveDay23(ctx, input, [4]int64{12, 0, 0, 0})
 }
