@@ -10,6 +10,7 @@ import (
 
 func init() {
 	registry.Register(2016, 6, 1, solveDay06Part1)
+	registry.Register(2016, 6, 2, solveDay06Part2)
 }
 
 func parseDay06Messages(input string) ([][]rune, error) {
@@ -40,6 +41,14 @@ func parseDay06Messages(input string) ([][]rune, error) {
 }
 
 func solveDay06Part1(ctx context.Context, input string) (string, error) {
+	return solveDay06(ctx, input, false)
+}
+
+func solveDay06Part2(ctx context.Context, input string) (string, error) {
+	return solveDay06(ctx, input, true)
+}
+
+func solveDay06(ctx context.Context, input string, pickLeastCommon bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -71,7 +80,13 @@ func solveDay06Part1(ctx context.Context, input string) (string, error) {
 		var bestRune rune
 		bestCount := -1
 		for r, count := range freq {
-			if count > bestCount || (count == bestCount && r < bestRune) {
+			better := false
+			if pickLeastCommon {
+				better = bestCount == -1 || count < bestCount || (count == bestCount && r < bestRune)
+			} else {
+				better = count > bestCount || (count == bestCount && r < bestRune)
+			}
+			if better {
 				bestRune = r
 				bestCount = count
 			}
