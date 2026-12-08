@@ -3,6 +3,7 @@ package y2017
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2017, 4, 1, solveDay04Part1)
+	registry.Register(2017, 4, 2, solveDay04Part2)
 }
 
 func hasNoDuplicateWords(words []string) bool {
@@ -24,7 +26,25 @@ func hasNoDuplicateWords(words []string) bool {
 	return true
 }
 
-func solveDay04Part1(ctx context.Context, input string) (string, error) {
+func canonicalWord(word string) string {
+	runes := []rune(word)
+	slices.Sort(runes)
+	return string(runes)
+}
+
+func hasNoAnagramWords(words []string) bool {
+	seen := make(map[string]struct{}, len(words))
+	for _, word := range words {
+		key := canonicalWord(word)
+		if _, exists := seen[key]; exists {
+			return false
+		}
+		seen[key] = struct{}{}
+	}
+	return true
+}
+
+func countValidPassphrases(ctx context.Context, input string, validFn func([]string) bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -45,7 +65,7 @@ func solveDay04Part1(ctx context.Context, input string) (string, error) {
 		}
 		nonEmpty++
 
-		if hasNoDuplicateWords(words) {
+		if validFn(words) {
 			valid++
 		}
 	}
@@ -55,4 +75,12 @@ func solveDay04Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(valid), nil
+}
+
+func solveDay04Part1(ctx context.Context, input string) (string, error) {
+	return countValidPassphrases(ctx, input, hasNoDuplicateWords)
+}
+
+func solveDay04Part2(ctx context.Context, input string) (string, error) {
+	return countValidPassphrases(ctx, input, hasNoAnagramWords)
 }
