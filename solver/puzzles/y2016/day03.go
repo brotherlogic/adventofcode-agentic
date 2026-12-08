@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2016, 3, 1, solveDay03Part1)
+	registry.Register(2016, 3, 2, solveDay03Part2)
 }
 
 func parseDay03Triangles(input string) ([][3]int64, error) {
@@ -69,6 +70,36 @@ func solveDay03Part1(ctx context.Context, input string) (string, error) {
 		}
 		if isValidTriangle(t[0], t[1], t[2]) {
 			count++
+		}
+	}
+
+	return strconv.Itoa(count), nil
+}
+
+func solveDay03Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	rows, err := parseDay03Triangles(input)
+	if err != nil {
+		return "", err
+	}
+	if len(rows)%3 != 0 {
+		return "", fmt.Errorf("y2016 day03 part 2: row count %d is not a multiple of 3", len(rows))
+	}
+
+	count := 0
+	for i := 0; i < len(rows); i += 3 {
+		if (i/3)&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		for col := 0; col < 3; col++ {
+			if isValidTriangle(rows[i][col], rows[i+1][col], rows[i+2][col]) {
+				count++
+			}
 		}
 	}
 
