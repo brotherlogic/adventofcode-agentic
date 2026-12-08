@@ -209,3 +209,136 @@ func TestDay14Part1CanceledContext(t *testing.T) {
 		t.Fatalf("got err=%v, want context.Canceled", err)
 	}
 }
+
+func TestDay14Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2016, Day: 14, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 14, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay14StretchDigest(t *testing.T) {
+	cases := []struct {
+		extra int
+		want  string
+	}{
+		{extra: 0, want: "577571be4de9dcce85a041ba0410f29f"},
+		{extra: 1, want: "eec80a0c92dc8a0777c619d9bb51e910"},
+		{extra: 2, want: "16062ce768787384c81fe17a7a60c7e3"},
+		{extra: 2016, want: "a107ff634856bb300138cac6568c0f24"},
+	}
+
+	buf := make([]byte, len("abc"), len("abc")+20)
+	copy(buf, "abc")
+
+	for _, tc := range cases {
+		t.Run("extra_"+strconv.Itoa(tc.extra), func(t *testing.T) {
+			sum := day14StretchedDigest(buf, "abc", 0, tc.extra)
+			got := hex.EncodeToString(sum[:])
+			if got != tc.want {
+				t.Fatalf("extra=%d got %q, want %q", tc.extra, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay14Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 14, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 14, 2) to be registered")
+	}
+
+	t.Run("sample_stretched_milestones", func(t *testing.T) {
+		buf := make([]byte, len("abc"), len("abc")+20)
+		copy(buf, "abc")
+
+		info5 := day14ScanDigest(day14StretchedDigest(buf, "abc", 5, day14Part2ExtraHashes))
+		if info5.triplet != 2 {
+			t.Fatalf("abc5 stretched triplet = %d, want 2", info5.triplet)
+		}
+
+		info10 := day14ScanDigest(day14StretchedDigest(buf, "abc", 10, day14Part2ExtraHashes))
+		if info10.triplet != 0xe {
+			t.Fatalf("abc10 stretched triplet = %d, want 0xe", info10.triplet)
+		}
+
+		info89 := day14ScanDigest(day14StretchedDigest(buf, "abc", 89, day14Part2ExtraHashes))
+		if info89.quintMask&(1<<0xe) == 0 {
+			t.Fatalf("abc89 stretched quintMask = %#x, expected bit 0xe", info89.quintMask)
+		}
+
+		info22551 := day14ScanDigest(day14StretchedDigest(buf, "abc", 22551, day14Part2ExtraHashes))
+		if info22551.triplet != 0xf {
+			t.Fatalf("abc22551 stretched triplet = %d, want 0xf", info22551.triplet)
+		}
+
+		info22859 := day14ScanDigest(day14StretchedDigest(buf, "abc", 22859, day14Part2ExtraHashes))
+		if info22859.quintMask&(1<<0xf) == 0 {
+			t.Fatalf("abc22859 stretched quintMask = %#x, expected bit 0xf", info22859.quintMask)
+		}
+	})
+
+	t.Run("sample_key_indices", func(t *testing.T) {
+		got, err := day14NthKeyIndexStretched(context.Background(), "abc", 1, day14Part2ExtraHashes)
+		if err != nil {
+			t.Fatalf("nth=1 unexpected error: %v", err)
+		}
+		if got != 10 {
+			t.Fatalf("nth=1 got %d, want 10", got)
+		}
+	})
+
+	t.Run("sample_registered_solver", func(t *testing.T) {
+		got, err := fn(context.Background(), "abc\n")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "22551" {
+			t.Fatalf("got %q, want %q", got, "22551")
+		}
+	})
+}
+
+func TestDay14Part2InvalidInputs(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 14, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 14, 2) to be registered")
+	}
+
+	invalid := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: " \t\r\n "},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got %q", tc.input, got)
+			}
+		})
+	}
+}
+
+func TestDay14Part2CanceledContext(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 14, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 14, 2) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := fn(ctx, "abc")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err=%v, want context.Canceled", err)
+	}
+}

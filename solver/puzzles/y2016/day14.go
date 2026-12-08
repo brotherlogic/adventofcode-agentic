@@ -5,17 +5,27 @@ import (
 	"crypto/md5"
 	"errors"
 	"math/bits"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
 func init() {
 	registry.Register(2016, 14, 1, solveDay14Part1)
+	registry.Register(2016, 14, 2, solveDay14Part2)
 }
 
-const day14Lookahead = 1000
+const (
+	day14Lookahead        = 1000
+	day14Part2ExtraHashes = 2016
+	day14HexDigits        = "0123456789abcdef"
+	day14BatchSize        = 1024
+	day14WorkerChunk      = 16
+)
 
 type day14HashInfo struct {
 	triplet   int8
@@ -66,20 +76,99 @@ func day14ScanDigest(sum [md5.Size]byte) day14HashInfo {
 	}
 }
 
+func day14StretchedDigest(buf []byte, salt string, idx int, extraHashes int) [md5.Size]byte {
+	candidate := strconv.AppendInt(buf[:len(salt)], int64(idx), 10)
+	sum := md5.Sum(candidate)
+	if extraHashes <= 0 {
+		return sum
+	}
+
+	var hexBuf [md5.Size * 2]byte
+	for range extraHashes {
+		for i, b := range sum {
+			hexBuf[i*2] = day14HexDigits[b>>4]
+			hexBuf[i*2+1] = day14HexDigits[b&0x0f]
+		}
+		sum = md5.Sum(hexBuf[:])
+	}
+	return sum
+}
+
+func day14FillBatch(ctx context.Context, salt string, extraHashes int, startIdx int, dst []day14HashInfo) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(dst) == 0 {
+		return nil
+	}
+
+	workers := min(max(runtime.GOMAXPROCS(0), 1), len(dst))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+
+			buf := make([]byte, len(salt), len(salt)+20)
+			copy(buf, salt)
+
+			for {
+				off := int(next.Add(day14WorkerChunk) - day14WorkerChunk)
+				if off >= len(dst) {
+					return
+				}
+				end := min(off+day14WorkerChunk, len(dst))
+				for j := off; j < end; j++ {
+					if ctx.Err() != nil {
+						return
+					}
+					dst[j] = day14ScanDigest(day14StretchedDigest(buf, salt, startIdx+j, extraHashes))
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	return ctx.Err()
+}
+
 func day14NthKeyIndex(ctx context.Context, salt string, targetKeys int) (int, error) {
+	return day14NthKeyIndexStretched(ctx, salt, targetKeys, 0)
+}
+
+func day14NthKeyIndexStretched(ctx context.Context, salt string, targetKeys int, extraHashes int) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	if targetKeys <= 0 {
 		return 0, errors.New("y2016 day14: targetKeys must be positive")
 	}
+	if extraHashes < 0 {
+		return 0, errors.New("y2016 day14: extraHashes must be non-negative")
+	}
 
-	buf := make([]byte, len(salt), len(salt)+20)
-	copy(buf, salt)
-
-	computeInfo := func(idx int) day14HashInfo {
-		candidate := strconv.AppendInt(buf[:len(salt)], int64(idx), 10)
-		return day14ScanDigest(md5.Sum(candidate))
+	var computeInfo func(idx int) (day14HashInfo, error)
+	if extraHashes == 0 {
+		buf := make([]byte, len(salt), len(salt)+20)
+		copy(buf, salt)
+		computeInfo = func(idx int) (day14HashInfo, error) {
+			return day14ScanDigest(day14StretchedDigest(buf, salt, idx, 0)), nil
+		}
+	} else {
+		batch := make([]day14HashInfo, day14BatchSize)
+		batchStart := 0
+		batchEnd := 0
+		computeInfo = func(idx int) (day14HashInfo, error) {
+			if idx >= batchEnd {
+				if err := day14FillBatch(ctx, salt, extraHashes, idx, batch); err != nil {
+					return day14HashInfo{}, err
+				}
+				batchStart = idx
+				batchEnd = idx + len(batch)
+			}
+			return batch[idx-batchStart], nil
+		}
 	}
 
 	const ringLen = day14Lookahead + 1
@@ -92,14 +181,21 @@ func day14NthKeyIndex(ctx context.Context, salt string, targetKeys int) (int, er
 		}
 	}
 
-	ring[0] = computeInfo(0)
+	first, err := computeInfo(0)
+	if err != nil {
+		return 0, err
+	}
+	ring[0] = first
 	for k := 1; k <= day14Lookahead; k++ {
 		if k&0xFF == 0 {
 			if err := ctx.Err(); err != nil {
 				return 0, err
 			}
 		}
-		info := computeInfo(k)
+		info, err := computeInfo(k)
+		if err != nil {
+			return 0, err
+		}
 		ring[k] = info
 		addQuints(info.quintMask, 1)
 	}
@@ -124,7 +220,10 @@ func day14NthKeyIndex(ctx context.Context, salt string, targetKeys int) (int, er
 		addQuints(leaving.quintMask, -1)
 
 		enteringIdx := i + ringLen
-		entering := computeInfo(enteringIdx)
+		entering, err := computeInfo(enteringIdx)
+		if err != nil {
+			return 0, err
+		}
 		ring[enteringIdx%ringLen] = entering
 		addQuints(entering.quintMask, 1)
 	}
@@ -141,6 +240,24 @@ func solveDay14Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	idx, err := day14NthKeyIndex(ctx, salt, 64)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(idx), nil
+}
+
+func solveDay14Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	salt, err := parseDay14Salt(input)
+	if err != nil {
+		return "", err
+	}
+
+	idx, err := day14NthKeyIndexStretched(ctx, salt, 64, day14Part2ExtraHashes)
 	if err != nil {
 		return "", err
 	}
