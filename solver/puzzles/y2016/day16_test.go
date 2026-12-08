@@ -156,3 +156,120 @@ func TestDay16Part1CanceledContext(t *testing.T) {
 		t.Fatalf("got err=%v, want context.Canceled", err)
 	}
 }
+
+func TestDay16Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2016, Day: 16, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 16, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay16FastMatchesBruteForce(t *testing.T) {
+	seeds := []string{
+		"1",
+		"0",
+		"10000",
+		"1100101101001111",
+		"10011111011011001",
+	}
+	diskLens := []int{1, 2, 5, 12, 15, 20, 27, 272, 1024, 4096, 69632}
+
+	ctx := context.Background()
+	for _, seed := range seeds {
+		for _, diskLen := range diskLens {
+			data, err := day16FillDisk(ctx, seed, diskLen)
+			if err != nil {
+				t.Fatalf("day16FillDisk(%q, %d) unexpected error: %v", seed, diskLen, err)
+			}
+			want, err := day16Checksum(ctx, data)
+			if err != nil {
+				t.Fatalf("day16Checksum(%q, %d) unexpected error: %v", seed, diskLen, err)
+			}
+
+			got, err := solveDay16(ctx, seed, diskLen)
+			if err != nil {
+				t.Fatalf("solveDay16(%q, %d) unexpected error: %v", seed, diskLen, err)
+			}
+			if got != want {
+				t.Fatalf("solveDay16(%q, %d) = %q, want %q", seed, diskLen, got, want)
+			}
+		}
+	}
+}
+
+func TestDay16Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 16, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "sample_newline", input: "10000\n", want: "10111110011110111"},
+		{name: "sample_whitespace_crlf", input: "  10000\r\n", want: "10111110011110111"},
+		{name: "single_one", input: "1", want: "01110011011000110"},
+		{name: "single_zero", input: "0", want: "01110011011000110"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay16Part2InvalidInputs(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 16, 2) to be registered")
+	}
+
+	invalid := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: " \t\r\n "},
+		{name: "non_binary_digit", input: "10201"},
+		{name: "alpha_char", input: "10a01"},
+		{name: "multiline", input: "100\n001"},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got %q", tc.input, got)
+			}
+		})
+	}
+}
+
+func TestDay16Part2CanceledContext(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 16, 2) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := fn(ctx, "10000\n")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err=%v, want context.Canceled", err)
+	}
+}
