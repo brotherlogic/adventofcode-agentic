@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2016, 24, 1, solveDay24Part1)
+	registry.Register(2016, 24, 2, solveDay24Part2)
 }
 
 func parseDay24Grid(input string) ([][]byte, [][2]int, error) {
@@ -233,7 +234,7 @@ func day24ShortestTour(ctx context.Context, dist [][]int, returnToStart bool) (i
 	return best, nil
 }
 
-func solveDay24Part1(ctx context.Context, input string) (string, error) {
+func solveDay24(ctx context.Context, input string, returnToStart bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -248,10 +249,18 @@ func solveDay24Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	ans, err := day24ShortestTour(ctx, dist, false)
+	ans, err := day24ShortestTour(ctx, dist, returnToStart)
 	if err != nil {
 		return "", err
 	}
 
 	return strconv.Itoa(ans), nil
+}
+
+func solveDay24Part1(ctx context.Context, input string) (string, error) {
+	return solveDay24(ctx, input, false)
+}
+
+func solveDay24Part2(ctx context.Context, input string) (string, error) {
+	return solveDay24(ctx, input, true)
 }
