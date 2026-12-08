@@ -228,7 +228,8 @@ func ParseSubmitHTML(raw []byte) (*SubmitResult, error) {
 
 	lower := strings.ToLower(rawMessage)
 	switch {
-	case strings.Contains(lower, "that's the right answer!"):
+	case strings.Contains(lower, "that's the right answer!"),
+		strings.Contains(lower, "you've finished every puzzle in advent of code"):
 		return &SubmitResult{
 			Outcome:    OutcomeCorrect,
 			RawMessage: rawMessage,
