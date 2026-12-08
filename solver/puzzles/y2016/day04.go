@@ -13,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2016, 4, 1, solveDay04Part1)
+	registry.Register(2016, 4, 2, solveDay04Part2)
 }
 
 type day04Room struct {
@@ -178,4 +179,75 @@ func solveDay04Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(sum, 10), nil
+}
+
+func decryptDay04Name(name string, sectorID int64) string {
+	shift := int(sectorID % 26)
+	if shift < 0 {
+		shift += 26
+	}
+
+	out := make([]byte, len(name))
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c == '-' {
+			out[i] = ' '
+			continue
+		}
+		out[i] = byte('a' + (int(c-'a')+shift)%26)
+	}
+	return string(out)
+}
+
+func day04NorthPoleMatchTier(decrypted string) int {
+	switch {
+	case decrypted == "northpole object storage":
+		return 1
+	case strings.Contains(decrypted, "northpole") && strings.Contains(decrypted, "object"):
+		return 2
+	case strings.Contains(decrypted, "north") && strings.Contains(decrypted, "pole") && strings.Contains(decrypted, "object"):
+		return 3
+	case strings.Contains(decrypted, "northpole"):
+		return 4
+	default:
+		return 0
+	}
+}
+
+func solveDay04Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	rooms, err := parseDay04Rooms(input)
+	if err != nil {
+		return "", err
+	}
+
+	bestTier := 0
+	var bestSectorID int64
+	for i, room := range rooms {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		if !isRealDay04Room(room) {
+			continue
+		}
+
+		tier := day04NorthPoleMatchTier(decryptDay04Name(room.name, room.sectorID))
+		if tier == 1 {
+			return strconv.FormatInt(room.sectorID, 10), nil
+		}
+		if tier > 0 && (bestTier == 0 || tier < bestTier) {
+			bestTier = tier
+			bestSectorID = room.sectorID
+		}
+	}
+
+	if bestTier == 0 {
+		return "", fmt.Errorf("y2016 day04: northpole object storage room not found")
+	}
+	return strconv.FormatInt(bestSectorID, 10), nil
 }
