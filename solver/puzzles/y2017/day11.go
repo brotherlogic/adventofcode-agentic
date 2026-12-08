@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2017, 11, 1, solveDay11Part1)
+	registry.Register(2017, 11, 2, solveDay11Part2)
 }
 
 func absInt(v int) int {
@@ -87,4 +88,12 @@ func solveDay11Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 	return strconv.Itoa(finalDist), nil
+}
+
+func solveDay11Part2(ctx context.Context, input string) (string, error) {
+	_, maxDist, err := walkDay11(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Itoa(maxDist), nil
 }
