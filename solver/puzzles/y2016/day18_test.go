@@ -209,3 +209,130 @@ func TestDay18Part1ContextCanceled(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestDay18Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2016, Day: 18, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 18, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay18CountSafeTilesMatchesRowSimulation(t *testing.T) {
+	widths := []int{1, 2, 5, 10, 63, 64, 65, 100, 127, 128, 129}
+	const totalRows = 50
+
+	for _, width := range widths {
+		buf := make([]byte, width)
+		for i := range buf {
+			if (i*7+3)%5 < 2 {
+				buf[i] = '^'
+			} else {
+				buf[i] = '.'
+			}
+		}
+		input := string(buf)
+
+		cur, err := parseDay18FirstRow(input)
+		if err != nil {
+			t.Fatalf("width %d: unexpected parse error: %v", width, err)
+		}
+		next := make([]bool, len(cur))
+		want := 0
+		for r := 0; r < totalRows; r++ {
+			for _, trap := range cur {
+				if !trap {
+					want++
+				}
+			}
+			if r+1 < totalRows {
+				day18NextRow(cur, next)
+				cur, next = next, cur
+			}
+		}
+
+		got, err := countDay18SafeTiles(context.Background(), input, totalRows)
+		if err != nil {
+			t.Fatalf("width %d: unexpected error: %v", width, err)
+		}
+		if got != want {
+			t.Fatalf("width %d: got %d, want %d", width, got, want)
+		}
+	}
+}
+
+func TestDay18Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 18, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 18, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "small_example", input: "..^^.", want: "600001"},
+		{name: "larger_newline", input: ".^^.^.^^^^\n", want: "1935478"},
+		{name: "larger_whitespace_crlf", input: "  .^^.^.^^^^\r\n", want: "1935478"},
+		{name: "single_safe", input: ".", want: "400000"},
+		{name: "single_trap", input: "^", want: "399999"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay18Part2Errors(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 18, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 18, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: "   \n\t"},
+		{name: "internal_space", input: "..^^. ..^^."},
+		{name: "multiple_lines", input: "..^^.\n.^^^^"},
+		{name: "invalid_character", input: "..^x."},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q", tc.input)
+			}
+		})
+	}
+}
+
+func TestDay18Part2ContextCanceled(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 18, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 18, 2) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := fn(ctx, "..^^."); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
