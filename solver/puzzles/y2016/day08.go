@@ -12,10 +12,13 @@ import (
 const (
 	day08ScreenWidth  = 50
 	day08ScreenHeight = 6
+	day08GlyphWidth   = 5
+	day08GlyphHeight  = 6
 )
 
 func init() {
 	registry.Register(2016, 8, 1, solveDay08Part1)
+	registry.Register(2016, 8, 2, solveDay08Part2)
 }
 
 type day08OpKind uint8
@@ -255,4 +258,82 @@ func solveDay08Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 	return strconv.Itoa(screen.litCount()), nil
+}
+
+var day08Font5x6 = map[string]byte{
+	".##..\n#..#.\n#..#.\n####.\n#..#.\n#..#.": 'A',
+	"###..\n#..#.\n###..\n#..#.\n#..#.\n###..": 'B',
+	".##..\n#..#.\n#....\n#....\n#..#.\n.##..": 'C',
+	"####.\n#....\n###..\n#....\n#....\n####.": 'E',
+	"####.\n#....\n###..\n#....\n#....\n#....": 'F',
+	".##..\n#..#.\n#....\n#.##.\n#..#.\n.###.": 'G',
+	"#..#.\n#..#.\n####.\n#..#.\n#..#.\n#..#.": 'H',
+	".###.\n..#..\n..#..\n..#..\n..#..\n.###.": 'I',
+	"###..\n.#...\n.#...\n.#...\n.#...\n###..": 'I',
+	"..##.\n...#.\n...#.\n...#.\n#..#.\n.##..": 'J',
+	"#..#.\n#.#..\n##...\n#.#..\n#.#..\n#..#.": 'K',
+	"#....\n#....\n#....\n#....\n#....\n####.": 'L',
+	".##..\n#..#.\n#..#.\n#..#.\n#..#.\n.##..": 'O',
+	"###..\n#..#.\n#..#.\n###..\n#....\n#....": 'P',
+	"###..\n#..#.\n#..#.\n###..\n#.#..\n#..#.": 'R',
+	".###.\n#....\n#....\n.##..\n...#.\n###..": 'S',
+	"#..#.\n#..#.\n#..#.\n#..#.\n#..#.\n.##..": 'U',
+	"#...#\n#...#\n.#.#.\n..#..\n..#..\n..#..": 'Y',
+	"####.\n...#.\n..#..\n.#...\n#....\n####.": 'Z',
+}
+
+func (s *day08Screen) cellGlyph(cell int) (string, bool) {
+	var b strings.Builder
+	b.Grow(day08GlyphHeight * (day08GlyphWidth + 1))
+	startX := cell * day08GlyphWidth
+	hasLit := false
+	for y := 0; y < day08GlyphHeight; y++ {
+		if y > 0 {
+			b.WriteByte('\n')
+		}
+		rowOffset := y * s.width
+		for x := startX; x < startX+day08GlyphWidth; x++ {
+			if s.grid[rowOffset+x] {
+				b.WriteByte('#')
+				hasLit = true
+			} else {
+				b.WriteByte('.')
+			}
+		}
+	}
+	return b.String(), hasLit
+}
+
+func (s *day08Screen) decode() (string, error) {
+	if s.height != day08GlyphHeight || s.width <= 0 || s.width%day08GlyphWidth != 0 {
+		return "", fmt.Errorf("y2016 day08: screen dimensions %dx%d not divisible into %dx%d glyphs", s.width, s.height, day08GlyphWidth, day08GlyphHeight)
+	}
+
+	var b strings.Builder
+	numCells := s.width / day08GlyphWidth
+	b.Grow(numCells)
+	for cell := 0; cell < numCells; cell++ {
+		glyph, hasLit := s.cellGlyph(cell)
+		if !hasLit {
+			continue
+		}
+		ch, ok := day08Font5x6[glyph]
+		if !ok {
+			return "", fmt.Errorf("y2016 day08: unrecognized glyph at cell %d", cell)
+		}
+		b.WriteByte(ch)
+	}
+
+	if b.Len() == 0 {
+		return "", fmt.Errorf("y2016 day08: no glyphs rendered on screen")
+	}
+	return b.String(), nil
+}
+
+func solveDay08Part2(ctx context.Context, input string) (string, error) {
+	screen, err := simulateDay08Screen(ctx, input, day08ScreenWidth, day08ScreenHeight)
+	if err != nil {
+		return "", err
+	}
+	return screen.decode()
 }
