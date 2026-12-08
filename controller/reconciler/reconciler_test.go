@@ -1338,6 +1338,102 @@ func TestFinalDayPart2AutoClaim(t *testing.T) {
 			t.Fatalf("expected (2025,12,2) solved after ResyncYear")
 		}
 	})
+
+	t.Run("parse_failed_resync_confirms_solved", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		seedCompleteYear(env.aoc, 2015, true)
+		env.aoc.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 49}})
+		env.seedValidCookie(t)
+		_ = env.rec.Hydrate(ctx)
+
+		starsBefore := env.aoc.StarsCalls()
+		env.aoc.SetSubmitFunc(func(ctx context.Context, year, day, part int32, answer string) (*aoc.SubmitResult, error) {
+			seedCompleteYear(env.aoc, 2015, false)
+			return nil, fmt.Errorf("%w: unrecognized submit response", aoc.ErrParseFailed)
+		})
+
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(parse failed resync solved) error = %v", err)
+		}
+		if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_AUTO_CLAIMED {
+			t.Fatalf("Action = %v, want AUTO_CLAIMED", resp.GetAction())
+		}
+		if cp := resp.GetClaimedPuzzle(); cp.GetYear() != 2015 || cp.GetDay() != 25 || cp.GetPart() != 2 {
+			t.Fatalf("ClaimedPuzzle = %v, want (2015,25,2)", cp)
+		}
+		if env.aoc.StarsCalls() <= starsBefore {
+			t.Fatalf("expected ResyncYear to invoke FetchStars (before=%d, after=%d)", starsBefore, env.aoc.StarsCalls())
+		}
+		if !env.vault.IsPuzzleSolved(2015, 25, 2) {
+			t.Fatalf("expected (2015,25,2) solved after ResyncYear")
+		}
+		sols := readSolutionsFromStore(t, env.st)
+		sol := sols.GetEntries()[puzzle.KeyString(2015, 25, 2)]
+		if sol == nil || sol.GetBuildVersion() != AutoClaimBuildVersion || sol.GetAnswer() != "0" {
+			t.Fatalf("VerifiedSolution = %v, want Answer='0' and BuildVersion=%q", sol, AutoClaimBuildVersion)
+		}
+		if val, _, ok := gatherMetricValue(t, env.recorder, "aoc_agentic_submissions_total", "outcome", string(aoc.OutcomeCorrect)); !ok || val != 1 {
+			t.Fatalf("submissions_total{outcome=correct} = (%v, %v), want 1", val, ok)
+		}
+		nextKey, _, _, err := env.vault.NextEligiblePuzzle(ctx)
+		if err != nil {
+			t.Fatalf("NextEligiblePuzzle() error = %v", err)
+		}
+		if nextKey.GetYear() != 2016 || nextKey.GetDay() != 1 || nextKey.GetPart() != 1 {
+			t.Fatalf("NextEligiblePuzzle() = %v, want (2016,1,1)", nextKey)
+		}
+	})
+
+	t.Run("parse_failed_resync_star_still_missing", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		seedCompleteYear(env.aoc, 2015, true)
+		env.aoc.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 49}})
+		env.seedValidCookie(t)
+		_ = env.rec.Hydrate(ctx)
+
+		env.aoc.SetSubmitFunc(func(ctx context.Context, year, day, part int32, answer string) (*aoc.SubmitResult, error) {
+			return nil, fmt.Errorf("%w: unrecognized submit response", aoc.ErrParseFailed)
+		})
+
+		_, err := env.rec.PostNextProblem(ctx)
+		if !errors.Is(err, aoc.ErrParseFailed) {
+			t.Fatalf("PostNextProblem() err = %v, want ErrParseFailed", err)
+		}
+		if env.vault.IsPuzzleSolved(2015, 25, 2) {
+			t.Fatalf("expected (2015,25,2) to remain unsolved")
+		}
+		sols := readSolutionsFromStore(t, env.st)
+		if sol := sols.GetEntries()[puzzle.KeyString(2015, 25, 2)]; sol != nil {
+			t.Fatalf("expected no VerifiedSolution for (2015,25,2), got %v", sol)
+		}
+		rem, _, err := env.throttle.SubmitCooldownRemaining(ctx)
+		if err != nil || rem != aoc.DefaultErrorBackoff {
+			t.Fatalf("SubmitCooldownRemaining() = (%v, %v), want (%v, nil)", rem, err, aoc.DefaultErrorBackoff)
+		}
+	})
+
+	t.Run("parse_failed_resync_session_expired", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		seedCompleteYear(env.aoc, 2015, true)
+		env.aoc.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 49}})
+		env.seedValidCookie(t)
+		_ = env.rec.Hydrate(ctx)
+
+		env.aoc.SetSubmitFunc(func(ctx context.Context, year, day, part int32, answer string) (*aoc.SubmitResult, error) {
+			env.aoc.SetValidSession("expired-after-submit")
+			return nil, fmt.Errorf("%w: unrecognized submit response", aoc.ErrParseFailed)
+		})
+
+		_, err := env.rec.PostNextProblem(ctx)
+		if !errors.Is(err, vault.ErrSessionExpired) {
+			t.Fatalf("PostNextProblem() err = %v, want vault.ErrSessionExpired", err)
+		}
+		rem, _, err := env.throttle.SubmitCooldownRemaining(ctx)
+		if err != nil || rem != 0 {
+			t.Fatalf("SubmitCooldownRemaining() = (%v, %v), want (0, nil)", rem, err)
+		}
+	})
 }
 
 func TestRunLifecycleAndMetricsSnapshot(t *testing.T) {

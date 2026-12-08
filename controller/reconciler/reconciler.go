@@ -625,6 +625,26 @@ func (r *Reconciler) autoClaimFinalDayPart2Locked(ctx context.Context, year, day
 		if errors.Is(err, vault.ErrSessionExpired) || errors.Is(err, vault.ErrSessionUnconfigured) {
 			return nil, err
 		}
+		if errors.Is(err, aoc.ErrParseFailed) {
+			if resyncErr := r.deps.Vault.ResyncYear(ctx, year); resyncErr != nil {
+				if errors.Is(resyncErr, vault.ErrSessionExpired) || errors.Is(resyncErr, vault.ErrSessionUnconfigured) {
+					return nil, resyncErr
+				}
+				r.cfg.Logger.Warn("failed to resync year after auto-claim parse failure", "year", year, "err", resyncErr)
+			} else if r.deps.Vault.IsPuzzleSolved(year, day, 2) {
+				r.cfg.Recorder.RecordSubmission(string(aoc.OutcomeCorrect))
+				claimedKey := &pb.PuzzleKey{Year: year, Day: day, Part: 2}
+				if saveErr := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0); saveErr != nil {
+					return nil, saveErr
+				}
+				return &pb.PostNextProblemResponse{
+					Action:        pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_AUTO_CLAIMED,
+					ActiveIssue:   &pb.ActiveIssueStatus{HasActive: false},
+					ClaimedPuzzle: claimedKey,
+					Reason:        "auto_claimed",
+				}, nil
+			}
+		}
 		if err2 := r.setCooldownLocked(ctx, aoc.DefaultErrorBackoff); err2 != nil {
 			r.cfg.Logger.Warn("failed to persist auto-claim error backoff", "err", err2)
 		}

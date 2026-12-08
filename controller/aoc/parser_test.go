@@ -338,6 +338,13 @@ func TestParseSubmitHTML(t *testing.T) {
 			wantContain: "That's the right answer!",
 		},
 		{
+			name:        "final day part 2 completion",
+			fixture:     "submit_final_day_part2.html",
+			wantOutcome: OutcomeCorrect,
+			wantWait:    0,
+			wantContain: "You've finished every puzzle in Advent of Code",
+		},
+		{
 			name:        "too high with one minute wait",
 			fixture:     "submit_too_high.html",
 			wantOutcome: OutcomeTooHigh,
