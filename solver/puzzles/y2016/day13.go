@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2016, 13, 1, solveDay13Part1)
+	registry.Register(2016, 13, 2, solveDay13Part2)
 }
 
 type day13Point struct {
@@ -130,4 +131,74 @@ func solveDay13Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(steps), nil
+}
+
+func day13ReachableCount(ctx context.Context, fav int64, start day13Point, maxSteps int) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if maxSteps < 0 {
+		return 0, fmt.Errorf("y2016 day13: maxSteps must be non-negative, got %d", maxSteps)
+	}
+	if !isDay13Open(start.x, start.y, fav) {
+		return 0, fmt.Errorf("y2016 day13: start (%d,%d) is not an open space", start.x, start.y)
+	}
+	if maxSteps == 0 {
+		return 1, nil
+	}
+
+	queue := []day13QueueNode{{pt: start, dist: 0}}
+	visited := map[day13Point]struct{}{start: {}}
+
+	for head, steps := 0, uint64(0); head < len(queue); head, steps = head+1, steps+1 {
+		if steps&0xFFF == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+
+		cur := queue[head]
+		if cur.dist >= maxSteps {
+			continue
+		}
+
+		for _, d := range day13Dirs {
+			nx := cur.pt.x + d.x
+			ny := cur.pt.y + d.y
+			if nx < 0 || ny < 0 {
+				continue
+			}
+
+			next := day13Point{x: nx, y: ny}
+			if _, seen := visited[next]; seen {
+				continue
+			}
+			if !isDay13Open(nx, ny, fav) {
+				continue
+			}
+
+			visited[next] = struct{}{}
+			queue = append(queue, day13QueueNode{pt: next, dist: cur.dist + 1})
+		}
+	}
+
+	return len(visited), nil
+}
+
+func solveDay13Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	fav, err := parseDay13Favorite(input)
+	if err != nil {
+		return "", err
+	}
+
+	count, err := day13ReachableCount(ctx, fav, day13Point{x: 1, y: 1}, 50)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(count), nil
 }
