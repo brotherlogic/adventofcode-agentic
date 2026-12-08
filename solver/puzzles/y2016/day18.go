@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/bits"
 	"strconv"
 	"strings"
 
@@ -12,9 +13,13 @@ import (
 
 func init() {
 	registry.Register(2016, 18, 1, solveDay18Part1)
+	registry.Register(2016, 18, 2, solveDay18Part2)
 }
 
-const day18Part1Rows = 40
+const (
+	day18Part1Rows = 40
+	day18Part2Rows = 400000
+)
 
 // parseDay18FirstRow parses the initial row of safe ('.') and trap ('^') tiles.
 func parseDay18FirstRow(input string) ([]bool, error) {
@@ -79,12 +84,25 @@ func countDay18SafeTiles(ctx context.Context, input string, totalRows int) (int,
 		return 0, fmt.Errorf("y2016 day18: invalid total rows %d", totalRows)
 	}
 
-	cur, err := parseDay18FirstRow(input)
+	firstRow, err := parseDay18FirstRow(input)
 	if err != nil {
 		return 0, err
 	}
 
-	next := make([]bool, len(cur))
+	n := len(firstRow)
+	words := (n + 63) / 64
+	lastMask := ^uint64(0)
+	if rem := n % 64; rem != 0 {
+		lastMask = (uint64(1) << rem) - 1
+	}
+
+	cur := make([]uint64, words)
+	for i, trap := range firstRow {
+		if trap {
+			cur[i/64] |= uint64(1) << (i % 64)
+		}
+	}
+	next := make([]uint64, words)
 	safeCount := 0
 
 	for r := 0; r < totalRows; r++ {
@@ -94,14 +112,26 @@ func countDay18SafeTiles(ctx context.Context, input string, totalRows int) (int,
 			}
 		}
 
-		for _, trap := range cur {
-			if !trap {
-				safeCount++
-			}
+		traps := 0
+		for _, w := range cur {
+			traps += bits.OnesCount64(w)
 		}
+		safeCount += n - traps
 
 		if r+1 < totalRows {
-			day18NextRow(cur, next)
+			for w := 0; w < words; w++ {
+				left := cur[w] << 1
+				if w > 0 {
+					left |= cur[w-1] >> 63
+				}
+				right := cur[w] >> 1
+				if w+1 < words {
+					right |= cur[w+1] << 63
+				}
+				next[w] = left ^ right
+			}
+			// Clear padding bits in the final word so the next right-shift sees safe (0) beyond tile n-1.
+			next[words-1] &= lastMask
 			cur, next = next, cur
 		}
 	}
@@ -111,6 +141,14 @@ func countDay18SafeTiles(ctx context.Context, input string, totalRows int) (int,
 
 func solveDay18Part1(ctx context.Context, input string) (string, error) {
 	count, err := countDay18SafeTiles(ctx, input, day18Part1Rows)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Itoa(count), nil
+}
+
+func solveDay18Part2(ctx context.Context, input string) (string, error) {
+	count, err := countDay18SafeTiles(ctx, input, day18Part2Rows)
 	if err != nil {
 		return "", err
 	}
