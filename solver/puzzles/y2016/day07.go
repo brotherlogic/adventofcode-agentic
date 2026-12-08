@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2016, 7, 1, solveDay07Part1)
+	registry.Register(2016, 7, 2, solveDay07Part2)
 }
 
 type day07IP struct {
@@ -103,7 +104,41 @@ func supportsTLS(ip day07IP) bool {
 	return false
 }
 
-func solveDay07Part1(ctx context.Context, input string) (string, error) {
+type day07ABA struct {
+	a rune
+	b rune
+}
+
+func supportsSSL(ip day07IP) bool {
+	if len(ip.supernets) == 0 || len(ip.hypernets) == 0 {
+		return false
+	}
+	neededBABs := make(map[day07ABA]struct{})
+	for _, s := range ip.supernets {
+		runes := []rune(s)
+		for i := 0; i+2 < len(runes); i++ {
+			if runes[i] != runes[i+1] && runes[i] == runes[i+2] {
+				neededBABs[day07ABA{a: runes[i+1], b: runes[i]}] = struct{}{}
+			}
+		}
+	}
+	if len(neededBABs) == 0 {
+		return false
+	}
+	for _, h := range ip.hypernets {
+		runes := []rune(h)
+		for i := 0; i+2 < len(runes); i++ {
+			if runes[i] != runes[i+1] && runes[i] == runes[i+2] {
+				if _, ok := neededBABs[day07ABA{a: runes[i], b: runes[i+1]}]; ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func countDay07IPs(ctx context.Context, input string, match func(day07IP) bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -120,10 +155,18 @@ func solveDay07Part1(ctx context.Context, input string) (string, error) {
 				return "", err
 			}
 		}
-		if supportsTLS(ip) {
+		if match(ip) {
 			count++
 		}
 	}
 
 	return strconv.Itoa(count), nil
+}
+
+func solveDay07Part1(ctx context.Context, input string) (string, error) {
+	return countDay07IPs(ctx, input, supportsTLS)
+}
+
+func solveDay07Part2(ctx context.Context, input string) (string, error) {
+	return countDay07IPs(ctx, input, supportsSSL)
 }
