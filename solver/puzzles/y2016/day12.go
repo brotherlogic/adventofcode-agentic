@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2016, 12, 1, solveDay12Part1)
+	registry.Register(2016, 12, 2, solveDay12Part2)
 }
 
 type day12Op int
@@ -157,6 +158,24 @@ func runDay12(ctx context.Context, program []day12Inst, regs [4]int64) ([4]int64
 			}
 		}
 
+		if ip+2 < len(program) {
+			jnz := program[ip+2]
+			if jnz.op == day12OpJnz && jnz.x.isReg && !jnz.y.isReg && jnz.y.val == -2 && regs[jnz.x.reg] > 0 {
+				if program[ip].op == day12OpInc && program[ip+1].op == day12OpDec && program[ip+1].x.reg == jnz.x.reg && program[ip].x.reg != jnz.x.reg {
+					regs[program[ip].x.reg] += regs[jnz.x.reg]
+					regs[jnz.x.reg] = 0
+					ip += 3
+					continue
+				}
+				if program[ip].op == day12OpDec && program[ip+1].op == day12OpInc && program[ip].x.reg == jnz.x.reg && program[ip+1].x.reg != jnz.x.reg {
+					regs[program[ip+1].x.reg] += regs[jnz.x.reg]
+					regs[jnz.x.reg] = 0
+					ip += 3
+					continue
+				}
+			}
+		}
+
 		inst := program[ip]
 		switch inst.op {
 		case day12OpCpy:
@@ -180,7 +199,7 @@ func runDay12(ctx context.Context, program []day12Inst, regs [4]int64) ([4]int64
 	return regs, nil
 }
 
-func solveDay12Part1(ctx context.Context, input string) (string, error) {
+func solveDay12(ctx context.Context, input string, initRegs [4]int64) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -190,10 +209,18 @@ func solveDay12Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	regs, err := runDay12(ctx, program, [4]int64{})
+	regs, err := runDay12(ctx, program, initRegs)
 	if err != nil {
 		return "", err
 	}
 
 	return strconv.FormatInt(regs[0], 10), nil
+}
+
+func solveDay12Part1(ctx context.Context, input string) (string, error) {
+	return solveDay12(ctx, input, [4]int64{})
+}
+
+func solveDay12Part2(ctx context.Context, input string) (string, error) {
+	return solveDay12(ctx, input, [4]int64{0, 0, 1, 0})
 }
