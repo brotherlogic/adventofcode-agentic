@@ -1064,3 +1064,22 @@ func TestAllRegisters2016Day07Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "3")
 	}
 }
+
+func TestAllRegisters2016Day08Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 8, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2016, 8, 1)")
+	}
+
+	sample := "rect 3x2\n" +
+		"rotate column x=1 by 1\n" +
+		"rotate row y=0 by 4\n" +
+		"rotate column x=1 by 1\n"
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "6" {
+		t.Fatalf("got %q, want %q", got, "6")
+	}
+}
