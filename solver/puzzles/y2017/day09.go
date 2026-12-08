@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2017, 9, 1, solveDay09Part1)
+	registry.Register(2017, 9, 2, solveDay09Part2)
 }
 
 func parseStream(ctx context.Context, input string) (totalScore int64, garbageChars int64, err error) {
@@ -89,4 +90,13 @@ func solveDay09Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(totalScore, 10), nil
+}
+
+func solveDay09Part2(ctx context.Context, input string) (string, error) {
+	_, garbageChars, err := parseStream(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(garbageChars, 10), nil
 }
