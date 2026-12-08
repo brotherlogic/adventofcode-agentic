@@ -10,6 +10,7 @@ import (
 
 func init() {
 	registry.Register(2016, 2, 1, solveDay02Part1)
+	registry.Register(2016, 2, 2, solveDay02Part2)
 }
 
 func parseDay02Lines(input string) ([]string, error) {
@@ -82,6 +83,59 @@ func solveDay02Part1(ctx context.Context, input string) (string, error) {
 			}
 		}
 		b.WriteByte(byte('1' + row*3 + col))
+	}
+
+	return b.String(), nil
+}
+
+var day02Part2Keypad = [5][5]byte{
+	{0, 0, '1', 0, 0},
+	{0, '2', '3', '4', 0},
+	{'5', '6', '7', '8', '9'},
+	{0, 'A', 'B', 'C', 0},
+	{0, 0, 'D', 0, 0},
+}
+
+func solveDay02Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	lines, err := parseDay02Lines(input)
+	if err != nil {
+		return "", err
+	}
+
+	row, col := 2, 0
+	var b strings.Builder
+	b.Grow(len(lines))
+
+	for _, line := range lines {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		for i := 0; i < len(line); i++ {
+			if i&1023 == 0 {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+			}
+			nr, nc := row, col
+			switch line[i] {
+			case 'U':
+				nr--
+			case 'D':
+				nr++
+			case 'L':
+				nc--
+			case 'R':
+				nc++
+			}
+			if nr >= 0 && nr < 5 && nc >= 0 && nc < 5 && day02Part2Keypad[nr][nc] != 0 {
+				row, col = nr, nc
+			}
+		}
+		b.WriteByte(day02Part2Keypad[row][col])
 	}
 
 	return b.String(), nil
