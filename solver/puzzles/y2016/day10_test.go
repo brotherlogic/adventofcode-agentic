@@ -230,3 +230,165 @@ func TestDay10Part1ContextCanceled(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestDay10Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2016, Day: 10, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 10, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay10Part2ExamplesAndEdges(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name: "sample",
+			input: "value 5 goes to bot 2\n" +
+				"bot 2 gives low to bot 1 and high to bot 0\n" +
+				"value 3 goes to bot 1\n" +
+				"bot 1 gives low to output 1 and high to bot 0\n" +
+				"bot 0 gives low to output 2 and high to output 0\n" +
+				"value 2 goes to bot 2\n",
+			want: "30",
+		},
+		{
+			name: "reordered_crlf_and_blank_lines",
+			input: "\r\n  bot 0 gives low to output 2 and high to output 0  \r\n\r\n" +
+				"  bot 1 gives low to output 1 and high to bot 0\r\n" +
+				"  bot 2 gives low to bot 1 and high to bot 0\r\n\r\n" +
+				"  value 11 goes to bot 2\r\n" +
+				"  value 7 goes to bot 2\r\n" +
+				"  value 3 goes to bot 1\r\n",
+			want: "231",
+		},
+		{
+			name: "zero_value_chip_in_output",
+			input: "value 0 goes to bot 1\n" +
+				"value 7 goes to bot 1\n" +
+				"value 9 goes to bot 0\n" +
+				"bot 1 gives low to output 1 and high to bot 0\n" +
+				"bot 0 gives low to output 2 and high to output 0\n",
+			want: "0",
+		},
+		{
+			name: "extra_outputs_ignored",
+			input: "value 4 goes to bot 0\n" +
+				"value 5 goes to bot 0\n" +
+				"value 6 goes to bot 1\n" +
+				"value 10 goes to bot 1\n" +
+				"value 13 goes to bot 2\n" +
+				"value 99 goes to bot 2\n" +
+				"bot 0 gives low to output 0 and high to output 3\n" +
+				"bot 1 gives low to output 1 and high to output 10\n" +
+				"bot 2 gives low to output 2 and high to output 4\n",
+			want: "312",
+		},
+		{
+			name: "multiple_chips_in_output_uses_first",
+			input: "value 2 goes to bot 0\n" +
+				"value 3 goes to bot 0\n" +
+				"value 5 goes to bot 1\n" +
+				"value 7 goes to bot 1\n" +
+				"value 11 goes to bot 2\n" +
+				"value 13 goes to bot 2\n" +
+				"bot 0 gives low to output 0 and high to output 1\n" +
+				"bot 1 gives low to output 0 and high to output 2\n" +
+				"bot 2 gives low to output 1 and high to output 2\n",
+			want: "42",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay10Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay10Part2Errors(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty_input",
+			input: "",
+		},
+		{
+			name:  "whitespace_only",
+			input: " \n\t\r\n ",
+		},
+		{
+			name:  "malformed_instruction",
+			input: "bot 0 gives low to output 0\n",
+		},
+		{
+			name: "missing_output_0",
+			input: "value 2 goes to bot 0\n" +
+				"value 3 goes to bot 0\n" +
+				"bot 0 gives low to output 1 and high to output 2\n",
+		},
+		{
+			name: "missing_output_1",
+			input: "value 2 goes to bot 0\n" +
+				"value 3 goes to bot 0\n" +
+				"bot 0 gives low to output 0 and high to output 2\n",
+		},
+		{
+			name: "missing_output_2",
+			input: "value 2 goes to bot 0\n" +
+				"value 3 goes to bot 0\n" +
+				"bot 0 gives low to output 0 and high to output 1\n",
+		},
+		{
+			name: "missing_bot_rule",
+			input: "value 2 goes to bot 0\n" +
+				"value 3 goes to bot 0\n",
+		},
+		{
+			name: "cycle_error",
+			input: "value 1 goes to bot 0\n" +
+				"value 2 goes to bot 0\n" +
+				"bot 0 gives low to bot 0 and high to bot 0\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay10Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestDay10Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	sample := "value 5 goes to bot 2\n" +
+		"bot 2 gives low to bot 1 and high to bot 0\n" +
+		"value 3 goes to bot 1\n" +
+		"bot 1 gives low to output 1 and high to bot 0\n" +
+		"bot 0 gives low to output 2 and high to output 0\n" +
+		"value 2 goes to bot 2\n"
+	_, err := solveDay10Part2(ctx, sample)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2016, 10, 1, solveDay10Part1)
+	registry.Register(2016, 10, 2, solveDay10Part2)
 }
 
 type day10TargetKind int
@@ -227,4 +228,18 @@ func solveDay10Part1(ctx context.Context, input string) (string, error) {
 		return "", fmt.Errorf("y2016 day10: no bot compared microchips 17 and 61")
 	}
 	return strconv.Itoa(compareBot), nil
+}
+
+func solveDay10Part2(ctx context.Context, input string) (string, error) {
+	_, _, outputs, err := simulateDay10(ctx, input, -1, -1)
+	if err != nil {
+		return "", err
+	}
+	for _, outID := range []int{0, 1, 2} {
+		if len(outputs[outID]) == 0 {
+			return "", fmt.Errorf("y2016 day10: output %d received no microchips", outID)
+		}
+	}
+	product := int64(outputs[0][0]) * int64(outputs[1][0]) * int64(outputs[2][0])
+	return strconv.FormatInt(product, 10), nil
 }
