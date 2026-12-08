@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2017, 2, 1, solveDay02Part1)
+	registry.Register(2017, 2, 2, solveDay02Part2)
 }
 
 func parseDay02Rows(ctx context.Context, input string) ([][]int64, error) {
@@ -81,4 +82,60 @@ func solveDay02Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(checksum, 10), nil
+}
+
+func solveDay02Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	rows, err := parseDay02Rows(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	var total int64
+	for rowIdx, row := range rows {
+		if rowIdx&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		if len(row) < 2 {
+			return "", fmt.Errorf("y2017 day02 part2: row %d: need at least 2 values, got %d", rowIdx+1, len(row))
+		}
+
+		for _, val := range row {
+			if val <= 0 {
+				return "", fmt.Errorf("y2017 day02 part2: row %d: non-positive value %d", rowIdx+1, val)
+			}
+		}
+
+		var quotient int64
+		found := false
+		for i := 0; i < len(row) && !found; i++ {
+			a := row[i]
+			for j := i + 1; j < len(row); j++ {
+				b := row[j]
+				if a%b == 0 {
+					quotient = a / b
+					found = true
+					break
+				}
+				if b%a == 0 {
+					quotient = b / a
+					found = true
+					break
+				}
+			}
+		}
+
+		if !found {
+			return "", fmt.Errorf("y2017 day02 part2: row %d: no evenly divisible pair found", rowIdx+1)
+		}
+		total += quotient
+	}
+
+	return strconv.FormatInt(total, 10), nil
 }
