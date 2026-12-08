@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
@@ -11,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2016, 17, 1, solveDay17Part1)
+	registry.Register(2016, 17, 2, solveDay17Part2)
 }
 
 const (
@@ -53,12 +55,9 @@ func parseDay17Passcode(input string) (string, error) {
 	return passcode, nil
 }
 
-// day17OpenDoors returns a bitmask of open doors (U, D, L, R) for passcode+path
-// along with the reused scratch buffer.
-func day17OpenDoors(buf []byte, passcode, path string) (uint8, []byte) {
-	buf = append(buf[:0], passcode...)
-	buf = append(buf, path...)
-	sum := md5.Sum(buf)
+// day17OpenDoorsBytes returns a bitmask of open doors (U, D, L, R) for the given passcode+path bytes.
+func day17OpenDoorsBytes(data []byte) uint8 {
+	sum := md5.Sum(data)
 
 	var mask uint8
 	if sum[0]>>4 >= 0xb {
@@ -73,7 +72,15 @@ func day17OpenDoors(buf []byte, passcode, path string) (uint8, []byte) {
 	if sum[1]&0x0f >= 0xb {
 		mask |= day17DoorRight
 	}
-	return mask, buf
+	return mask
+}
+
+// day17OpenDoors returns a bitmask of open doors (U, D, L, R) for passcode+path
+// along with the reused scratch buffer.
+func day17OpenDoors(buf []byte, passcode, path string) (uint8, []byte) {
+	buf = append(buf[:0], passcode...)
+	buf = append(buf, path...)
+	return day17OpenDoorsBytes(buf), buf
 }
 
 func solveDay17Part1(ctx context.Context, input string) (string, error) {
@@ -119,4 +126,89 @@ func solveDay17Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return "", errors.New("y2016 day17: no path to vault")
+}
+
+type day17Frame struct {
+	x      int
+	y      int
+	doors  uint8
+	dirIdx uint8
+}
+
+func solveDay17Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	passcode, err := parseDay17Passcode(input)
+	if err != nil {
+		return "", err
+	}
+
+	baseLen := len(passcode)
+	buf := make([]byte, baseLen, baseLen+1024)
+	copy(buf, passcode)
+
+	stack := make([]day17Frame, 1, 1024)
+	stack[0] = day17Frame{
+		x:      0,
+		y:      0,
+		doors:  day17OpenDoorsBytes(buf),
+		dirIdx: 0,
+	}
+
+	longest := -1
+	visits := 0
+
+	for len(stack) > 0 {
+		visits++
+		if visits&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		f := &stack[len(stack)-1]
+		if int(f.dirIdx) >= len(day17Dirs) {
+			stack = stack[:len(stack)-1]
+			if len(buf) > baseLen {
+				buf = buf[:len(buf)-1]
+			}
+			continue
+		}
+
+		d := day17Dirs[f.dirIdx]
+		f.dirIdx++
+
+		if f.doors&d.mask == 0 {
+			continue
+		}
+
+		nx, ny := f.x+d.dx, f.y+d.dy
+		if nx < 0 || nx >= day17GridSize || ny < 0 || ny >= day17GridSize {
+			continue
+		}
+
+		if nx == day17GridSize-1 && ny == day17GridSize-1 {
+			pathLen := len(buf) - baseLen + 1
+			if pathLen > longest {
+				longest = pathLen
+			}
+			continue
+		}
+
+		buf = append(buf, d.step[0])
+		stack = append(stack, day17Frame{
+			x:      nx,
+			y:      ny,
+			doors:  day17OpenDoorsBytes(buf),
+			dirIdx: 0,
+		})
+	}
+
+	if longest < 0 {
+		return "", errors.New("y2016 day17: no path to vault")
+	}
+
+	return strconv.Itoa(longest), nil
 }

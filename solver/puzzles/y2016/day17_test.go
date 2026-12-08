@@ -142,3 +142,86 @@ func TestDay17Part1ContextCanceled(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestDay17Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2016, Day: 17, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 17, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay17Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 17, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 17, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "ihgpwlah", input: "ihgpwlah", want: "370"},
+		{name: "kglvqrro", input: "kglvqrro", want: "492"},
+		{name: "ulqzkmiv", input: "ulqzkmiv", want: "830"},
+		{name: "trimmed_whitespace", input: "  ihgpwlah\n", want: "370"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay17Part2Errors(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 17, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 17, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "unreachable_vault", input: "hijkl"},
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: "   \n\t"},
+		{name: "internal_space", input: "ihgp wlah"},
+		{name: "internal_newline", input: "ihgp\nwlah"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q", tc.input)
+			}
+		})
+	}
+}
+
+func TestDay17Part2ContextCanceled(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2016, Day: 17, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2016, 17, 2) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := fn(ctx, "ihgpwlah"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
