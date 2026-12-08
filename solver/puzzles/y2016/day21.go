@@ -14,6 +14,7 @@ import (
 
 func init() {
 	registry.Register(2016, 21, 1, solveDay21Part1)
+	registry.Register(2016, 21, 2, solveDay21Part2)
 }
 
 type day21OpKind int
@@ -159,6 +160,14 @@ func parseDay21Ops(input string) ([]day21Op, error) {
 	return ops, nil
 }
 
+func rotateBasedSteps(idx int) int {
+	steps := 1 + idx
+	if idx >= 4 {
+		steps++
+	}
+	return steps
+}
+
 func rotateRightInPlace(b []byte, steps int) {
 	n := len(b)
 	if n == 0 {
@@ -209,11 +218,7 @@ func applyDay21Op(b []byte, op day21Op) error {
 		if idx < 0 {
 			return fmt.Errorf("y2016 day21: rotate based letter %q not found in %q", op.a, b)
 		}
-		steps := 1 + idx
-		if idx >= 4 {
-			steps++
-		}
-		rotateRightInPlace(b, steps)
+		rotateRightInPlace(b, rotateBasedSteps(idx))
 
 	case opReverse:
 		if op.x < 0 || op.x > op.y || op.y >= n {
@@ -257,6 +262,67 @@ func scrambleDay21(ctx context.Context, start string, ops []day21Op) (string, er
 	return string(buf), nil
 }
 
+func applyInverseDay21Op(b []byte, op day21Op) error {
+	switch op.kind {
+	case opSwapPosition, opSwapLetter, opReverse:
+		return applyDay21Op(b, op)
+
+	case opRotateLeft:
+		rotateRightInPlace(b, op.x)
+
+	case opRotateRight:
+		rotateRightInPlace(b, -op.x)
+
+	case opMove:
+		return applyDay21Op(b, day21Op{kind: opMove, x: op.y, y: op.x})
+
+	case opRotateBased:
+		idx := bytes.IndexByte(b, op.a)
+		if idx < 0 {
+			return fmt.Errorf("y2016 day21: rotate based letter %q not found in %q", op.a, b)
+		}
+		n := len(b)
+		matches := 0
+		foundSteps := 0
+		for orig := 0; orig < n; orig++ {
+			steps := rotateBasedSteps(orig)
+			if (orig+steps)%n == idx {
+				matches++
+				foundSteps = steps
+			}
+		}
+		if matches == 0 {
+			return fmt.Errorf("y2016 day21: no inverse for rotate based letter %q at index %d (len %d)", op.a, idx, n)
+		}
+		if matches > 1 {
+			return fmt.Errorf("y2016 day21: ambiguous inverse for rotate based letter %q at index %d (len %d)", op.a, idx, n)
+		}
+		rotateRightInPlace(b, -foundSteps)
+
+	default:
+		return fmt.Errorf("y2016 day21: unknown operation kind %d", op.kind)
+	}
+	return nil
+}
+
+// unscrambleDay21 reverses a sequence of scrambling operations on scrambled.
+func unscrambleDay21(ctx context.Context, scrambled string, ops []day21Op) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	buf := []byte(scrambled)
+	for i := len(ops) - 1; i >= 0; i-- {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if err := applyInverseDay21Op(buf, ops[i]); err != nil {
+			return "", err
+		}
+	}
+	return string(buf), nil
+}
+
 func solveDay21Part1(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -268,4 +334,17 @@ func solveDay21Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return scrambleDay21(ctx, "abcdefgh", ops)
+}
+
+func solveDay21Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	ops, err := parseDay21Ops(input)
+	if err != nil {
+		return "", err
+	}
+
+	return unscrambleDay21(ctx, "fbgdceah", ops)
 }
