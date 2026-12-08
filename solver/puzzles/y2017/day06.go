@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2017, 6, 1, solveDay06Part1)
+	registry.Register(2017, 6, 2, solveDay06Part2)
 }
 
 func parseMemoryBanks(ctx context.Context, input string) ([]int, error) {
@@ -55,23 +56,23 @@ func encodeBanks(buf []byte, banks []int) []byte {
 	return buf
 }
 
-func solveDay06Part1(ctx context.Context, input string) (string, error) {
+func findRedistributionCycle(ctx context.Context, input string) (int64, int64, error) {
 	banks, err := parseMemoryBanks(ctx, input)
 	if err != nil {
-		return "", err
+		return 0, 0, err
 	}
 
-	seen := make(map[string]struct{})
+	seen := make(map[string]int64)
 	buf := make([]byte, 0, len(banks)*4)
 	buf = encodeBanks(buf, banks)
-	seen[string(buf)] = struct{}{}
+	seen[string(buf)] = 0
 
 	n := len(banks)
 	var cycles int64
 	for {
 		if cycles&1023 == 0 {
 			if err := ctx.Err(); err != nil {
-				return "", err
+				return 0, 0, err
 			}
 		}
 
@@ -98,9 +99,25 @@ func solveDay06Part1(ctx context.Context, input string) (string, error) {
 
 		cycles++
 		buf = encodeBanks(buf, banks)
-		if _, exists := seen[string(buf)]; exists {
-			return strconv.FormatInt(cycles, 10), nil
+		if firstSeen, exists := seen[string(buf)]; exists {
+			return cycles, cycles - firstSeen, nil
 		}
-		seen[string(buf)] = struct{}{}
+		seen[string(buf)] = cycles
 	}
+}
+
+func solveDay06Part1(ctx context.Context, input string) (string, error) {
+	cycles, _, err := findRedistributionCycle(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(cycles, 10), nil
+}
+
+func solveDay06Part2(ctx context.Context, input string) (string, error) {
+	_, loopSize, err := findRedistributionCycle(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(loopSize, 10), nil
 }
