@@ -13,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2016, 9, 1, solveDay09Part1)
+	registry.Register(2016, 9, 2, solveDay09Part2)
 }
 
 func stripDay09Whitespace(input string) []rune {
@@ -84,6 +85,16 @@ func addDay09Length(total, delta int64) (int64, error) {
 	return total + delta, nil
 }
 
+func mulDay09Length(a, b int64) (int64, error) {
+	if a == 0 || b == 0 {
+		return 0, nil
+	}
+	if a > math.MaxInt64/b {
+		return 0, fmt.Errorf("y2016 day09: decompressed length overflows int64")
+	}
+	return a * b, nil
+}
+
 func decompressedLengthV1(ctx context.Context, data []rune) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -118,11 +129,11 @@ func decompressedLengthV1(ctx context.Context, data []rune) (int64, error) {
 		}
 
 		if length > 0 && repeat > 0 {
-			len64 := int64(length)
-			if repeat > math.MaxInt64/len64 {
-				return 0, fmt.Errorf("y2016 day09: decompressed length overflows int64")
+			prod, err := mulDay09Length(int64(length), repeat)
+			if err != nil {
+				return 0, err
 			}
-			total, err = addDay09Length(total, len64*repeat)
+			total, err = addDay09Length(total, prod)
 			if err != nil {
 				return 0, err
 			}
@@ -139,6 +150,73 @@ func solveDay09Part1(ctx context.Context, input string) (string, error) {
 	}
 	data := stripDay09Whitespace(input)
 	total, err := decompressedLengthV1(ctx, data)
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(total, 10), nil
+}
+
+func decompressedLengthV2(ctx context.Context, data []rune) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(data) == 0 {
+		return 0, fmt.Errorf("y2016 day09: empty input")
+	}
+	steps := 0
+	return decompressedLengthV2Slice(ctx, data, &steps)
+}
+
+func decompressedLengthV2Slice(ctx context.Context, data []rune, steps *int) (int64, error) {
+	var total int64
+	for i := 0; i < len(data); {
+		if *steps&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+		*steps++
+
+		if data[i] != '(' {
+			var err error
+			total, err = addDay09Length(total, 1)
+			if err != nil {
+				return 0, err
+			}
+			i++
+			continue
+		}
+
+		length, repeat, dataStart, err := parseDay09Marker(data, i)
+		if err != nil {
+			return 0, err
+		}
+
+		if length > 0 && repeat > 0 {
+			subLen, err := decompressedLengthV2Slice(ctx, data[dataStart:dataStart+length], steps)
+			if err != nil {
+				return 0, err
+			}
+			prod, err := mulDay09Length(subLen, repeat)
+			if err != nil {
+				return 0, err
+			}
+			total, err = addDay09Length(total, prod)
+			if err != nil {
+				return 0, err
+			}
+		}
+		i = dataStart + length
+	}
+	return total, nil
+}
+
+func solveDay09Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	data := stripDay09Whitespace(input)
+	total, err := decompressedLengthV2(ctx, data)
 	if err != nil {
 		return "", err
 	}
