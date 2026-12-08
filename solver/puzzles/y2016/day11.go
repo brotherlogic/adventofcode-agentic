@@ -13,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2016, 11, 1, solveDay11Part1)
+	registry.Register(2016, 11, 2, solveDay11Part2)
 }
 
 type day11Pair struct {
@@ -166,6 +167,9 @@ type day11Node struct {
 func solveDay11MinSteps(ctx context.Context, pairs []day11Pair) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
+	}
+	if len(pairs) > 255 {
+		return 0, fmt.Errorf("y2016 day11: too many element pairs (%d > 255)", len(pairs))
 	}
 
 	var start day11State
@@ -330,6 +334,23 @@ func solveDay11Part1(ctx context.Context, input string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	steps, err := solveDay11MinSteps(ctx, pairs)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Itoa(steps), nil
+}
+
+func solveDay11Part2(ctx context.Context, input string) (string, error) {
+	pairs, err := parseDay11Input(input)
+	if err != nil {
+		return "", err
+	}
+	// Part 2 adds two extra matched pairs (elerium and dilithium) on floor 1.
+	pairs = append(pairs,
+		day11Pair{gen: 0, chip: 0},
+		day11Pair{gen: 0, chip: 0},
+	)
 	steps, err := solveDay11MinSteps(ctx, pairs)
 	if err != nil {
 		return "", err
