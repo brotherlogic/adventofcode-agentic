@@ -14,6 +14,7 @@ import (
 
 func init() {
 	registry.Register(2015, 24, 1, solveDay24Part1)
+	registry.Register(2015, 24, 2, solveDay24Part2)
 }
 
 func parseDay24Weights(ctx context.Context, input string) ([]int, error) {
@@ -57,6 +58,20 @@ func solveDay24Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	qe, err := solveDay24Balance(ctx, weights, 3)
+	if err != nil {
+		return "", err
+	}
+
+	return qe.String(), nil
+}
+
+func solveDay24Part2(ctx context.Context, input string) (string, error) {
+	weights, err := parseDay24Weights(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	qe, err := solveDay24Balance(ctx, weights, 4)
 	if err != nil {
 		return "", err
 	}
