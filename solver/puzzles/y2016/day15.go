@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"regexp"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 
 func init() {
 	registry.Register(2016, 15, 1, solveDay15Part1)
+	registry.Register(2016, 15, 2, solveDay15Part2)
 }
 
 var day15LineRe = regexp.MustCompile(`^Disc #(\d+) has (\d+) positions; at time=(\d+), it is at position (\d+)\.$`)
@@ -137,6 +139,41 @@ func solveDay15Part1(ctx context.Context, input string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
+	t, err := day15FirstAlignmentTime(ctx, discs)
+	if err != nil {
+		return "", err
+	}
+
+	return t.String(), nil
+}
+
+func solveDay15Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	discs, err := parseDay15Discs(input)
+	if err != nil {
+		return "", err
+	}
+
+	maxID := discs[0].id
+	for _, d := range discs[1:] {
+		if d.id > maxID {
+			maxID = d.id
+		}
+	}
+	if maxID == math.MaxInt64 {
+		return "", errors.New("y2016 day15: disc id overflow")
+	}
+
+	discs = append(discs, day15Disc{
+		id:        maxID + 1,
+		positions: 11,
+		time0:     0,
+		startPos:  0,
+	})
 
 	t, err := day15FirstAlignmentTime(ctx, discs)
 	if err != nil {
