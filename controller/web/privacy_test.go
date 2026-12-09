@@ -1,0 +1,212 @@
+package web
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/brotherlogic/adventofcode-agentic/controller/reconciler"
+	"github.com/brotherlogic/adventofcode-agentic/controller/state"
+	"github.com/brotherlogic/adventofcode-agentic/controller/store"
+	"github.com/brotherlogic/adventofcode-agentic/controller/vault"
+	pb "github.com/brotherlogic/adventofcode-agentic/proto"
+)
+
+func mustMarshalProto(t *testing.T, msg proto.Message) []byte {
+	t.Helper()
+	b, err := proto.Marshal(msg)
+	if err != nil {
+		t.Fatalf("proto.Marshal(%T): %v", msg, err)
+	}
+	return b
+}
+
+func TestEndToEndPrivacyCanaries(t *testing.T) {
+	const (
+		canaryCookie = "CANARY_AOC_SESSION_COOKIE_TOKEN_9F2A"
+		canaryProse  = "CANARY_PUZZLE_PROSE_BODY_7B4E"
+		canaryInput  = "CANARY_RAW_PUZZLE_INPUT_LINES_3C8D"
+		canaryAnswer = "CANARY_VERIFIED_SOLUTION_ANSWER_6E1F"
+	)
+
+	now := time.Date(2025, time.December, 15, 18, 0, 0, 0, time.UTC)
+	fixedNow := func() time.Time { return now }
+	ctx := context.Background()
+
+	mem := store.NewMemoryStore()
+
+	if err := mem.Write(ctx, vault.KeyAuthCookie, mustMarshalProto(t, &pb.StoredCookieState{
+		State:         pb.SessionState_SESSION_STATE_VALID,
+		Session:       canaryCookie,
+		UpdatedAtUnix: now.Unix(),
+	})); err != nil {
+		t.Fatalf("write auth cookie: %v", err)
+	}
+	if err := mem.Write(ctx, vault.KeyCalendar(2015), mustMarshalProto(t, &pb.StoredStarCalendar{
+		Year:           2015,
+		DayStars:       map[int32]int32{1: 2, 2: 1},
+		TotalStars:     3,
+		LastSyncedUnix: now.Unix(),
+	})); err != nil {
+		t.Fatalf("write calendar: %v", err)
+	}
+	if err := mem.Write(ctx, vault.KeyStuck, mustMarshalProto(t, &pb.StoredStuckMap{
+		Entries: map[string]*pb.StuckEntry{
+			"2015-3-1": {
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 3, Part: 1},
+				Reason:       "wrong answer limit",
+				IssueId:      77,
+				ParkedAtUnix: now.Unix(),
+			},
+		},
+	})); err != nil {
+		t.Fatalf("write stuck map: %v", err)
+	}
+	if err := mem.Write(ctx, vault.KeySpec(2015, 1, 1), []byte(canaryProse)); err != nil {
+		t.Fatalf("write puzzle spec: %v", err)
+	}
+	if err := mem.Write(ctx, vault.KeyInput(2015, 1), []byte(canaryInput)); err != nil {
+		t.Fatalf("write puzzle input: %v", err)
+	}
+	if err := mem.Write(ctx, vault.KeySolutions, mustMarshalProto(t, &pb.StoredSolutionsMap{
+		Entries: map[string]*pb.VerifiedSolution{
+			"2015-1-1": {
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+				Answer:       canaryAnswer,
+				SolvedAtUnix: now.Unix(),
+				BuildVersion: "v1.2.3",
+				DurationMs:   5,
+				DurationUs:   5123,
+			},
+		},
+	})); err != nil {
+		t.Fatalf("write solutions map: %v", err)
+	}
+	if err := mem.Write(ctx, vault.KeyActiveIssue, mustMarshalProto(t, &pb.StoredActiveIssue{
+		IssueId:      88,
+		Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 2, Part: 2},
+		Phase:        pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+		OpenedAtUnix: now.Add(-10 * time.Minute).Unix(),
+	})); err != nil {
+		t.Fatalf("write active issue: %v", err)
+	}
+
+	vaultMgr := vault.NewManager(mem, nil, nil, fixedNow)
+	if err := vaultMgr.Hydrate(ctx); err != nil {
+		t.Fatalf("vaultMgr.Hydrate: %v", err)
+	}
+
+	// Prove the prose and input canaries are genuinely loaded by vault.Manager.
+	gotSpec, _, err := vaultMgr.GetPuzzleSpec(ctx, 2015, 1, 1)
+	if err != nil || gotSpec != canaryProse {
+		t.Fatalf("vaultMgr.GetPuzzleSpec = (%q, %v), want %q", gotSpec, err, canaryProse)
+	}
+	gotInput, err := vaultMgr.GetPuzzleInput(ctx, 2015, 1)
+	if err != nil || string(gotInput) != canaryInput {
+		t.Fatalf("vaultMgr.GetPuzzleInput = (%q, %v), want %q", string(gotInput), err, canaryInput)
+	}
+
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, fixedNow)
+	tracker.Register("v1.2.3", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+
+	rec := reconciler.New(reconciler.Deps{
+		Store:   mem,
+		Vault:   vaultMgr,
+		Tracker: tracker,
+	}, reconciler.Config{
+		Now: fixedNow,
+	})
+	if err := rec.Hydrate(ctx); err != nil {
+		t.Fatalf("rec.Hydrate: %v", err)
+	}
+
+	// Prove reconciler.Reconciler hydrated the solution record that held canaryAnswer.
+	solSnap := rec.DashboardSnapshot().Solutions["2015-1-1"]
+	if solSnap.BuildVersion != "v1.2.3" {
+		t.Fatalf("reconciler snapshot solution BuildVersion = %q, want v1.2.3", solSnap.BuildVersion)
+	}
+
+	h := NewHandler(Config{
+		Vault:                  vaultMgr,
+		Reconciler:             rec,
+		Solver:                 tracker,
+		ControllerBuildVersion: "v0.170.0",
+		GitHubOwner:            "brotherlogic",
+		GitHubRepo:             "adventofcode-agentic",
+		Now:                    fixedNow,
+	})
+
+	canaries := []struct {
+		name  string
+		value string
+	}{
+		{name: "session_cookie", value: canaryCookie},
+		{name: "puzzle_prose", value: canaryProse},
+		{name: "puzzle_input", value: canaryInput},
+		{name: "verified_answer", value: canaryAnswer},
+	}
+
+	requests := []struct {
+		method     string
+		path       string
+		wantStatus int
+	}{
+		{method: http.MethodGet, path: "/", wantStatus: http.StatusOK},
+		{method: http.MethodHead, path: "/", wantStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/years/2015", wantStatus: http.StatusOK},
+		{method: http.MethodHead, path: "/years/2015", wantStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/api/summary", wantStatus: http.StatusOK},
+		{method: http.MethodHead, path: "/api/summary", wantStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/api/years/2015", wantStatus: http.StatusOK},
+		{method: http.MethodHead, path: "/api/years/2015", wantStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/unknown", wantStatus: http.StatusNotFound},
+		{method: http.MethodHead, path: "/unknown", wantStatus: http.StatusNotFound},
+		{method: http.MethodGet, path: "/api/unknown", wantStatus: http.StatusNotFound},
+		{method: http.MethodHead, path: "/api/unknown", wantStatus: http.StatusNotFound},
+		{method: http.MethodPost, path: "/", wantStatus: http.StatusMethodNotAllowed},
+		{method: http.MethodPost, path: "/api/summary", wantStatus: http.StatusMethodNotAllowed},
+	}
+
+	for _, reqSpec := range requests {
+		t.Run(reqSpec.method+"_"+reqSpec.path, func(t *testing.T) {
+			req := httptest.NewRequest(reqSpec.method, reqSpec.path, nil)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != reqSpec.wantStatus {
+				t.Fatalf("%s %s status = %d, want %d", reqSpec.method, reqSpec.path, rec.Code, reqSpec.wantStatus)
+			}
+
+			body := rec.Body.String()
+			bodyLower := strings.ToLower(body)
+			for _, c := range canaries {
+				if strings.Contains(body, c.value) || strings.Contains(bodyLower, strings.ToLower(c.value)) {
+					t.Fatalf("%s %s body leaked %s canary", reqSpec.method, reqSpec.path, c.name)
+				}
+				for hk, vals := range rec.Header() {
+					hkLower := strings.ToLower(hk)
+					cLower := strings.ToLower(c.value)
+					if strings.Contains(hkLower, cLower) {
+						t.Fatalf("%s %s header key %q leaked %s canary", reqSpec.method, reqSpec.path, hk, c.name)
+					}
+					for _, hv := range vals {
+						if strings.Contains(hv, c.value) || strings.Contains(strings.ToLower(hv), cLower) {
+							t.Fatalf("%s %s header %s=%q leaked %s canary", reqSpec.method, reqSpec.path, hk, hv, c.name)
+						}
+					}
+				}
+			}
+
+			if reqSpec.method == http.MethodGet && (reqSpec.path == "/years/2015" || reqSpec.path == "/api/years/2015") {
+				if !strings.Contains(body, "v1.2.3") {
+					t.Fatalf("GET %s missing expected non-sensitive build_version v1.2.3", reqSpec.path)
+				}
+			}
+		})
+	}
+}
