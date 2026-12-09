@@ -24,6 +24,7 @@ var day10LineRe = regexp.MustCompile(`^position=<\s*(-?\d+),\s*(-?\d+)>\s+veloci
 
 func init() {
 	registry.Register(2018, 10, 1, solveDay10Part1)
+	registry.Register(2018, 10, 2, solveDay10Part2)
 }
 
 type day10Point struct {
@@ -305,4 +306,22 @@ func solveDay10Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return decodeDay10Message(points, alignTime)
+}
+
+func solveDay10Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	points, err := parseDay10Input(input)
+	if err != nil {
+		return "", err
+	}
+
+	alignTime, err := findDay10AlignmentTime(ctx, points)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(alignTime, 10), nil
 }
