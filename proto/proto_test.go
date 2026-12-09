@@ -7,6 +7,7 @@ import (
 	pb "github.com/brotherlogic/adventofcode-agentic/proto"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -262,4 +263,122 @@ func TestStuckEntryAndStoredStuckMapUnchangedRoundTrip(t *testing.T) {
 
 	var got pb.StoredStuckMap
 	assertRoundTrip(t, want, &got)
+}
+
+func appendLegacyVarintField(b []byte, num protowire.Number, v uint64) []byte {
+	b = protowire.AppendTag(b, num, protowire.VarintType)
+	return protowire.AppendVarint(b, v)
+}
+
+func appendLegacyBytesField(b []byte, num protowire.Number, v []byte) []byte {
+	b = protowire.AppendTag(b, num, protowire.BytesType)
+	return protowire.AppendBytes(b, v)
+}
+
+func TestDurationUsRoundTrip(t *testing.T) {
+	wantSolveResp := &pb.SolveResponse{
+		Answer:       "42",
+		DurationMs:   12,
+		BuildVersion: "v0.164.0",
+		DurationUs:   12345,
+	}
+	var gotSolveResp pb.SolveResponse
+	assertRoundTrip(t, wantSolveResp, &gotSolveResp)
+	if gotSolveResp.GetDurationUs() != 12345 || gotSolveResp.GetDurationMs() != 12 {
+		t.Fatalf("SolveResponse duration mismatch: got (us=%d, ms=%d), want (us=12345, ms=12)", gotSolveResp.GetDurationUs(), gotSolveResp.GetDurationMs())
+	}
+
+	wantSolvePuzzleResp := &pb.SolvePuzzleResponse{
+		Answer:             "part2-answer",
+		DurationMs:         3,
+		SolverBuildVersion: "v0.164.0",
+		DurationUs:         3456,
+	}
+	var gotSolvePuzzleResp pb.SolvePuzzleResponse
+	assertRoundTrip(t, wantSolvePuzzleResp, &gotSolvePuzzleResp)
+	if gotSolvePuzzleResp.GetDurationUs() != 3456 || gotSolvePuzzleResp.GetDurationMs() != 3 {
+		t.Fatalf("SolvePuzzleResponse duration mismatch: got (us=%d, ms=%d), want (us=3456, ms=3)", gotSolvePuzzleResp.GetDurationUs(), gotSolvePuzzleResp.GetDurationMs())
+	}
+
+	wantVerified := &pb.VerifiedSolution{
+		Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+		Answer:       "280",
+		SolvedAtUnix: 1700004000,
+		BuildVersion: "v0.164.0",
+		DurationMs:   0,
+		DurationUs:   142,
+	}
+	var gotVerified pb.VerifiedSolution
+	assertRoundTrip(t, wantVerified, &gotVerified)
+	if gotVerified.GetDurationUs() != 142 || gotVerified.GetDurationMs() != 0 {
+		t.Fatalf("VerifiedSolution duration mismatch: got (us=%d, ms=%d), want (us=142, ms=0)", gotVerified.GetDurationUs(), gotVerified.GetDurationMs())
+	}
+
+	wantSolutionsMap := &pb.StoredSolutionsMap{
+		Entries: map[string]*pb.VerifiedSolution{
+			"2015-1-1": wantVerified,
+		},
+	}
+	var gotSolutionsMap pb.StoredSolutionsMap
+	assertRoundTrip(t, wantSolutionsMap, &gotSolutionsMap)
+	if gotSolutionsMap.GetEntries()["2015-1-1"].GetDurationUs() != 142 {
+		t.Fatalf("StoredSolutionsMap DurationUs mismatch: got %d, want 142", gotSolutionsMap.GetEntries()["2015-1-1"].GetDurationUs())
+	}
+}
+
+func TestDurationUsLegacyBackwardsCompatibility(t *testing.T) {
+	// Legacy SolveResponse payload with only fields 1..3 (omitting duration_us).
+	var legacySolveRaw []byte
+	legacySolveRaw = appendLegacyBytesField(legacySolveRaw, 1, []byte("legacy-ans"))
+	legacySolveRaw = appendLegacyVarintField(legacySolveRaw, 2, 42)
+	legacySolveRaw = appendLegacyBytesField(legacySolveRaw, 3, []byte("v0.163.0"))
+
+	var gotSolve pb.SolveResponse
+	if err := proto.Unmarshal(legacySolveRaw, &gotSolve); err != nil {
+		t.Fatalf("unmarshal legacy SolveResponse failed: %v", err)
+	}
+	if gotSolve.GetAnswer() != "legacy-ans" || gotSolve.GetDurationMs() != 42 || gotSolve.GetBuildVersion() != "v0.163.0" || gotSolve.GetDurationUs() != 0 {
+		t.Fatalf("unexpected legacy SolveResponse decode: %+v", &gotSolve)
+	}
+
+	// Legacy SolvePuzzleResponse payload with only fields 1..3 (omitting duration_us).
+	var legacySolvePuzzleRaw []byte
+	legacySolvePuzzleRaw = appendLegacyBytesField(legacySolvePuzzleRaw, 1, []byte("legacy-puzzle-ans"))
+	legacySolvePuzzleRaw = appendLegacyVarintField(legacySolvePuzzleRaw, 2, 7)
+	legacySolvePuzzleRaw = appendLegacyBytesField(legacySolvePuzzleRaw, 3, []byte("v0.163.0"))
+
+	var gotSolvePuzzle pb.SolvePuzzleResponse
+	if err := proto.Unmarshal(legacySolvePuzzleRaw, &gotSolvePuzzle); err != nil {
+		t.Fatalf("unmarshal legacy SolvePuzzleResponse failed: %v", err)
+	}
+	if gotSolvePuzzle.GetAnswer() != "legacy-puzzle-ans" || gotSolvePuzzle.GetDurationMs() != 7 || gotSolvePuzzle.GetSolverBuildVersion() != "v0.163.0" || gotSolvePuzzle.GetDurationUs() != 0 {
+		t.Fatalf("unexpected legacy SolvePuzzleResponse decode: %+v", &gotSolvePuzzle)
+	}
+
+	// Legacy VerifiedSolution payload with only fields 1..5 (omitting duration_us).
+	puzzleBytes, err := proto.Marshal(&pb.PuzzleKey{Year: 2016, Day: 3, Part: 2})
+	if err != nil {
+		t.Fatalf("marshal PuzzleKey failed: %v", err)
+	}
+	var legacyVerifiedRaw []byte
+	legacyVerifiedRaw = appendLegacyBytesField(legacyVerifiedRaw, 1, puzzleBytes)
+	legacyVerifiedRaw = appendLegacyBytesField(legacyVerifiedRaw, 2, []byte("1836"))
+	legacyVerifiedRaw = appendLegacyVarintField(legacyVerifiedRaw, 3, 1700005000)
+	legacyVerifiedRaw = appendLegacyBytesField(legacyVerifiedRaw, 4, []byte("v0.163.0"))
+	legacyVerifiedRaw = appendLegacyVarintField(legacyVerifiedRaw, 5, 19)
+
+	var gotVerified pb.VerifiedSolution
+	if err := proto.Unmarshal(legacyVerifiedRaw, &gotVerified); err != nil {
+		t.Fatalf("unmarshal legacy VerifiedSolution failed: %v", err)
+	}
+	if gotVerified.GetPuzzle().GetYear() != 2016 ||
+		gotVerified.GetPuzzle().GetDay() != 3 ||
+		gotVerified.GetPuzzle().GetPart() != 2 ||
+		gotVerified.GetAnswer() != "1836" ||
+		gotVerified.GetSolvedAtUnix() != 1700005000 ||
+		gotVerified.GetBuildVersion() != "v0.163.0" ||
+		gotVerified.GetDurationMs() != 19 ||
+		gotVerified.GetDurationUs() != 0 {
+		t.Fatalf("unexpected legacy VerifiedSolution decode: %+v", &gotVerified)
+	}
 }

@@ -1408,6 +1408,7 @@ type SolvePuzzleResponse struct {
 	Answer             string                 `protobuf:"bytes,1,opt,name=answer,proto3" json:"answer,omitempty"`
 	DurationMs         int64                  `protobuf:"varint,2,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
 	SolverBuildVersion string                 `protobuf:"bytes,3,opt,name=solver_build_version,json=solverBuildVersion,proto3" json:"solver_build_version,omitempty"`
+	DurationUs         int64                  `protobuf:"varint,4,opt,name=duration_us,json=durationUs,proto3" json:"duration_us,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1461,6 +1462,13 @@ func (x *SolvePuzzleResponse) GetSolverBuildVersion() string {
 		return x.SolverBuildVersion
 	}
 	return ""
+}
+
+func (x *SolvePuzzleResponse) GetDurationUs() int64 {
+	if x != nil {
+		return x.DurationUs
+	}
+	return 0
 }
 
 type UnstickPuzzleRequest struct {
@@ -1632,6 +1640,7 @@ type SolveResponse struct {
 	Answer        string                 `protobuf:"bytes,1,opt,name=answer,proto3" json:"answer,omitempty"`
 	DurationMs    int64                  `protobuf:"varint,2,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
 	BuildVersion  string                 `protobuf:"bytes,3,opt,name=build_version,json=buildVersion,proto3" json:"build_version,omitempty"`
+	DurationUs    int64                  `protobuf:"varint,4,opt,name=duration_us,json=durationUs,proto3" json:"duration_us,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1685,6 +1694,13 @@ func (x *SolveResponse) GetBuildVersion() string {
 		return x.BuildVersion
 	}
 	return ""
+}
+
+func (x *SolveResponse) GetDurationUs() int64 {
+	if x != nil {
+		return x.DurationUs
+	}
+	return 0
 }
 
 type GetCapabilitiesRequest struct {
@@ -1873,12 +1889,14 @@ const file_proto_aoc_agentic_proto_rawDesc = "" +
 	"\awarning\x18\x04 \x01(\tR\awarning\"\\\n" +
 	"\x12SolvePuzzleRequest\x120\n" +
 	"\x06puzzle\x18\x01 \x01(\v2\x18.aocagentic.v1.PuzzleKeyR\x06puzzle\x12\x14\n" +
-	"\x05input\x18\x02 \x01(\fR\x05input\"\x80\x01\n" +
+	"\x05input\x18\x02 \x01(\fR\x05input\"\xa1\x01\n" +
 	"\x13SolvePuzzleResponse\x12\x16\n" +
 	"\x06answer\x18\x01 \x01(\tR\x06answer\x12\x1f\n" +
 	"\vduration_ms\x18\x02 \x01(\x03R\n" +
 	"durationMs\x120\n" +
-	"\x14solver_build_version\x18\x03 \x01(\tR\x12solverBuildVersion\"H\n" +
+	"\x14solver_build_version\x18\x03 \x01(\tR\x12solverBuildVersion\x12\x1f\n" +
+	"\vduration_us\x18\x04 \x01(\x03R\n" +
+	"durationUs\"H\n" +
 	"\x14UnstickPuzzleRequest\x120\n" +
 	"\x06puzzle\x18\x01 \x01(\v2\x18.aocagentic.v1.PuzzleKeyR\x06puzzle\"\xc1\x01\n" +
 	"\x15UnstickPuzzleResponse\x120\n" +
@@ -1888,12 +1906,14 @@ const file_proto_aoc_agentic_proto_rawDesc = "" +
 	"\x15remaining_stuck_count\x18\x04 \x01(\x05R\x13remainingStuckCount\"T\n" +
 	"\fSolveRequest\x120\n" +
 	"\x06puzzle\x18\x01 \x01(\v2\x18.aocagentic.v1.PuzzleKeyR\x06puzzle\x12\x12\n" +
-	"\x04data\x18\x02 \x01(\fR\x04data\"m\n" +
+	"\x04data\x18\x02 \x01(\fR\x04data\"\x8e\x01\n" +
 	"\rSolveResponse\x12\x16\n" +
 	"\x06answer\x18\x01 \x01(\tR\x06answer\x12\x1f\n" +
 	"\vduration_ms\x18\x02 \x01(\x03R\n" +
 	"durationMs\x12#\n" +
-	"\rbuild_version\x18\x03 \x01(\tR\fbuildVersion\"\x18\n" +
+	"\rbuild_version\x18\x03 \x01(\tR\fbuildVersion\x12\x1f\n" +
+	"\vduration_us\x18\x04 \x01(\x03R\n" +
+	"durationUs\"\x18\n" +
 	"\x16GetCapabilitiesRequest\"|\n" +
 	"\x17GetCapabilitiesResponse\x12#\n" +
 	"\rbuild_version\x18\x01 \x01(\tR\fbuildVersion\x12<\n" +

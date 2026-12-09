@@ -159,6 +159,7 @@ message SolvePuzzleResponse {
   string answer = 1;
   int64 duration_ms = 2;
   string solver_build_version = 3;
+  int64 duration_us = 4;
 }
 
 message UnstickPuzzleRequest {
@@ -193,6 +194,7 @@ message SolveResponse {
   string answer = 1;
   int64 duration_ms = 2;
   string build_version = 3;
+  int64 duration_us = 4;
 }
 
 message GetCapabilitiesRequest {}
