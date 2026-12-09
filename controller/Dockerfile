@@ -21,6 +21,6 @@ FROM gcr.io/distroless/static-debian12:nonroot
 
 COPY --from=builder /out/controller /controller
 
-EXPOSE 50051 8081
+EXPOSE 50051 8080 8081
 
 ENTRYPOINT ["/controller"]

@@ -29,12 +29,16 @@ spec:
             - --solve-timeout=65s
             - --max-wrong-answer-retries=5
             - --max-runtime-retries=3
+            - --web-addr=:8080
           ports:
             - name: grpc
               containerPort: 50051
               protocol: TCP
             - name: metrics
               containerPort: 8081
+              protocol: TCP
+            - name: web
+              containerPort: 8080
               protocol: TCP
           securityContext:
             runAsNonRoot: true
