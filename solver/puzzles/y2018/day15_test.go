@@ -366,3 +366,273 @@ func TestDay15Part1CanceledContext(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestDay15Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2018, Day: 15, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 15, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay15Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 15, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 15, 2) to be registered")
+	}
+
+	sampleMain := "" +
+		"#######\n" +
+		"#.G...#\n" +
+		"#...EG#\n" +
+		"#.#.#G#\n" +
+		"#..G#E#\n" +
+		"#.....#\n" +
+		"#######\n"
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "sample_main",
+			input: sampleMain,
+			want:  "4988",
+		},
+		{
+			name: "sample_3",
+			input: "" +
+				"#######\n" +
+				"#E..EG#\n" +
+				"#.#G.E#\n" +
+				"#E.##E#\n" +
+				"#G..#.#\n" +
+				"#..E#.#\n" +
+				"#######\n",
+			want: "31284",
+		},
+		{
+			name: "sample_4",
+			input: "" +
+				"#######\n" +
+				"#E.G#.#\n" +
+				"#.#G..#\n" +
+				"#G.#.G#\n" +
+				"#G..#.#\n" +
+				"#...E.#\n" +
+				"#######\n",
+			want: "3478",
+		},
+		{
+			name: "sample_5",
+			input: "" +
+				"#######\n" +
+				"#.E...#\n" +
+				"#.#..G#\n" +
+				"#.###.#\n" +
+				"#E#G#G#\n" +
+				"#...#G#\n" +
+				"#######\n",
+			want: "6474",
+		},
+		{
+			name: "sample_6",
+			input: "" +
+				"#########\n" +
+				"#G......#\n" +
+				"#.E.#...#\n" +
+				"#..##..G#\n" +
+				"#...##..#\n" +
+				"#...#...#\n" +
+				"#.G...G.#\n" +
+				"#.....G.#\n" +
+				"#########\n",
+			want: "1140",
+		},
+		{
+			name: "crlf_and_blank_lines",
+			input: "\r\n\r\n" +
+				"#######\r\n" +
+				"#.G...#\r\n" +
+				"#...EG#\r\n" +
+				"#.#.#G#\r\n" +
+				"#..G#E#\r\n" +
+				"#.....#\r\n" +
+				"#######\r\n\r\n",
+			want: "4988",
+		},
+		{
+			name:  "min_attack_power_is_four",
+			input: "####\n#EG#\n####\n",
+			want:  "2650",
+		},
+		{
+			name:  "single_faction_elves_only",
+			input: "###\n#E#\n###\n",
+			want:  "0",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay15Part2MinAttackDetails(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		wantAtk int
+		wantRnd int
+		wantHP  int
+	}{
+		{
+			name: "sample_main",
+			input: "" +
+				"#######\n" +
+				"#.G...#\n" +
+				"#...EG#\n" +
+				"#.#.#G#\n" +
+				"#..G#E#\n" +
+				"#.....#\n" +
+				"#######\n",
+			wantAtk: 15,
+			wantRnd: 29,
+			wantHP:  172,
+		},
+		{
+			name: "sample_3",
+			input: "" +
+				"#######\n" +
+				"#E..EG#\n" +
+				"#.#G.E#\n" +
+				"#E.##E#\n" +
+				"#G..#.#\n" +
+				"#..E#.#\n" +
+				"#######\n",
+			wantAtk: 4,
+			wantRnd: 33,
+			wantHP:  948,
+		},
+		{
+			name: "sample_4",
+			input: "" +
+				"#######\n" +
+				"#E.G#.#\n" +
+				"#.#G..#\n" +
+				"#G.#.G#\n" +
+				"#G..#.#\n" +
+				"#...E.#\n" +
+				"#######\n",
+			wantAtk: 15,
+			wantRnd: 37,
+			wantHP:  94,
+		},
+		{
+			name: "sample_5",
+			input: "" +
+				"#######\n" +
+				"#.E...#\n" +
+				"#.#..G#\n" +
+				"#.###.#\n" +
+				"#E#G#G#\n" +
+				"#...#G#\n" +
+				"#######\n",
+			wantAtk: 12,
+			wantRnd: 39,
+			wantHP:  166,
+		},
+		{
+			name: "sample_6",
+			input: "" +
+				"#########\n" +
+				"#G......#\n" +
+				"#.E.#...#\n" +
+				"#..##..G#\n" +
+				"#...##..#\n" +
+				"#...#...#\n" +
+				"#.G...G.#\n" +
+				"#.....G.#\n" +
+				"#########\n",
+			wantAtk: 34,
+			wantRnd: 30,
+			wantHP:  38,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			arena, err := parseDay15Input(tc.input)
+			if err != nil {
+				t.Fatalf("unexpected parse error: %v", err)
+			}
+			gotAtk, gotRnd, gotHP, err := findMinElfAttackOutcome(context.Background(), arena)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if gotAtk != tc.wantAtk || gotRnd != tc.wantRnd || gotHP != tc.wantHP {
+				t.Fatalf("got (atk=%d, rounds=%d, hp=%d), want (atk=%d, rounds=%d, hp=%d)",
+					gotAtk, gotRnd, gotHP, tc.wantAtk, tc.wantRnd, tc.wantHP)
+			}
+		})
+	}
+}
+
+func TestDay15Part2InvalidInputs(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 15, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 15, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: "  \r\n\t "},
+		{name: "jagged_rows", input: "####\n#E#\n####\n"},
+		{name: "invalid_char", input: "###\n#X#\n###\n"},
+		{name: "no_units", input: "###\n#.#\n###\n"},
+		{name: "interior_blank_line", input: "###\n\n#E#\n###\n"},
+		{name: "walled_off_stalemate", input: "#####\n#E#G#\n#####\n"},
+		{name: "no_elves", input: "###\n#G#\n###\n"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err == nil {
+				t.Fatalf("expected error for invalid input %q, got %q", tc.input, got)
+			}
+		})
+	}
+}
+
+func TestDay15Part2CanceledContext(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 15, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 15, 2) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	input := "#######\n#.G...#\n#...EG#\n#.#.#G#\n#..G#E#\n#.....#\n#######\n"
+	if _, err := fn(ctx, input); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}

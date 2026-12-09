@@ -12,12 +12,14 @@ import (
 )
 
 const (
-	day15InitialHP     = 200
-	day15DefaultAttack = 3
+	day15InitialHP         = 200
+	day15DefaultAttack     = 3
+	day15MinPart2ElfAttack = 4
 )
 
 func init() {
 	registry.Register(2018, 15, 1, solveDay15Part1)
+	registry.Register(2018, 15, 2, solveDay15Part2)
 }
 
 type day15Unit struct {
@@ -263,6 +265,11 @@ func (a *day15Arena) chooseNextStep(startPos int, myKind byte) (int, bool) {
 }
 
 func stepDay15Round(a *day15Arena) (combatEnded bool, progressed bool) {
+	combatEnded, progressed, _ = stepDay15RoundWithOptions(a, false)
+	return combatEnded, progressed
+}
+
+func stepDay15RoundWithOptions(a *day15Arena, stopOnElfDeath bool) (combatEnded bool, progressed bool, elfDied bool) {
 	a.order = a.order[:0]
 	for i := range a.units {
 		if a.units[i].alive {
@@ -279,7 +286,7 @@ func stepDay15Round(a *day15Arena) (combatEnded bool, progressed bool) {
 			continue
 		}
 		if !a.hasLivingEnemy(u.kind) {
-			return true, progressed
+			return true, progressed, false
 		}
 
 		targetID := a.findAttackTarget(u.pos, u.kind)
@@ -300,20 +307,31 @@ func stepDay15Round(a *day15Arena) (combatEnded bool, progressed bool) {
 			if target.hp <= 0 {
 				target.alive = false
 				a.unitAt[target.pos] = -1
+				if stopOnElfDeath && target.kind == 'E' {
+					return false, true, true
+				}
 			}
 		}
 	}
 
-	return false, progressed
+	return false, progressed, false
 }
 
 func simulateDay15(ctx context.Context, a *day15Arena) (rounds int, totalHP int, err error) {
+	rounds, totalHP, _, err = simulateDay15WithOptions(ctx, a, false)
+	return rounds, totalHP, err
+}
+
+func simulateDay15WithOptions(ctx context.Context, a *day15Arena, stopOnElfDeath bool) (rounds int, totalHP int, elfDied bool, err error) {
 	for {
 		if err := ctx.Err(); err != nil {
-			return 0, 0, err
+			return 0, 0, false, err
 		}
 
-		ended, progressed := stepDay15Round(a)
+		ended, progressed, died := stepDay15RoundWithOptions(a, stopOnElfDeath)
+		if died {
+			return 0, 0, true, nil
+		}
 		if ended {
 			hpSum := 0
 			for i := range a.units {
@@ -321,13 +339,63 @@ func simulateDay15(ctx context.Context, a *day15Arena) (rounds int, totalHP int,
 					hpSum += a.units[i].hp
 				}
 			}
-			return rounds, hpSum, nil
+			return rounds, hpSum, false, nil
 		}
 		if !progressed {
-			return 0, 0, fmt.Errorf("y2018 day15: combat stalemated with unreachable enemies")
+			return 0, 0, false, fmt.Errorf("y2018 day15: combat stalemated with unreachable enemies")
 		}
 		rounds++
 	}
+}
+
+func (a *day15Arena) reset(initialUnits []day15Unit, elfAttack int) {
+	for i := range a.unitAt {
+		a.unitAt[i] = -1
+	}
+	for i, u := range initialUnits {
+		atk := day15DefaultAttack
+		if u.kind == 'E' {
+			atk = elfAttack
+		}
+		a.units[i] = day15Unit{
+			kind:  u.kind,
+			pos:   u.pos,
+			hp:    day15InitialHP,
+			atk:   atk,
+			alive: true,
+		}
+		a.unitAt[u.pos] = i
+	}
+}
+
+func findMinElfAttackOutcome(ctx context.Context, arena *day15Arena) (elfAttack int, rounds int, totalHP int, err error) {
+	elfCount := 0
+	for i := range arena.units {
+		if arena.units[i].kind == 'E' {
+			elfCount++
+		}
+	}
+	if elfCount == 0 {
+		return 0, 0, 0, fmt.Errorf("y2018 day15: map contains no elves")
+	}
+
+	initialUnits := slices.Clone(arena.units)
+	// Linear search is required because Elf survival is non-monotonic with respect to attack power.
+	for atk := day15MinPart2ElfAttack; atk <= day15InitialHP; atk++ {
+		if err := ctx.Err(); err != nil {
+			return 0, 0, 0, err
+		}
+		arena.reset(initialUnits, atk)
+		rounds, totalHP, elfDied, err := simulateDay15WithOptions(ctx, arena, true)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		if !elfDied {
+			return atk, rounds, totalHP, nil
+		}
+	}
+
+	return 0, 0, 0, fmt.Errorf("y2018 day15: elves cannot win without losses")
 }
 
 func renderDay15(a *day15Arena) string {
@@ -362,6 +430,24 @@ func solveDay15Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	rounds, totalHP, err := simulateDay15(ctx, arena)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(rounds * totalHP), nil
+}
+
+func solveDay15Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	arena, err := parseDay15Input(input)
+	if err != nil {
+		return "", err
+	}
+
+	_, rounds, totalHP, err := findMinElfAttackOutcome(ctx, arena)
 	if err != nil {
 		return "", err
 	}
