@@ -1,0 +1,111 @@
+// Package web builds read-only, privacy-safe view models, runtime formatting,
+// and aggregate statistics for the Controller's embedded web dashboard.
+package web
+
+import (
+	"fmt"
+	"slices"
+)
+
+// Auto-claim build version identifiers stored by the reconciler.
+const (
+	autoClaimVersion   = "auto-claim"
+	autoClaimedVersion = "auto-claimed"
+)
+
+// FormatDurationUs formats a microsecond duration with adaptive human-readable units.
+func FormatDurationUs(us int64) string {
+	if us < 0 {
+		us = 0
+	}
+	if us < 1000 {
+		return fmt.Sprintf("%dµs", us)
+	}
+	if us < 1_000_000 {
+		ms := float64(us) / 1000.0
+		if ms >= 999.95 {
+			return fmt.Sprintf("%.2fs", float64(us)/1_000_000.0)
+		}
+		return fmt.Sprintf("%.1fms", ms)
+	}
+	return fmt.Sprintf("%.2fs", float64(us)/1_000_000.0)
+}
+
+// FormatLegacyDurationMs formats a millisecond-only legacy duration cleanly.
+func FormatLegacyDurationMs(ms int64) string {
+	if ms < 0 {
+		ms = 0
+	}
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	return fmt.Sprintf("%.2fs", float64(ms)/1000.0)
+}
+
+// IsAutoClaimBuildVersion reports whether buildVersion represents an auto-claimed star.
+func IsAutoClaimBuildVersion(buildVersion string) bool {
+	return buildVersion == autoClaimVersion || buildVersion == autoClaimedVersion
+}
+
+func computeRelativeBar(partUs, yearSlowestUs int64) (float64, string) {
+	if yearSlowestUs <= 0 {
+		return 0, RuntimeTierFast
+	}
+	ratio := float64(partUs) / float64(yearSlowestUs)
+	clamped := max(0.0, min(ratio, 1.0))
+	barPct := clamped * 100.0
+	switch {
+	case ratio < 0.25:
+		return barPct, RuntimeTierFast
+	case ratio < 0.70:
+		return barPct, RuntimeTierMedium
+	default:
+		return barPct, RuntimeTierSlow
+	}
+}
+
+func computeRuntimeStats(samples []int64) RuntimeStatsView {
+	if len(samples) == 0 {
+		return RuntimeStatsView{
+			TotalDisplay:     "—",
+			SlowestDisplay:   "—",
+			AverageDisplay:   "—",
+			MedianDisplay:    "—",
+			CountedSolutions: 0,
+		}
+	}
+
+	sorted := slices.Clone(samples)
+	slices.Sort(sorted)
+
+	var total int64
+	for _, s := range sorted {
+		total += s
+	}
+	n := len(sorted)
+	slowest := sorted[n-1]
+	average := total / int64(n)
+
+	var median int64
+	if n%2 == 1 {
+		median = sorted[n/2]
+	} else {
+		median = (sorted[n/2-1] + sorted[n/2]) / 2
+	}
+
+	return RuntimeStatsView{
+		TotalUs:          int64Ptr(total),
+		TotalDisplay:     FormatDurationUs(total),
+		SlowestUs:        int64Ptr(slowest),
+		SlowestDisplay:   FormatDurationUs(slowest),
+		AverageUs:        int64Ptr(average),
+		AverageDisplay:   FormatDurationUs(average),
+		MedianUs:         int64Ptr(median),
+		MedianDisplay:    FormatDurationUs(median),
+		CountedSolutions: n,
+	}
+}
+
+func int64Ptr(v int64) *int64 {
+	return &v
+}
