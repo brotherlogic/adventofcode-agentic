@@ -3,6 +3,7 @@ package y2018
 import (
 	"context"
 	"fmt"
+	"math/bits"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2018, 16, 1, solveDay16Part1)
+	registry.Register(2018, 16, 2, solveDay16Part2)
 }
 
 type day16Regs [4]int
@@ -237,4 +239,145 @@ func solveDay16Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(count), nil
+}
+
+func deduceDay16OpcodeMap(samples []day16Sample) ([16]int, error) {
+	var mapping [16]int
+	for i := range mapping {
+		mapping[i] = -1
+	}
+
+	var possible [16]uint16
+	for i := range possible {
+		possible[i] = (1 << 16) - 1
+	}
+
+	for _, sample := range samples {
+		num := sample.inst[0]
+		if num < 0 || num >= 16 {
+			return mapping, fmt.Errorf("y2018 day16: sample opcode %d out of range [0, 15]", num)
+		}
+
+		var mask uint16
+		for opIdx, op := range day16Ops {
+			out, ok := op.fn(sample.before, sample.inst[1], sample.inst[2], sample.inst[3])
+			if ok && out == sample.after {
+				mask |= 1 << uint(opIdx)
+			}
+		}
+
+		possible[num] &= mask
+		if possible[num] == 0 {
+			return mapping, fmt.Errorf("y2018 day16: no opcode matches samples for opcode number %d", num)
+		}
+	}
+
+	var assignedOps uint16
+	assignedCount := 0
+
+	assign := func(num, opIdx int) error {
+		opBit := uint16(1 << uint(opIdx))
+		if assignedOps&opBit != 0 {
+			return fmt.Errorf("y2018 day16: opcode %q assigned multiple numbers", day16Ops[opIdx].name)
+		}
+		mapping[num] = opIdx
+		possible[num] = opBit
+		assignedOps |= opBit
+		assignedCount++
+		for other := 0; other < 16; other++ {
+			if other != num {
+				possible[other] &^= opBit
+			}
+		}
+		return nil
+	}
+
+	for assignedCount < 16 {
+		progress := false
+
+		// Naked singles: opcode numbers with a single candidate function.
+		for num := 0; num < 16; num++ {
+			if mapping[num] != -1 {
+				continue
+			}
+			if possible[num] == 0 {
+				return mapping, fmt.Errorf("y2018 day16: unsatisfiable candidates for opcode number %d", num)
+			}
+			if bits.OnesCount16(possible[num]) == 1 {
+				opIdx := bits.TrailingZeros16(possible[num])
+				if err := assign(num, opIdx); err != nil {
+					return mapping, err
+				}
+				progress = true
+			}
+		}
+
+		// Hidden singles: opcode functions allowed for only one unassigned number.
+		for opIdx := 0; opIdx < 16; opIdx++ {
+			opBit := uint16(1 << uint(opIdx))
+			if assignedOps&opBit != 0 {
+				continue
+			}
+			onlyNum := -1
+			count := 0
+			for num := 0; num < 16; num++ {
+				if mapping[num] == -1 && possible[num]&opBit != 0 {
+					onlyNum = num
+					count++
+				}
+			}
+			if count == 0 {
+				return mapping, fmt.Errorf("y2018 day16: no opcode number can map to %q", day16Ops[opIdx].name)
+			}
+			if count == 1 {
+				if err := assign(onlyNum, opIdx); err != nil {
+					return mapping, err
+				}
+				progress = true
+			}
+		}
+
+		if !progress {
+			return mapping, fmt.Errorf("y2018 day16: ambiguous or unsatisfiable opcode mapping")
+		}
+	}
+
+	return mapping, nil
+}
+
+func solveDay16Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	parsed, err := parseDay16Input(input)
+	if err != nil {
+		return "", err
+	}
+
+	opcodeMap, err := deduceDay16OpcodeMap(parsed.samples)
+	if err != nil {
+		return "", err
+	}
+
+	var regs day16Regs
+	for i, inst := range parsed.program {
+		if i&0xff == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		num := inst[0]
+		if num < 0 || num >= 16 {
+			return "", fmt.Errorf("y2018 day16: program instruction %d has opcode %d out of range [0, 15]", i, num)
+		}
+		op := day16Ops[opcodeMap[num]]
+		nextRegs, ok := op.fn(regs, inst[1], inst[2], inst[3])
+		if !ok {
+			return "", fmt.Errorf("y2018 day16: invalid operands at program instruction %d (%s)", i, op.name)
+		}
+		regs = nextRegs
+	}
+
+	return strconv.Itoa(regs[0]), nil
 }

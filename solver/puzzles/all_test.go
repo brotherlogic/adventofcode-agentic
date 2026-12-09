@@ -3275,3 +3275,39 @@ func TestAllRegisters2018Day16Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "1")
 	}
 }
+
+func TestAllRegisters2018Day16Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2018, 16, 2)")
+	}
+
+	sample := "" +
+		"Before: [3, 5, 7, 0]\n0 1 2 3\nAfter:  [3, 5, 7, 12]\n\n" +
+		"Before: [1, 3, 7, 0]\n1 2 5 3\nAfter:  [1, 3, 7, 12]\n\n" +
+		"Before: [3, 5, 7, 0]\n2 1 2 3\nAfter:  [3, 5, 7, 35]\n\n" +
+		"Before: [1, 3, 6, 0]\n3 2 5 3\nAfter:  [1, 3, 6, 30]\n\n" +
+		"Before: [3, 5, 6, 0]\n4 1 2 3\nAfter:  [3, 5, 6, 4]\n\n" +
+		"Before: [1, 3, 6, 0]\n5 2 5 3\nAfter:  [1, 3, 6, 4]\n\n" +
+		"Before: [3, 5, 6, 0]\n6 1 0 3\nAfter:  [3, 5, 6, 7]\n\n" +
+		"Before: [1, 3, 6, 0]\n7 2 5 3\nAfter:  [1, 3, 6, 7]\n\n" +
+		"Before: [1, 3, 6, 0]\n8 2 5 3\nAfter:  [1, 3, 6, 6]\n\n" +
+		"Before: [1, 2, 3, 4]\n9 99 7 0\nAfter:  [99, 2, 3, 4]\n\n" +
+		"Before: [0, 0, 0, 0]\n10 5 0 3\nAfter:  [0, 0, 0, 1]\n\n" +
+		"Before: [5, 0, 0, 0]\n11 0 4 3\nAfter:  [5, 0, 0, 1]\n\n" +
+		"Before: [6, 3, 0, 0]\n12 0 1 3\nAfter:  [6, 3, 0, 1]\n\n" +
+		"Before: [5, 0, 0, 0]\n13 5 0 3\nAfter:  [5, 0, 0, 1]\n\n" +
+		"Before: [4, 0, 0, 0]\n14 0 4 3\nAfter:  [4, 0, 0, 1]\n\n" +
+		"Before: [6, 6, 0, 0]\n15 0 1 3\nAfter:  [6, 6, 0, 1]\n\n\n" +
+		"9 5 0 0\n" +
+		"1 0 3 1\n" +
+		"2 0 1 0\n"
+
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "40" {
+		t.Fatalf("got %q, want %q", got, "40")
+	}
+}

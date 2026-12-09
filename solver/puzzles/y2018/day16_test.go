@@ -3,7 +3,9 @@ package y2018
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
@@ -243,6 +245,284 @@ func TestDay16Part1CanceledContext(t *testing.T) {
 
 	sample := "Before: [3, 2, 1, 1]\n9 2 1 2\nAfter:  [3, 2, 2, 1]\n"
 	if _, err := fn(ctx, sample); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+type day16Probe struct {
+	before day16Regs
+	a      int
+	b      int
+	c      int
+}
+
+var day16DiscriminatingProbes = []day16Probe{
+	{before: day16Regs{3, 2, 1, 1}, a: 2, b: 1, c: 2},
+	{before: day16Regs{10, 6, 3, 2}, a: 0, b: 1, c: 3},
+	{before: day16Regs{5, 3, 2, 1}, a: 3, b: 2, c: 0},
+	{before: day16Regs{0, 1, 2, 3}, a: 4, b: 1, c: 2},
+	{before: day16Regs{2, 2, 0, 1}, a: 0, b: 1, c: 3},
+	{before: day16Regs{4, 1, 3, 2}, a: 2, b: 5, c: 1},
+	{before: day16Regs{1, 5, 3, 2}, a: 1, b: 2, c: 0},
+	{before: day16Regs{2, 3, 3, 1}, a: 2, b: 3, c: 0},
+	{before: day16Regs{1, 2, 3, 0}, a: 3, b: 0, c: 2},
+	{before: day16Regs{7, 3, 5, 2}, a: 1, b: 3, c: 0},
+}
+
+func formatDay16Sample(before day16Regs, num, a, b, c int, after day16Regs) string {
+	return fmt.Sprintf(
+		"Before: [%d, %d, %d, %d]\n%d %d %d %d\nAfter:  [%d, %d, %d, %d]\n",
+		before[0], before[1], before[2], before[3],
+		num, a, b, c,
+		after[0], after[1], after[2], after[3],
+	)
+}
+
+func buildDay16UniqueSamples(t *testing.T, perm [16]int) string {
+	t.Helper()
+	var seen [16]bool
+	var b strings.Builder
+	for num, opIdx := range perm {
+		if opIdx < 0 || opIdx >= 16 || seen[opIdx] {
+			t.Fatalf("invalid permutation %v", perm)
+		}
+		seen[opIdx] = true
+		for _, p := range day16DiscriminatingProbes {
+			after, ok := day16Ops[opIdx].fn(p.before, p.a, p.b, p.c)
+			if !ok {
+				continue
+			}
+			b.WriteString(formatDay16Sample(p.before, num, p.a, p.b, p.c, after))
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func TestDay16Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2018, Day: 16, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 16, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay16Part2DeductionAndExecution(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 16, 2) to be registered")
+	}
+
+	// Non-identity permutation: perm[num] = opIdx in day16Ops.
+	// 0:seti(9), 1:eqri(14), 2:addr(0), 3:gtri(11), 4:borr(6), 5:muli(3),
+	// 6:eqrr(15), 7:mulr(2), 8:gtir(10), 9:addi(1), 10:eqir(13), 11:bani(5),
+	// 12:setr(8), 13:gtrr(12), 14:banr(4), 15:bori(7)
+	perm := [16]int{9, 14, 0, 11, 6, 3, 15, 2, 10, 1, 13, 5, 8, 12, 4, 7}
+	samplesText := buildDay16UniqueSamples(t, perm)
+
+	parsedSamples, err := parseDay16Input(samplesText)
+	if err != nil {
+		t.Fatalf("parseDay16Input failed: %v", err)
+	}
+	deduced, err := deduceDay16OpcodeMap(parsedSamples.samples)
+	if err != nil {
+		t.Fatalf("deduceDay16OpcodeMap failed: %v", err)
+	}
+	if deduced != perm {
+		t.Fatalf("deduced mapping = %v, want %v", deduced, perm)
+	}
+
+	// Trace with regs initially [0, 0, 0, 0]:
+	// 0 7 0 0  -> seti 7 -> r0=7            [7,0,0,0]
+	// 9 0 5 1  -> addi r0+5 -> r1=12        [7,12,0,0]
+	// 7 0 1 2  -> mulr r0*r1 -> r2=84       [7,12,84,0]
+	// 5 2 2 2  -> muli r2*2 -> r2=168       [7,12,168,0]
+	// 2 1 2 3  -> addr r1+r2 -> r3=180      [7,12,168,180]
+	// 11 3 15 3 -> bani r3&15 -> r3=4       [7,12,168,4]
+	// 15 0 8 0 -> bori r0|8 -> r0=15        [15,12,168,4]
+	// 14 0 1 1 -> banr r0&r1 -> r1=12       [15,12,168,4]
+	// 4 1 3 1  -> borr r1|r3 -> r1=12       [15,12,168,4]
+	// 12 1 9 2 -> setr r1 -> r2=12          [15,12,12,4]
+	// 8 20 0 3 -> gtir 20>r0 -> r3=1        [15,12,12,1]
+	// 3 0 14 3 -> gtri r0>14 -> r3=1        [15,12,12,1]
+	// 13 0 1 3 -> gtrr r0>r1 -> r3=1        [15,12,12,1]
+	// 10 15 0 3 -> eqir 15==r0 -> r3=1      [15,12,12,1]
+	// 1 1 12 3 -> eqri r1==12 -> r3=1       [15,12,12,1]
+	// 6 1 2 3  -> eqrr r1==r2 -> r3=1       [15,12,12,1]
+	// 2 0 3 0  -> addr r0+r3 -> r0=16       [16,12,12,1]
+	program := strings.Join([]string{
+		"0 7 0 0",
+		"9 0 5 1",
+		"7 0 1 2",
+		"5 2 2 2",
+		"2 1 2 3",
+		"11 3 15 3",
+		"15 0 8 0",
+		"14 0 1 1",
+		"4 1 3 1",
+		"12 1 9 2",
+		"8 20 0 3",
+		"3 0 14 3",
+		"13 0 1 3",
+		"10 15 0 3",
+		"1 1 12 3",
+		"6 1 2 3",
+		"2 0 3 0",
+	}, "\n") + "\n"
+
+	fullInput := samplesText + "\n\n" + program
+
+	t.Run("all_opcodes_non_identity", func(t *testing.T) {
+		got, err := fn(context.Background(), fullInput)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "16" {
+			t.Fatalf("got %q, want %q", got, "16")
+		}
+	})
+
+	t.Run("empty_test_program", func(t *testing.T) {
+		got, err := fn(context.Background(), samplesText)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "0" {
+			t.Fatalf("got %q, want %q", got, "0")
+		}
+	})
+
+	t.Run("crlf_and_extra_blank_lines", func(t *testing.T) {
+		crlfInput := strings.ReplaceAll(samplesText, "\n", "\r\n") +
+			"\r\n\r\n\r\n" +
+			strings.ReplaceAll(program, "\n", "\r\n")
+		got, err := fn(context.Background(), crlfInput)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "16" {
+			t.Fatalf("got %q, want %q", got, "16")
+		}
+	})
+
+	t.Run("cascading_elimination_with_hidden_and_naked_singles", func(t *testing.T) {
+		// Keep a minimal subset of samples that forces multi-round elimination
+		// where not every opcode number starts with a single candidate.
+		// Build minimal prefix per opcode by greedily trimming redundant samples
+		// while preserving uniqueness.
+		allSamples := parsedSamples.samples
+		kept := make([]day16Sample, 0, len(allSamples))
+		// First collect one sample per opcode number that has >1 matches when possible,
+		// then verify cascading resolution works on a hand-crafted ambiguous-start subset.
+		_ = kept
+		// Specifically prune samples from the full set as long as deduceDay16OpcodeMap still succeeds,
+		// ensuring minimal/cascading constraints rather than over-determined singletons.
+		minimal := append([]day16Sample(nil), allSamples...)
+		for i := len(minimal) - 1; i >= 0; i-- {
+			candidate := append([]day16Sample(nil), minimal[:i]...)
+			candidate = append(candidate, minimal[i+1:]...)
+			if m, err := deduceDay16OpcodeMap(candidate); err == nil && m == perm {
+				minimal = candidate
+			}
+		}
+
+		var minText strings.Builder
+		for _, s := range minimal {
+			minText.WriteString(formatDay16Sample(s.before, s.inst[0], s.inst[1], s.inst[2], s.inst[3], s.after))
+			minText.WriteByte('\n')
+		}
+		minText.WriteString("\n\n")
+		minText.WriteString(program)
+
+		got, err := fn(context.Background(), minText.String())
+		if err != nil {
+			t.Fatalf("unexpected error on minimal cascading samples: %v", err)
+		}
+		if got != "16" {
+			t.Fatalf("got %q, want %q", got, "16")
+		}
+	})
+}
+
+func TestDay16Part2InvalidInputs(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 16, 2) to be registered")
+	}
+
+	identity := [16]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+	validSamples := buildDay16UniqueSamples(t, identity)
+
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: "  \r\n\t "},
+		{name: "malformed_sample", input: "Before: [3, 2, 1]\n9 2 1 2\nAfter:  [3, 2, 2, 1]\n"},
+		{name: "malformed_program_line", input: validSamples + "\n\n1 2 3\n"},
+		{
+			name: "ambiguous_samples",
+			input: "Before: [3, 2, 1, 1]\n9 2 1 2\nAfter:  [3, 2, 2, 1]\n\n\n9 0 0 0\n",
+		},
+		{
+			name: "contradictory_samples",
+			input: validSamples +
+				"Before: [0, 0, 0, 0]\n0 1 2 0\nAfter:  [99, 0, 0, 0]\n",
+		},
+		{
+			name: "sample_opcode_negative",
+			input: "Before: [3, 2, 1, 1]\n-1 2 1 2\nAfter:  [3, 2, 2, 1]\n",
+		},
+		{
+			name: "sample_opcode_too_high",
+			input: "Before: [3, 2, 1, 1]\n16 2 1 2\nAfter:  [3, 2, 2, 1]\n",
+		},
+		{
+			name:  "program_opcode_negative",
+			input: validSamples + "\n\n-1 0 0 0\n",
+		},
+		{
+			name:  "program_opcode_too_high",
+			input: validSamples + "\n\n16 0 0 0\n",
+		},
+		{
+			name:  "program_invalid_register_operand_a",
+			input: validSamples + "\n\n0 4 0 0\n", // opcode 0 is addr under identity
+		},
+		{
+			name:  "program_invalid_register_operand_c",
+			input: validSamples + "\n\n9 42 0 4\n", // opcode 9 is seti under identity
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err == nil {
+				t.Fatalf("expected error for invalid input %s, got %q", tc.name, got)
+			}
+		})
+	}
+}
+
+func TestDay16Part2CanceledContext(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 16, 2) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	identity := [16]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+	input := buildDay16UniqueSamples(t, identity) + "\n\n9 5 0 0\n"
+	if _, err := fn(ctx, input); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
