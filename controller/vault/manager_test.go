@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1812,6 +1813,337 @@ func TestManagerStuckConcurrentSafety(t *testing.T) {
 				_, _, _ = mgr.UnstickPuzzle(ctx, 2015, day, 1)
 			}
 		}(g)
+	}
+	wg.Wait()
+}
+
+type panicStore struct{}
+
+func (panicStore) Read(context.Context, string) ([]byte, error) {
+	panic("unexpected store I/O: Read")
+}
+func (panicStore) Write(context.Context, string, []byte) error {
+	panic("unexpected store I/O: Write")
+}
+func (panicStore) Delete(context.Context, string) error {
+	panic("unexpected store I/O: Delete")
+}
+func (panicStore) GetKeys(context.Context, string) ([]string, error) {
+	panic("unexpected store I/O: GetKeys")
+}
+
+type panicAoCClient struct{}
+
+func (panicAoCClient) FetchEvents(context.Context, string) (*aoc.EventSummary, error) {
+	panic("unexpected AoC I/O: FetchEvents")
+}
+func (panicAoCClient) FetchSpec(context.Context, string, int32, int32, int32) (*aoc.Spec, error) {
+	panic("unexpected AoC I/O: FetchSpec")
+}
+func (panicAoCClient) FetchInput(context.Context, string, int32, int32) ([]byte, error) {
+	panic("unexpected AoC I/O: FetchInput")
+}
+func (panicAoCClient) FetchStars(context.Context, string, int32) (*aoc.StarCalendar, error) {
+	panic("unexpected AoC I/O: FetchStars")
+}
+func (panicAoCClient) SubmitAnswer(context.Context, string, int32, int32, int32, string) (*aoc.SubmitResult, error) {
+	panic("unexpected AoC I/O: SubmitAnswer")
+}
+
+type panicGitHubClient struct{}
+
+func (panicGitHubClient) CreateIssue(context.Context, github.CreateIssueRequest) (int64, error) {
+	panic("unexpected GitHub I/O: CreateIssue")
+}
+func (panicGitHubClient) GetIssue(context.Context, int64) (*github.Issue, error) {
+	panic("unexpected GitHub I/O: GetIssue")
+}
+func (panicGitHubClient) CommentOnIssue(context.Context, int64, string) error {
+	panic("unexpected GitHub I/O: CommentOnIssue")
+}
+func (panicGitHubClient) AddLabel(context.Context, int64, string) error {
+	panic("unexpected GitHub I/O: AddLabel")
+}
+func (panicGitHubClient) RemoveLabel(context.Context, int64, string) error {
+	panic("unexpected GitHub I/O: RemoveLabel")
+}
+func (panicGitHubClient) AddAssignee(context.Context, int64, string) error {
+	panic("unexpected GitHub I/O: AddAssignee")
+}
+func (panicGitHubClient) CloseIssue(context.Context, int64) error {
+	panic("unexpected GitHub I/O: CloseIssue")
+}
+func (panicGitHubClient) ListOpenIssues(context.Context) ([]*github.Issue, error) {
+	panic("unexpected GitHub I/O: ListOpenIssues")
+}
+
+func TestManagerDashboardSnapshotZeroIOAndDefaults(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+
+	// Unhydrated Manager with panicking store/AoC/GitHub mocks must perform zero I/O.
+	mgr := NewManager(panicStore{}, panicAoCClient{}, panicGitHubClient{}, func() time.Time { return now })
+	snap := mgr.DashboardSnapshot()
+	if snap.Session == nil {
+		t.Fatalf("DashboardSnapshot().Session = nil, want non-nil")
+	}
+	if snap.Session.GetState() != pb.SessionState_SESSION_STATE_UNCONFIGURED {
+		t.Errorf("Session.State = %v, want UNCONFIGURED", snap.Session.GetState())
+	}
+	if snap.Session.GetAlertIssueId() != 0 || snap.Session.GetUpdatedAtUnix() != 0 {
+		t.Errorf("Session metadata = (%d, %d), want (0, 0)", snap.Session.GetAlertIssueId(), snap.Session.GetUpdatedAtUnix())
+	}
+	if snap.Calendars == nil || len(snap.Calendars) != 0 {
+		t.Errorf("Calendars = %v, want empty non-nil map", snap.Calendars)
+	}
+	if snap.LastSyncedUnix != 0 {
+		t.Errorf("LastSyncedUnix = %d, want 0", snap.LastSyncedUnix)
+	}
+	if len(snap.StuckEntries) != 0 {
+		t.Errorf("StuckEntries = %v, want empty", snap.StuckEntries)
+	}
+
+	// Populated Manager with failing store and AoC mocks must still serve from memory with zero I/O.
+	st, fakeAoC, _, populatedMgr := newConfiguredTestSetup(t, now)
+	fakeAoC.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 2}})
+	fakeAoC.SetStars(2015, &aoc.StarCalendar{Year: 2015, Stars: map[int32]int32{1: 2}})
+	if _, err := populatedMgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+	if err := populatedMgr.ParkPuzzle(ctx, &pb.StuckEntry{
+		Puzzle:  &pb.PuzzleKey{Year: 2015, Day: 2, Part: 1},
+		IssueId: 77,
+		Reason:  "timeout",
+	}); err != nil {
+		t.Fatalf("ParkPuzzle: %v", err)
+	}
+
+	eventsBefore := fakeAoC.EventsCalls()
+	starsBefore := fakeAoC.StarsCalls()
+	specBefore := fakeAoC.SpecCalls()
+	inputBefore := fakeAoC.InputCalls()
+
+	st.setReadErr(errors.New("pstore down"))
+	st.setWriteErr(errors.New("pstore down"))
+	st.setGetKeysErr(errors.New("pstore down"))
+	fakeAoC.SetError(errors.New("aoc down"))
+
+	popSnap := populatedMgr.DashboardSnapshot()
+	if popSnap.Session.GetState() != pb.SessionState_SESSION_STATE_VALID {
+		t.Errorf("populated Session.State = %v, want VALID", popSnap.Session.GetState())
+	}
+	if len(popSnap.Calendars) != 1 || popSnap.Calendars[2015].TotalStars != 2 {
+		t.Errorf("populated Calendars = %+v, want 2015 with 2 stars", popSnap.Calendars)
+	}
+	if len(popSnap.StuckEntries) != 1 || popSnap.StuckEntries[0].GetIssueId() != 77 {
+		t.Errorf("populated StuckEntries = %+v, want 1 entry issue 77", popSnap.StuckEntries)
+	}
+	if fakeAoC.EventsCalls() != eventsBefore || fakeAoC.StarsCalls() != starsBefore ||
+		fakeAoC.SpecCalls() != specBefore || fakeAoC.InputCalls() != inputBefore {
+		t.Errorf("DashboardSnapshot triggered AoC calls")
+	}
+}
+
+func TestManagerDashboardSnapshotCalendarsCloningSortingAndNoTokenLeak(t *testing.T) {
+	ctx := context.Background()
+	t1 := est(t, 2025, 12, 10, 12, 0, 0)
+	t2 := t1.Add(10 * time.Minute)
+	t3 := t1.Add(25 * time.Minute)
+
+	var currentMu sync.Mutex
+	currentTime := t1
+	setNow := func(next time.Time) {
+		currentMu.Lock()
+		defer currentMu.Unlock()
+		currentTime = next
+	}
+	nowFn := func() time.Time {
+		currentMu.Lock()
+		defer currentMu.Unlock()
+		return currentTime
+	}
+
+	st := newFaultStore()
+	fakeAoC := newHookAoCClient()
+	fakeAoC.SetValidSession(testValidToken)
+	fakeAoC.SetEvents(&aoc.EventSummary{
+		YearStars: map[int32]int32{
+			2015: 3,
+			2016: 2,
+		},
+	})
+	fakeAoC.SetStars(2015, &aoc.StarCalendar{Year: 2015, Stars: map[int32]int32{1: 2, 2: 1}})
+	fakeAoC.SetStars(2016, &aoc.StarCalendar{Year: 2016, Stars: map[int32]int32{1: 2}})
+	gh := newFaultGitHub()
+	mgr := NewManager(st, fakeAoC, gh, nowFn)
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+
+	setNow(t2)
+	if err := mgr.RecordSolvedStar(ctx, 2025, 1, 1); err != nil {
+		t.Fatalf("RecordSolvedStar(2025, 1, 1): %v", err)
+	}
+
+	setNow(t3)
+	if err := mgr.RecordSolvedStar(ctx, 2016, 2, 1); err != nil {
+		t.Fatalf("RecordSolvedStar(2016, 2, 1): %v", err)
+	}
+
+	outOfOrder := []*pb.PuzzleKey{
+		{Year: 2025, Day: 2, Part: 1},
+		{Year: 2015, Day: 4, Part: 1},
+		{Year: 2015, Day: 3, Part: 2},
+		{Year: 2015, Day: 3, Part: 1},
+		{Year: 2016, Day: 3, Part: 1},
+	}
+	for i, k := range outOfOrder {
+		if err := mgr.ParkPuzzle(ctx, &pb.StuckEntry{
+			Puzzle:  k,
+			IssueId: int64(800 + i),
+			Reason:  "timeout",
+		}); err != nil {
+			t.Fatalf("ParkPuzzle(%v): %v", k, err)
+		}
+	}
+
+	snap := mgr.DashboardSnapshot()
+	if snap.Session.GetState() != pb.SessionState_SESSION_STATE_VALID {
+		t.Errorf("Session.State = %v, want VALID", snap.Session.GetState())
+	}
+	if snap.Session.GetUpdatedAtUnix() != t1.Unix() || snap.Session.GetAlertIssueId() != 0 {
+		t.Errorf("Session = %+v, want updated_at=%d alert_issue_id=0", snap.Session, t1.Unix())
+	}
+	if len(snap.Calendars) != 3 {
+		t.Fatalf("len(Calendars) = %d, want 3", len(snap.Calendars))
+	}
+
+	cal2015 := snap.Calendars[2015]
+	if cal2015.Year != 2015 || cal2015.TotalStars != 3 || cal2015.LastSyncedUnix != t1.Unix() ||
+		cal2015.DayStars[1] != 2 || cal2015.DayStars[2] != 1 {
+		t.Errorf("Calendars[2015] = %+v, want year=2015 total=3 synced=%d day1=2 day2=1", cal2015, t1.Unix())
+	}
+	cal2016 := snap.Calendars[2016]
+	if cal2016.Year != 2016 || cal2016.TotalStars != 3 || cal2016.LastSyncedUnix != t3.Unix() ||
+		cal2016.DayStars[1] != 2 || cal2016.DayStars[2] != 1 {
+		t.Errorf("Calendars[2016] = %+v, want year=2016 total=3 synced=%d day1=2 day2=1", cal2016, t3.Unix())
+	}
+	cal2025 := snap.Calendars[2025]
+	if cal2025.Year != 2025 || cal2025.TotalStars != 1 || cal2025.LastSyncedUnix != t2.Unix() ||
+		cal2025.DayStars[1] != 1 {
+		t.Errorf("Calendars[2025] = %+v, want year=2025 total=1 synced=%d day1=1", cal2025, t2.Unix())
+	}
+	if snap.LastSyncedUnix != t3.Unix() {
+		t.Errorf("LastSyncedUnix = %d, want max %d", snap.LastSyncedUnix, t3.Unix())
+	}
+
+	wantOrder := []string{"2015-3-1", "2015-3-2", "2015-4-1", "2016-3-1", "2025-2-1"}
+	if len(snap.StuckEntries) != len(wantOrder) {
+		t.Fatalf("len(StuckEntries) = %d, want %d", len(snap.StuckEntries), len(wantOrder))
+	}
+	for i, e := range snap.StuckEntries {
+		got := puzzle.KeyString(e.GetPuzzle().GetYear(), e.GetPuzzle().GetDay(), e.GetPuzzle().GetPart())
+		if got != wantOrder[i] {
+			t.Errorf("StuckEntries[%d] = %s, want %s", i, got, wantOrder[i])
+		}
+	}
+
+	// Verify zero raw session cookie token leakage.
+	if strings.Contains(fmt.Sprintf("%+v", snap), testValidToken) {
+		t.Errorf("DashboardSnapshot string representation leaked raw session cookie")
+	}
+	rawSessionProto, err := proto.Marshal(snap.Session)
+	if err != nil {
+		t.Fatalf("proto.Marshal(snap.Session): %v", err)
+	}
+	if bytes.Contains(rawSessionProto, []byte(testValidToken)) {
+		t.Errorf("marshaled SessionStatus leaked raw session cookie")
+	}
+
+	// Mutate returned snapshot structures and verify internal Manager state is unaffected.
+	snap.Calendars[2015].DayStars[1] = 99
+	snap.Calendars[2015].DayStars[25] = 2
+	delete(snap.Calendars, 2016)
+	snap.Session.State = pb.SessionState_SESSION_STATE_EXPIRED
+	snap.Session.AlertIssueId = 999
+	snap.StuckEntries[0].Reason = "tampered"
+	snap.StuckEntries[0].Puzzle.Year = 9999
+	snap.StuckEntries[1] = nil
+
+	snap2 := mgr.DashboardSnapshot()
+	if snap2.Session.GetState() != pb.SessionState_SESSION_STATE_VALID || snap2.Session.GetAlertIssueId() != 0 {
+		t.Errorf("mutating snap.Session mutated manager state: %+v", snap2.Session)
+	}
+	if len(snap2.Calendars) != 3 {
+		t.Fatalf("mutating snap.Calendars affected manager calendars: len=%d, want 3", len(snap2.Calendars))
+	}
+	if snap2.Calendars[2015].DayStars[1] != 2 || snap2.Calendars[2015].DayStars[25] != 0 {
+		t.Errorf("mutating snap.Calendars[2015].DayStars mutated manager state: %+v", snap2.Calendars[2015].DayStars)
+	}
+	if snap2.Calendars[2016].TotalStars != 3 {
+		t.Errorf("deleting snap.Calendars[2016] affected manager state: %+v", snap2.Calendars[2016])
+	}
+	if snap2.StuckEntries[0].GetReason() != "timeout" || snap2.StuckEntries[0].GetPuzzle().GetYear() != 2015 || snap2.StuckEntries[1] == nil {
+		t.Errorf("mutating snap.StuckEntries mutated manager state: %+v", snap2.StuckEntries)
+	}
+}
+
+func TestManagerDashboardSnapshotConcurrentSafety(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	_, _, _, mgr := newConfiguredTestSetup(t, now)
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for g := range 6 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			day := int32((worker % 5) + 1)
+			for i := range 20 {
+				_ = mgr.RecordSolvedStar(ctx, 2015, day, 1)
+				_ = mgr.ParkPuzzle(ctx, &pb.StuckEntry{
+					Puzzle:  &pb.PuzzleKey{Year: 2015, Day: day, Part: 2},
+					IssueId: int64(900 + worker),
+					Reason:  "wrong_answer",
+				})
+				if i%5 == 0 {
+					_, _ = mgr.SetCookie(ctx, testValidToken)
+				}
+				if i%7 == 0 {
+					_ = mgr.Hydrate(ctx)
+				}
+				_, _, _ = mgr.UnstickPuzzle(ctx, 2015, day, 2)
+			}
+		}(g)
+	}
+
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 40 {
+				snap := mgr.DashboardSnapshot()
+				if snap.Session != nil {
+					snap.Session.AlertIssueId = 12345
+				}
+				for y, cal := range snap.Calendars {
+					cal.DayStars[1] = 99
+					cal.DayStars[25] = 2
+					snap.Calendars[y] = cal
+				}
+				for _, entry := range snap.StuckEntries {
+					if entry != nil && entry.Puzzle != nil {
+						entry.Reason = "mutated"
+						entry.Puzzle.Year = 9999
+					}
+				}
+			}
+		}()
 	}
 	wg.Wait()
 }
