@@ -111,7 +111,7 @@ func templateFuncs() template.FuncMap {
 	return template.FuncMap{
 		"formatPct":         formatPct,
 		"pctCSS":            pctCSS,
-		"formatUnixUTC":     formatUnixUTC,
+		"formatUnixPacific": FormatUnixPacific,
 		"formatUnixISO":     formatUnixISO,
 		"formatAge":         formatAge,
 		"statusLabel":       statusLabel,
@@ -208,13 +208,6 @@ func formatPct(v float64) string {
 func pctCSS(v float64) template.CSS {
 	clamped := max(0.0, min(v, 100.0))
 	return template.CSS(fmt.Sprintf("%.2f%%", clamped))
-}
-
-func formatUnixUTC(unixSec int64) string {
-	if unixSec <= 0 {
-		return "—"
-	}
-	return time.Unix(unixSec, 0).UTC().Format("2006-01-02 15:04:05 UTC")
 }
 
 func formatUnixISO(unixSec int64) string {

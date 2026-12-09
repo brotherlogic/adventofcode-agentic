@@ -33,7 +33,7 @@
     <span class="build-version">{{.BuildVersion}}</span>
     {{end}}
     {{if gt .SolvedAtUnix 0}}
-    <time datetime="{{formatUnixISO .SolvedAtUnix}}">{{formatUnixUTC .SolvedAtUnix}}</time>
+    <time datetime="{{formatUnixISO .SolvedAtUnix}}">{{formatUnixPacific .SolvedAtUnix}}</time>
     {{end}}
     {{if .SourceURL}}
     <a class="source-link" href="{{.SourceURL}}">source</a>
