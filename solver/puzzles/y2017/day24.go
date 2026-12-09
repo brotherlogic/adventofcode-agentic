@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2017, 24, 1, solveDay24Part1)
+	registry.Register(2017, 24, 2, solveDay24Part2)
 }
 
 type day24Component struct {
@@ -160,6 +161,14 @@ func buildDay24Graph(components []day24Component) day24Graph {
 }
 
 func solveDay24Part1(ctx context.Context, input string) (string, error) {
+	return solveDay24(ctx, input, false)
+}
+
+func solveDay24Part2(ctx context.Context, input string) (string, error) {
+	return solveDay24(ctx, input, true)
+}
+
+func solveDay24(ctx context.Context, input string, preferLongest bool) (string, error) {
 	components, err := parseDay24Components(ctx, input)
 	if err != nil {
 		return "", err
@@ -171,12 +180,13 @@ func solveDay24Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	selfLoopUsed := make([]bool, g.numPorts)
-	var best int64
+	bestLength := 0
+	var bestStrength int64
 	var nodesVisited uint64
 	var cancelErr error
 
-	var dfs func(port int, strength int64)
-	dfs = func(port int, strength int64) {
+	var dfs func(port int, length int, strength int64)
+	dfs = func(port int, length int, strength int64) {
 		if cancelErr != nil {
 			return
 		}
@@ -188,22 +198,28 @@ func solveDay24Part1(ctx context.Context, input string) (string, error) {
 		}
 		nodesVisited++
 
-		// Eagerly take all self-loops on first visit to a port (always optimal for non-negative weights).
+		// Eagerly take all self-loops on first visit to a port (optimal for both length and non-negative strength).
 		tookSelfLoop := false
 		if !selfLoopUsed[port] && g.selfLoopCount[port] > 0 {
 			selfLoopUsed[port] = true
 			tookSelfLoop = true
+			length += g.selfLoopCount[port]
 			strength += g.selfLoopStrength[port]
 		}
 
-		if strength > best {
-			best = strength
+		if preferLongest {
+			if length > bestLength || (length == bestLength && strength > bestStrength) {
+				bestLength = length
+				bestStrength = strength
+			}
+		} else if strength > bestStrength {
+			bestStrength = strength
 		}
 
 		for _, e := range g.adj[port] {
 			if g.edgeCount[e.edgeID] > 0 {
 				g.edgeCount[e.edgeID]--
-				dfs(e.to, strength+e.strength)
+				dfs(e.to, length+1, strength+e.strength)
 				g.edgeCount[e.edgeID]++
 				if cancelErr != nil {
 					break
@@ -216,10 +232,10 @@ func solveDay24Part1(ctx context.Context, input string) (string, error) {
 		}
 	}
 
-	dfs(g.startPort, 0)
+	dfs(g.startPort, 0, 0)
 	if cancelErr != nil {
 		return "", cancelErr
 	}
 
-	return strconv.FormatInt(best, 10), nil
+	return strconv.FormatInt(bestStrength, 10), nil
 }
