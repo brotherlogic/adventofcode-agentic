@@ -11,14 +11,16 @@ import (
 )
 
 const (
-	day09MaxPlayers    = 10_000_000
-	day09MaxLastMarble = 50_000_000
+	day09MaxPlayers      = 10_000_000
+	day09MaxLastMarble   = 50_000_000
+	day09Part2Multiplier = 100
 )
 
 var day09InputRe = regexp.MustCompile(`^(\d+)[ \t]+players;[ \t]+last[ \t]+marble[ \t]+is[ \t]+worth[ \t]+(\d+)[ \t]+points$`)
 
 func init() {
 	registry.Register(2018, 9, 1, solveDay09Part1)
+	registry.Register(2018, 9, 2, solveDay09Part2)
 }
 
 func parseDay09Input(input string) (players, lastMarble int, err error) {
@@ -113,6 +115,28 @@ func solveDay09Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	best, err := playDay09Game(ctx, players, lastMarble)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(best, 10), nil
+}
+
+func solveDay09Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	players, lastMarble, err := parseDay09Input(input)
+	if err != nil {
+		return "", err
+	}
+
+	if lastMarble > day09MaxLastMarble/day09Part2Multiplier {
+		return "", fmt.Errorf("y2018 day09: scaled last marble exceeds max %d", day09MaxLastMarble)
+	}
+
+	best, err := playDay09Game(ctx, players, lastMarble*day09Part2Multiplier)
 	if err != nil {
 		return "", err
 	}
