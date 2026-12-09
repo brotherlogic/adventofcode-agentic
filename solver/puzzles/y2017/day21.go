@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math/bits"
 	"strconv"
 	"strings"
 
@@ -12,11 +13,13 @@ import (
 
 const (
 	day21Part1Iterations = 5
+	day21Part2Iterations = 18
 	day21InitialPattern  = ".#./..#/###"
 )
 
 func init() {
 	registry.Register(2017, 21, 1, solveDay21Part1)
+	registry.Register(2017, 21, 2, solveDay21Part2)
 }
 
 type day21Grid struct {
@@ -58,12 +61,116 @@ func solveDay21Part1(ctx context.Context, input string) (string, error) {
 	return solveDay21Iterations(ctx, input, day21Part1Iterations)
 }
 
+func solveDay21Part2(ctx context.Context, input string) (string, error) {
+	return solveDay21Iterations(ctx, input, day21Part2Iterations)
+}
+
 func solveDay21Iterations(ctx context.Context, input string, iterations int) (string, error) {
-	grid, err := solveDay21Grid(ctx, input, iterations)
+	if iterations < 0 {
+		return "", fmt.Errorf("y2017 day21: negative iterations %d", iterations)
+	}
+	rb, err := parseDay21Rulebook(ctx, input)
 	if err != nil {
 		return "", err
 	}
-	return strconv.Itoa(grid.countOn()), nil
+	initGrid, err := parseDay21Pattern(day21InitialPattern)
+	if err != nil {
+		return "", err
+	}
+
+	// Starting from a 3x3 grid, every 3 steps maps each 3x3 block independently
+	// through 3x3 -> 4x4 -> 6x6 -> 9x9 (nine 3x3 blocks) with no cross-block coupling.
+	counts := map[uint16]int64{encodeDay21Mask(initGrid): 1}
+	memo := make(map[uint16][9]uint16)
+
+	cycles := iterations / 3
+	for cycle := 0; cycle < cycles; cycle++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		next := make(map[uint16]int64, len(counts))
+		for mask, cnt := range counts {
+			children, ok := memo[mask]
+			if !ok {
+				children, err = expandDay21Block3Steps(ctx, mask, rb)
+				if err != nil {
+					return "", fmt.Errorf("y2017 day21: cycle %d: %w", cycle+1, err)
+				}
+				memo[mask] = children
+			}
+			for _, child := range children {
+				next[child] += cnt
+			}
+		}
+		counts = next
+	}
+
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	rem := iterations % 3
+	var total int64
+	for mask, cnt := range counts {
+		if rem == 0 {
+			total += cnt * int64(bits.OnesCount16(mask))
+			continue
+		}
+		g := decodeDay21Mask3x3(mask)
+		for step := 0; step < rem; step++ {
+			g, err = enhanceDay21Grid(ctx, g, rb)
+			if err != nil {
+				return "", fmt.Errorf("y2017 day21: iteration %d: %w", cycles*3+step+1, err)
+			}
+		}
+		total += cnt * int64(g.countOn())
+	}
+
+	return strconv.FormatInt(total, 10), nil
+}
+
+func decodeDay21Mask3x3(mask uint16) day21Grid {
+	cells := make([]byte, 9)
+	for i := 0; i < 9; i++ {
+		if (mask>>uint(i))&1 != 0 {
+			cells[i] = '#'
+		} else {
+			cells[i] = '.'
+		}
+	}
+	return day21Grid{size: 3, cells: cells}
+}
+
+func expandDay21Block3Steps(ctx context.Context, mask uint16, rb day21Rulebook) ([9]uint16, error) {
+	var out [9]uint16
+	g := decodeDay21Mask3x3(mask)
+	for step := 0; step < 3; step++ {
+		var err error
+		g, err = enhanceDay21Grid(ctx, g, rb)
+		if err != nil {
+			return out, fmt.Errorf("step %d: %w", step+1, err)
+		}
+	}
+
+	idx := 0
+	for br := 0; br < 3; br++ {
+		for bc := 0; bc < 3; bc++ {
+			var subMask uint16
+			bit := uint(0)
+			for r := 0; r < 3; r++ {
+				rowOff := (br*3+r)*g.size + bc*3
+				for c := 0; c < 3; c++ {
+					if g.cells[rowOff+c] == '#' {
+						subMask |= 1 << bit
+					}
+					bit++
+				}
+			}
+			out[idx] = subMask
+			idx++
+		}
+	}
+	return out, nil
 }
 
 func solveDay21Grid(ctx context.Context, input string, iterations int) (day21Grid, error) {
