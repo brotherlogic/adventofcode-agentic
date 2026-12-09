@@ -56,6 +56,23 @@ type MetricsSnapshot struct {
 	StuckByReason map[string]int32
 }
 
+// YearCalendarSnapshot is a read-only, deep-cloned copy of a synced year's star calendar.
+type YearCalendarSnapshot struct {
+	Year           int32
+	DayStars       map[int32]int32
+	TotalStars     int32
+	LastSyncedUnix int64
+}
+
+// DashboardSnapshot is an atomic, lock-safe, credential-free snapshot of AoC vault state
+// for read-only dashboard handlers.
+type DashboardSnapshot struct {
+	Session        *pb.SessionStatus
+	Calendars      map[int32]YearCalendarSnapshot
+	LastSyncedUnix int64
+	StuckEntries   []*pb.StuckEntry
+}
+
 // SetCookieOutcome describes the result of SetCookie validation, alert cleanup, and star sync.
 type SetCookieOutcome struct {
 	Session            *pb.SessionStatus
@@ -229,6 +246,47 @@ func (m *Manager) Snapshot() MetricsSnapshot {
 		SessionValid:  m.cookieState.GetState() == pb.SessionState_SESSION_STATE_VALID,
 		YearStars:     yearStars,
 		StuckByReason: stuckByReason,
+	}
+}
+
+// DashboardSnapshot returns an atomic, credential-free snapshot of session status,
+// per-year day star calendars, maximum last-synced timestamp, and deterministically
+// sorted stuck entries under RLock with zero network or pstore I/O.
+func (m *Manager) DashboardSnapshot() DashboardSnapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	calendars := make(map[int32]YearCalendarSnapshot, len(m.calendars))
+	var latestSynced int64
+	for y, cal := range m.calendars {
+		if cal == nil {
+			continue
+		}
+		dayStars := maps.Clone(cal.GetDayStars())
+		if dayStars == nil {
+			dayStars = make(map[int32]int32)
+		}
+		synced := cal.GetLastSyncedUnix()
+		if synced > latestSynced {
+			latestSynced = synced
+		}
+		year := cal.GetYear()
+		if year == 0 {
+			year = y
+		}
+		calendars[y] = YearCalendarSnapshot{
+			Year:           year,
+			DayStars:       dayStars,
+			TotalStars:     cal.GetTotalStars(),
+			LastSyncedUnix: synced,
+		}
+	}
+
+	return DashboardSnapshot{
+		Session:        m.sessionStatusLocked(),
+		Calendars:      calendars,
+		LastSyncedUnix: latestSynced,
+		StuckEntries:   m.stuckEntriesLocked(),
 	}
 }
 
@@ -777,7 +835,10 @@ func (m *Manager) UnstickPuzzle(ctx context.Context, year, day, part int32) (*pb
 func (m *Manager) StuckEntries() []*pb.StuckEntry {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.stuckEntriesLocked()
+}
 
+func (m *Manager) stuckEntriesLocked() []*pb.StuckEntry {
 	entries := m.stuck.GetEntries()
 	out := make([]*pb.StuckEntry, 0, len(entries))
 	for _, entry := range entries {
