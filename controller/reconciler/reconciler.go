@@ -78,6 +78,27 @@ type activeRetrySnapshot struct {
 	attemptCycle       int32
 }
 
+// SolutionSummary is a sanitized, read-only summary of a verified solution
+// for dashboard display. It structurally omits the puzzle answer.
+type SolutionSummary struct {
+	Year         int32
+	Day          int32
+	Part         int32
+	SolvedAtUnix int64
+	BuildVersion string
+	DurationMs   int64
+	DurationUs   int64
+}
+
+// DashboardSnapshot is a lock-safe, read-only point-in-time snapshot of
+// reconciler state for the web dashboard.
+type DashboardSnapshot struct {
+	ActiveIssue           *pb.ActiveIssueStatus
+	DryRunSubmit          bool
+	NextSubmitAllowedUnix int64
+	Solutions             map[string]SolutionSummary
+}
+
 // Reconciler drives the single-active-issue lifecycle, dry-run/live AoC
 // submission, crash/drift recovery, and final-day Part 2 auto-claim.
 type Reconciler struct {
@@ -94,6 +115,7 @@ type Reconciler struct {
 	activeIssue       *pb.StoredActiveIssue
 	activeRetry       activeRetrySnapshot
 	nextSubmitAllowed time.Time
+	solutionsSnap     map[string]SolutionSummary
 }
 
 // New constructs a Reconciler with default configuration applied for unset fields.
@@ -132,6 +154,7 @@ func New(deps Deps, cfg Config) *Reconciler {
 		solutions:             &pb.StoredSolutionsMap{Entries: make(map[string]*pb.VerifiedSolution)},
 		dryRunAutoClaimLogged: make(map[string]struct{}),
 		needsLabelRepair:      make(map[int64]bool),
+		solutionsSnap:         make(map[string]SolutionSummary),
 	}
 }
 
@@ -199,6 +222,8 @@ func (r *Reconciler) hydrateLocked(ctx context.Context) error {
 		activeRetry = retrySnapshotFromAttempts(attempts)
 	}
 
+	solutionsSnap := buildSolutionsSnapshot(solutions)
+
 	r.solutions = solutions
 	r.hydrated = true
 
@@ -206,6 +231,7 @@ func (r *Reconciler) hydrateLocked(ctx context.Context) error {
 	r.activeIssue = cloneStoredActiveIssue(active)
 	r.activeRetry = activeRetry
 	r.nextSubmitAllowed = nextAllowed
+	r.solutionsSnap = solutionsSnap
 	r.snapMu.Unlock()
 	return nil
 }
@@ -396,6 +422,30 @@ func (r *Reconciler) Status() (*pb.ActiveIssueStatus, bool, int64) {
 		nextUnix = r.nextSubmitAllowed.Unix()
 	}
 	return buildActiveIssueStatus(r.activeIssue, r.activeRetry, r.cfg, r.cfg.Now()), r.cfg.DryRunSubmit, nextUnix
+}
+
+// DashboardSnapshot returns a lock-safe, zero-I/O, answer-stripped snapshot
+// of reconciler state for the read-only web dashboard.
+func (r *Reconciler) DashboardSnapshot() DashboardSnapshot {
+	r.snapMu.RLock()
+	defer r.snapMu.RUnlock()
+
+	var nextUnix int64
+	if !r.nextSubmitAllowed.IsZero() {
+		nextUnix = r.nextSubmitAllowed.Unix()
+	}
+
+	solutions := make(map[string]SolutionSummary, len(r.solutionsSnap))
+	for k, v := range r.solutionsSnap {
+		solutions[k] = v
+	}
+
+	return DashboardSnapshot{
+		ActiveIssue:           buildActiveIssueStatus(r.activeIssue, r.activeRetry, r.cfg, r.cfg.Now()),
+		DryRunSubmit:          r.cfg.DryRunSubmit,
+		NextSubmitAllowedUnix: nextUnix,
+		Solutions:             solutions,
+	}
 }
 
 // MetricsSnapshot returns a lock-safe active issue snapshot for Prometheus scraping.
@@ -634,7 +684,7 @@ func (r *Reconciler) autoClaimFinalDayPart2Locked(ctx context.Context, year, day
 			} else if r.deps.Vault.IsPuzzleSolved(year, day, 2) {
 				r.cfg.Recorder.RecordSubmission(string(aoc.OutcomeCorrect))
 				claimedKey := &pb.PuzzleKey{Year: year, Day: day, Part: 2}
-				if saveErr := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0); saveErr != nil {
+				if saveErr := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0, 0); saveErr != nil {
 					return nil, saveErr
 				}
 				return &pb.PostNextProblemResponse{
@@ -659,7 +709,7 @@ func (r *Reconciler) autoClaimFinalDayPart2Locked(ctx context.Context, year, day
 		if err := r.deps.Vault.RecordSolvedStar(ctx, year, day, 2); err != nil {
 			return nil, err
 		}
-		if err := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0); err != nil {
+		if err := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0, 0); err != nil {
 			return nil, err
 		}
 		return &pb.PostNextProblemResponse{
@@ -672,7 +722,7 @@ func (r *Reconciler) autoClaimFinalDayPart2Locked(ctx context.Context, year, day
 		if err := r.deps.Vault.ResyncYear(ctx, year); err != nil {
 			return nil, err
 		}
-		if err := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0); err != nil {
+		if err := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0, 0); err != nil {
 			return nil, err
 		}
 		return &pb.PostNextProblemResponse{
@@ -874,6 +924,9 @@ func (r *Reconciler) reconcileActiveIssueLocked(ctx context.Context, active *pb.
 	if durationMs <= 0 {
 		durationMs = elapsed.Milliseconds()
 	}
+	// Do not fall back to RPC elapsed time so older solvers during rolling upgrades
+	// do not pollute compute times with gRPC latency.
+	durationUs := max(solveResp.GetDurationUs(), 0)
 
 	if r.cfg.DryRunSubmit {
 		rem, _, err := r.refreshCooldownLocked(ctx)
@@ -886,6 +939,7 @@ func (r *Reconciler) reconcileActiveIssueLocked(ctx context.Context, active *pb.
 			"part", part,
 			"build_version", snap.BuildVersion,
 			"duration_ms", durationMs,
+			"duration_us", durationUs,
 			"answer", trimmedAnswer,
 			"cooldown_remaining", rem,
 		)
@@ -895,7 +949,7 @@ func (r *Reconciler) reconcileActiveIssueLocked(ctx context.Context, active *pb.
 		return r.saveActiveIssueLocked(ctx, updated)
 	}
 
-	return r.submitLiveAnswerLocked(ctx, active, iss, snap.BuildVersion, durationMs, trimmedAnswer, inputBytes)
+	return r.submitLiveAnswerLocked(ctx, active, iss, snap.BuildVersion, durationMs, durationUs, trimmedAnswer, inputBytes)
 }
 
 type failureRecordInput struct {
@@ -924,7 +978,7 @@ func (r *Reconciler) recordDryRunFailureLocked(ctx context.Context, active *pb.S
 	return r.saveActiveIssueLocked(ctx, updated)
 }
 
-func (r *Reconciler) submitLiveAnswerLocked(ctx context.Context, active *pb.StoredActiveIssue, iss *github.Issue, buildVersion string, durationMs int64, trimmedAnswer string, puzzleInput []byte) error {
+func (r *Reconciler) submitLiveAnswerLocked(ctx context.Context, active *pb.StoredActiveIssue, iss *github.Issue, buildVersion string, durationMs, durationUs int64, trimmedAnswer string, puzzleInput []byte) error {
 	p := active.GetPuzzle()
 	y, d, part := p.GetYear(), p.GetDay(), p.GetPart()
 
@@ -962,7 +1016,7 @@ func (r *Reconciler) submitLiveAnswerLocked(ctx context.Context, active *pb.Stor
 
 	switch res.Outcome {
 	case aoc.OutcomeCorrect:
-		if err := r.saveSolutionLocked(ctx, p, trimmedAnswer, buildVersion, durationMs); err != nil {
+		if err := r.saveSolutionLocked(ctx, p, trimmedAnswer, buildVersion, durationMs, durationUs); err != nil {
 			return err
 		}
 		if err := r.deps.Vault.RecordSolvedStar(ctx, y, d, part); err != nil {
@@ -1437,7 +1491,7 @@ func samePuzzleKey(a, b *pb.PuzzleKey) bool {
 	return a.GetYear() == b.GetYear() && a.GetDay() == b.GetDay() && a.GetPart() == b.GetPart()
 }
 
-func (r *Reconciler) saveSolutionLocked(ctx context.Context, p *pb.PuzzleKey, answer, buildVersion string, durationMs int64) error {
+func (r *Reconciler) saveSolutionLocked(ctx context.Context, p *pb.PuzzleKey, answer, buildVersion string, durationMs, durationUs int64) error {
 	if r.deps.Store == nil {
 		return vault.ErrStorageUnavailable
 	}
@@ -1449,13 +1503,15 @@ func (r *Reconciler) saveSolutionLocked(ctx context.Context, p *pb.PuzzleKey, an
 		nextMap.Entries = make(map[string]*pb.VerifiedSolution)
 	}
 	key := puzzle.KeyString(p.GetYear(), p.GetDay(), p.GetPart())
-	nextMap.Entries[key] = &pb.VerifiedSolution{
+	sol := &pb.VerifiedSolution{
 		Puzzle:       clonePuzzleKey(p),
 		Answer:       answer,
 		SolvedAtUnix: r.cfg.Now().Unix(),
 		BuildVersion: buildVersion,
 		DurationMs:   durationMs,
+		DurationUs:   durationUs,
 	}
+	nextMap.Entries[key] = sol
 	raw, err := proto.Marshal(nextMap)
 	if err != nil {
 		return fmt.Errorf("%w: marshal solutions: %v", vault.ErrStorageUnavailable, err)
@@ -1464,7 +1520,41 @@ func (r *Reconciler) saveSolutionLocked(ctx context.Context, p *pb.PuzzleKey, an
 		return fmt.Errorf("%w: write solutions: %v", vault.ErrStorageUnavailable, err)
 	}
 	r.solutions = nextMap
+	summary := solutionSummaryFromProto(sol)
+	r.snapMu.Lock()
+	if r.solutionsSnap == nil {
+		r.solutionsSnap = make(map[string]SolutionSummary)
+	}
+	r.solutionsSnap[key] = summary
+	r.snapMu.Unlock()
 	return nil
+}
+
+func solutionSummaryFromProto(sol *pb.VerifiedSolution) SolutionSummary {
+	if sol == nil {
+		return SolutionSummary{}
+	}
+	return SolutionSummary{
+		Year:         sol.GetPuzzle().GetYear(),
+		Day:          sol.GetPuzzle().GetDay(),
+		Part:         sol.GetPuzzle().GetPart(),
+		SolvedAtUnix: sol.GetSolvedAtUnix(),
+		BuildVersion: sol.GetBuildVersion(),
+		DurationMs:   sol.GetDurationMs(),
+		DurationUs:   sol.GetDurationUs(),
+	}
+}
+
+func buildSolutionsSnapshot(m *pb.StoredSolutionsMap) map[string]SolutionSummary {
+	entries := m.GetEntries()
+	snap := make(map[string]SolutionSummary, len(entries))
+	for k, sol := range entries {
+		if sol == nil {
+			continue
+		}
+		snap[k] = solutionSummaryFromProto(sol)
+	}
+	return snap
 }
 
 func (r *Reconciler) activeIssueSnapshot() *pb.StoredActiveIssue {
