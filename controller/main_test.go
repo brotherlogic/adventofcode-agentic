@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -33,6 +35,9 @@ func TestParseConfigDefaults(t *testing.T) {
 	}
 	if cfg.metricsAddr != ":8081" {
 		t.Fatalf("metricsAddr = %q, want :8081", cfg.metricsAddr)
+	}
+	if cfg.webAddr != ":8080" {
+		t.Fatalf("webAddr = %q, want :8080", cfg.webAddr)
 	}
 	if cfg.solverAddr != "solver:50052" {
 		t.Fatalf("solverAddr = %q, want solver:50052", cfg.solverAddr)
@@ -92,6 +97,7 @@ func TestParseConfigDefaults(t *testing.T) {
 
 func TestParseConfigValidation(t *testing.T) {
 	cfg, err := parseConfig([]string{
+		"--web-addr=127.0.0.1:9090",
 		"--aoc-base-url=http://127.0.0.1:8888",
 		"--aoc-contact=ops@example.com",
 		"--aoc-min-interval=2s",
@@ -107,7 +113,7 @@ func TestParseConfigValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseConfig(valid overrides) error = %v", err)
 	}
-	if cfg.aocBaseURL != "http://127.0.0.1:8888" || cfg.aocContact != "ops@example.com" ||
+	if cfg.webAddr != "127.0.0.1:9090" || cfg.aocBaseURL != "http://127.0.0.1:8888" || cfg.aocContact != "ops@example.com" ||
 		cfg.aocMinInterval != 2*time.Second || cfg.githubOwner != "myorg" ||
 		cfg.githubRepo != "myrepo" || cfg.githubCaller != "mycaller" ||
 		cfg.dryRunSubmit || cfg.reconcileInterval != 5*time.Second ||
@@ -117,6 +123,8 @@ func TestParseConfigValidation(t *testing.T) {
 	}
 
 	badArgs := [][]string{
+		{"--web-addr="},
+		{"--web-addr=   "},
 		{"--aoc-base-url=   "},
 		{"--aoc-contact="},
 		{"--aoc-min-interval=0s"},
@@ -137,6 +145,9 @@ func TestParseConfigValidation(t *testing.T) {
 		if _, err := parseConfig(args); err == nil {
 			t.Fatalf("parseConfig(%v) succeeded, want validation error", args)
 		}
+	}
+	if _, err := parseConfig([]string{"--web-addr=   "}); err == nil || !strings.Contains(err.Error(), "--web-addr must not be empty") {
+		t.Fatalf("parseConfig(--web-addr=   ) err = %v, want --web-addr must not be empty", err)
 	}
 }
 
@@ -194,6 +205,7 @@ func TestRun_ResilientStartupWhenPStoreUnreachable(t *testing.T) {
 			cfg, err := parseConfig([]string{
 				"--grpc-addr=127.0.0.1:0",
 				"--metrics-addr=127.0.0.1:0",
+				"--web-addr=127.0.0.1:0",
 				"--solver-addr=127.0.0.1:1",
 			})
 			if err != nil {
@@ -206,6 +218,7 @@ func TestRun_ResilientStartupWhenPStoreUnreachable(t *testing.T) {
 			type addrs struct {
 				grpc    string
 				metrics string
+				web     string
 			}
 			readyCh := make(chan addrs, 1)
 			errCh := make(chan error, 1)
@@ -215,8 +228,8 @@ func TestRun_ResilientStartupWhenPStoreUnreachable(t *testing.T) {
 					store:          tc.store,
 					gh:             github.NewFakeClient(),
 					hydrateTimeout: tc.hydrateTimeout,
-				}, func(grpcAddr, metricsAddr string) {
-					readyCh <- addrs{grpc: grpcAddr, metrics: metricsAddr}
+				}, func(grpcAddr, metricsAddr, webAddr string) {
+					readyCh <- addrs{grpc: grpcAddr, metrics: metricsAddr, web: webAddr}
 				})
 			}()
 
@@ -307,6 +320,7 @@ func TestRun_StartsServesAndShutsDownGracefully(t *testing.T) {
 	cfg, err := parseConfig([]string{
 		"--grpc-addr=127.0.0.1:0",
 		"--metrics-addr=127.0.0.1:0",
+		"--web-addr=127.0.0.1:0",
 		"--solver-addr=127.0.0.1:1",
 	})
 	if err != nil {
@@ -319,13 +333,14 @@ func TestRun_StartsServesAndShutsDownGracefully(t *testing.T) {
 	type addrs struct {
 		grpc    string
 		metrics string
+		web     string
 	}
 	readyCh := make(chan addrs, 1)
 	errCh := make(chan error, 1)
 
 	go func() {
-		errCh <- run(ctx, cfg, func(grpcAddr, metricsAddr string) {
-			readyCh <- addrs{grpc: grpcAddr, metrics: metricsAddr}
+		errCh <- run(ctx, cfg, func(grpcAddr, metricsAddr, webAddr string) {
+			readyCh <- addrs{grpc: grpcAddr, metrics: metricsAddr, web: webAddr}
 		})
 	}()
 
@@ -336,6 +351,10 @@ func TestRun_StartsServesAndShutsDownGracefully(t *testing.T) {
 		t.Fatalf("run() exited prematurely: %v", runErr)
 	case <-time.After(5 * time.Second):
 		t.Fatalf("timed out waiting for controller startup")
+	}
+
+	if bound.web == "" || bound.web == bound.metrics || bound.web == bound.grpc {
+		t.Fatalf("expected distinct bound web address, got %+v", bound)
 	}
 
 	httpClient := &http.Client{Timeout: 3 * time.Second}
@@ -367,6 +386,70 @@ func TestRun_StartsServesAndShutsDownGracefully(t *testing.T) {
 	for _, want := range []string{"aoc_agentic_controller_info", "aoc_agentic_solver_registered 0"} {
 		if !strings.Contains(string(metricsBody), want) {
 			t.Fatalf("/metrics missing %q in:\n%s", want, string(metricsBody))
+		}
+	}
+
+	// Verify web port serves / and /api/summary with 200 OK and no-store caching.
+	webRootResp, err := httpClient.Get("http://" + bound.web + "/")
+	if err != nil {
+		t.Fatalf("GET web / error = %v", err)
+	}
+	webRootBody, err := io.ReadAll(webRootResp.Body)
+	_ = webRootResp.Body.Close()
+	if err != nil {
+		t.Fatalf("reading web / body error = %v", err)
+	}
+	if webRootResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET web / status = %d, want 200", webRootResp.StatusCode)
+	}
+	if got := webRootResp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("GET web / Cache-Control = %q, want no-store", got)
+	}
+	if len(webRootBody) == 0 {
+		t.Fatalf("GET web / returned empty body")
+	}
+
+	apiSummaryResp, err := httpClient.Get("http://" + bound.web + "/api/summary")
+	if err != nil {
+		t.Fatalf("GET web /api/summary error = %v", err)
+	}
+	apiSummaryBody, err := io.ReadAll(apiSummaryResp.Body)
+	_ = apiSummaryResp.Body.Close()
+	if err != nil {
+		t.Fatalf("reading web /api/summary body error = %v", err)
+	}
+	if apiSummaryResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET web /api/summary status = %d, want 200", apiSummaryResp.StatusCode)
+	}
+	var summaryPayload map[string]any
+	if err := json.Unmarshal(apiSummaryBody, &summaryPayload); err != nil {
+		t.Fatalf("unmarshaling /api/summary JSON: %v\nbody=%s", err, string(apiSummaryBody))
+	}
+	if _, ok := summaryPayload["controller_build_version"]; !ok {
+		t.Fatalf("/api/summary missing controller_build_version: %v", summaryPayload)
+	}
+	if _, ok := summaryPayload["overall"]; !ok {
+		t.Fatalf("/api/summary missing overall: %v", summaryPayload)
+	}
+
+	// Verify port isolation between metrics and web listeners.
+	webMetricsResp, err := httpClient.Get("http://" + bound.web + "/metrics")
+	if err != nil {
+		t.Fatalf("GET web /metrics error = %v", err)
+	}
+	_ = webMetricsResp.Body.Close()
+	if webMetricsResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET web /metrics status = %d, want 404", webMetricsResp.StatusCode)
+	}
+
+	for _, metricsPath := range []string{"/", "/api/summary"} {
+		isolatedResp, err := httpClient.Get("http://" + bound.metrics + metricsPath)
+		if err != nil {
+			t.Fatalf("GET metrics %s error = %v", metricsPath, err)
+		}
+		_ = isolatedResp.Body.Close()
+		if isolatedResp.StatusCode != http.StatusNotFound {
+			t.Fatalf("GET metrics %s status = %d, want 404", metricsPath, isolatedResp.StatusCode)
 		}
 	}
 
@@ -410,6 +493,7 @@ func TestRun_ReconcilerLifecycleAndGracefulShutdown(t *testing.T) {
 	cfg, err := parseConfig([]string{
 		"--grpc-addr=127.0.0.1:0",
 		"--metrics-addr=127.0.0.1:0",
+		"--web-addr=127.0.0.1:0",
 		"--solver-addr=127.0.0.1:1",
 		"--dry-run-submit=true",
 		"--reconcile-interval=20ms",
@@ -424,6 +508,7 @@ func TestRun_ReconcilerLifecycleAndGracefulShutdown(t *testing.T) {
 	type addrs struct {
 		grpc    string
 		metrics string
+		web     string
 	}
 	readyCh := make(chan addrs, 1)
 	errCh := make(chan error, 1)
@@ -433,8 +518,8 @@ func TestRun_ReconcilerLifecycleAndGracefulShutdown(t *testing.T) {
 			store:          store.NewMemoryStore(),
 			gh:             github.NewFakeClient(),
 			hydrateTimeout: time.Second,
-		}, func(grpcAddr, metricsAddr string) {
-			readyCh <- addrs{grpc: grpcAddr, metrics: metricsAddr}
+		}, func(grpcAddr, metricsAddr, webAddr string) {
+			readyCh <- addrs{grpc: grpcAddr, metrics: metricsAddr, web: webAddr}
 		})
 	}()
 
@@ -525,6 +610,7 @@ func TestRunWithDeps_PassesRetryBudgetsToReconciler(t *testing.T) {
 	cfg, err := parseConfig([]string{
 		"--grpc-addr=127.0.0.1:0",
 		"--metrics-addr=127.0.0.1:0",
+		"--web-addr=127.0.0.1:0",
 		"--solver-addr=127.0.0.1:1",
 		"--reconcile-interval=1h",
 		"--max-wrong-answer-retries=7",
@@ -554,6 +640,7 @@ func TestRunWithDeps_PassesRetryBudgetsToReconciler(t *testing.T) {
 	type addrs struct {
 		grpc    string
 		metrics string
+		web     string
 	}
 	readyCh := make(chan addrs, 1)
 	errCh := make(chan error, 1)
@@ -563,8 +650,8 @@ func TestRunWithDeps_PassesRetryBudgetsToReconciler(t *testing.T) {
 			store:          st,
 			gh:             github.NewFakeClient(),
 			hydrateTimeout: time.Second,
-		}, func(grpcAddr, metricsAddr string) {
-			readyCh <- addrs{grpc: grpcAddr, metrics: metricsAddr}
+		}, func(grpcAddr, metricsAddr, webAddr string) {
+			readyCh <- addrs{grpc: grpcAddr, metrics: metricsAddr, web: webAddr}
 		})
 	}()
 
@@ -603,5 +690,50 @@ func TestRunWithDeps_PassesRetryBudgetsToReconciler(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for graceful shutdown")
+	}
+}
+
+func TestRunWithDeps_WebAddrBindFailureClosesPriorListeners(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen() error = %v", err)
+	}
+	defer func() { _ = occupied.Close() }()
+
+	cfg, err := parseConfig([]string{
+		"--grpc-addr=127.0.0.1:0",
+		"--metrics-addr=127.0.0.1:0",
+		"--web-addr=" + occupied.Addr().String(),
+		"--solver-addr=127.0.0.1:1",
+	})
+	if err != nil {
+		t.Fatalf("parseConfig() error = %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	readyCalled := false
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runWithDeps(ctx, cfg, runDeps{
+			store:          store.NewMemoryStore(),
+			gh:             github.NewFakeClient(),
+			hydrateTimeout: time.Second,
+		}, func(_, _, _ string) {
+			readyCalled = true
+		})
+	}()
+
+	select {
+	case runErr := <-errCh:
+		if runErr == nil || !strings.Contains(runErr.Error(), "listening on web addr") {
+			t.Fatalf("runWithDeps() err = %v, want listening on web addr error", runErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for bind failure exit")
+	}
+	if readyCalled {
+		t.Fatalf("onReady should not be called when web listener fails to bind")
 	}
 }
