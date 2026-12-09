@@ -1,9 +1,11 @@
 package y2018
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,6 +16,7 @@ const day03MaxDenseCells = 16_000_000
 
 func init() {
 	registry.Register(2018, 3, 1, solveDay03Part1)
+	registry.Register(2018, 3, 2, solveDay03Part2)
 }
 
 type day03Claim struct {
@@ -188,4 +191,64 @@ func solveDay03Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(overlap, 10), nil
+}
+
+func solveDay03Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	claims, err := parseDay03Claims(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	slices.SortFunc(claims, func(a, b day03Claim) int {
+		if c := cmp.Compare(a.left, b.left); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.top, b.top)
+	})
+
+	overlapped := make([]bool, len(claims))
+	for i := 0; i < len(claims); i++ {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		a := claims[i]
+		aRight := a.left + a.width
+		aBottom := a.top + a.height
+		for j := i + 1; j < len(claims); j++ {
+			b := claims[j]
+			if b.left >= aRight {
+				break
+			}
+			if a.top < b.top+b.height && b.top < aBottom {
+				overlapped[i] = true
+				overlapped[j] = true
+			}
+		}
+	}
+
+	found := false
+	intactID := 0
+	for i, isOverlapped := range overlapped {
+		if isOverlapped {
+			continue
+		}
+		if found {
+			return "", fmt.Errorf("y2018 day03 part2: multiple non-overlapping claims found (%d and %d)", intactID, claims[i].id)
+		}
+		found = true
+		intactID = claims[i].id
+	}
+
+	if !found {
+		return "", fmt.Errorf("y2018 day03 part2: no non-overlapping claim found")
+	}
+
+	return strconv.Itoa(intactID), nil
 }
