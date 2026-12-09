@@ -11,11 +11,13 @@ import (
 
 func init() {
 	registry.Register(2018, 8, 1, solveDay08Part1)
+	registry.Register(2018, 8, 2, solveDay08Part2)
 }
 
 type day08Node struct {
 	children []*day08Node
 	metadata []int
+	value    int64
 }
 
 type day08ParseFrame struct {
@@ -140,4 +142,54 @@ func solveDay08Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(sum, 10), nil
+}
+
+func solveDay08Part2(ctx context.Context, input string) (string, error) {
+	root, err := parseDay08Tree(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	order := make([]*day08Node, 0, 64)
+	stack := []*day08Node{root}
+	for iter := 0; len(stack) > 0; iter++ {
+		if iter&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		order = append(order, n)
+		stack = append(stack, n.children...)
+	}
+
+	for iter, i := 0, len(order)-1; i >= 0; iter, i = iter+1, i-1 {
+		if iter&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		n := order[i]
+		if len(n.children) == 0 {
+			var sum int64
+			for _, m := range n.metadata {
+				sum += int64(m)
+			}
+			n.value = sum
+			continue
+		}
+
+		var sum int64
+		for _, m := range n.metadata {
+			if m >= 1 && m <= len(n.children) {
+				sum += n.children[m-1].value
+			}
+		}
+		n.value = sum
+	}
+
+	return strconv.FormatInt(root.value, 10), nil
 }
