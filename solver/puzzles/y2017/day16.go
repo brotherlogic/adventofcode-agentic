@@ -10,7 +10,10 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
-const day16ProgramCount = 16
+const (
+	day16ProgramCount = 16
+	day16Part2Rounds  = 1_000_000_000
+)
 
 type day16MoveKind uint8
 
@@ -30,6 +33,7 @@ type day16Move struct {
 
 func init() {
 	registry.Register(2017, 16, 1, solveDay16Part1)
+	registry.Register(2017, 16, 2, solveDay16Part2)
 }
 
 func parseDay16Program(token string, n int) (byte, error) {
@@ -154,4 +158,104 @@ func solveDay16Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return danceDay16(ctx, day16ProgramCount, moves)
+}
+
+// composeDay16Perm returns out where out[i] = a[b[i]].
+func composeDay16Perm(a, b []byte) []byte {
+	out := make([]byte, len(a))
+	for i, v := range b {
+		out[i] = a[v]
+	}
+	return out
+}
+
+// powDay16Perm raises perm to exp >= 0 using binary exponentiation.
+func powDay16Perm(perm []byte, exp int) []byte {
+	n := len(perm)
+	res := make([]byte, n)
+	base := make([]byte, n)
+	for i := 0; i < n; i++ {
+		res[i] = byte(i)
+		base[i] = perm[i]
+	}
+
+	for exp > 0 {
+		if exp&1 == 1 {
+			res = composeDay16Perm(base, res)
+		}
+		exp >>= 1
+		if exp > 0 {
+			base = composeDay16Perm(base, base)
+		}
+	}
+	return res
+}
+
+// danceDay16Repeat decomposes a single dance into commuting position and partner
+// relabeling permutations and composes each rounds times via binary exponentiation.
+func danceDay16Repeat(ctx context.Context, n int, moves []day16Move, rounds int) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if rounds < 0 {
+		return "", fmt.Errorf("y2017 day16: negative rounds %d", rounds)
+	}
+
+	pos := make([]byte, n)
+	posBuf := make([]byte, n)
+	invVal := make([]byte, n)
+	for i := 0; i < n; i++ {
+		pos[i] = byte(i)
+		invVal[i] = byte(i)
+	}
+
+	for i, mv := range moves {
+		if i&0x3FF == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		switch mv.kind {
+		case day16Spin:
+			if mv.a > 0 && mv.a < n {
+				copy(posBuf[:mv.a], pos[n-mv.a:])
+				copy(posBuf[mv.a:], pos[:n-mv.a])
+				pos, posBuf = posBuf, pos
+			}
+		case day16Exchange:
+			pos[mv.a], pos[mv.b] = pos[mv.b], pos[mv.a]
+		case day16Partner:
+			idxA := mv.progA - 'a'
+			idxB := mv.progB - 'a'
+			invVal[idxA], invVal[idxB] = invVal[idxB], invVal[idxA]
+		}
+	}
+
+	valMap := make([]byte, n)
+	for cur, orig := range invVal {
+		valMap[orig] = byte(cur)
+	}
+
+	posPow := powDay16Perm(pos, rounds)
+	valPow := powDay16Perm(valMap, rounds)
+
+	line := make([]byte, n)
+	for i := 0; i < n; i++ {
+		line[i] = 'a' + valPow[posPow[i]]
+	}
+	return string(line), nil
+}
+
+func solveDay16Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	moves, err := parseDay16Moves(input, day16ProgramCount)
+	if err != nil {
+		return "", err
+	}
+
+	return danceDay16Repeat(ctx, day16ProgramCount, moves, day16Part2Rounds)
 }
