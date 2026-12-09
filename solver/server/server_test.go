@@ -92,6 +92,9 @@ func TestSolveHappyPathDay0(t *testing.T) {
 	if resp.GetDurationMs() < 0 {
 		t.Fatalf("DurationMs = %d, want >= 0", resp.GetDurationMs())
 	}
+	if resp.GetDurationUs() < 1 {
+		t.Fatalf("DurationUs = %d, want >= 1", resp.GetDurationUs())
+	}
 	if resp.GetBuildVersion() == "" {
 		t.Fatal("BuildVersion should not be empty")
 	}
@@ -546,6 +549,55 @@ func TestSolveContextAwareTimeoutAndErrorMapping(t *testing.T) {
 		})
 		if status.Code(err) != codes.Internal {
 			t.Fatalf("code = %v, want Internal (err=%v)", status.Code(err), err)
+		}
+	})
+}
+
+func TestSolveDurationUsClampingAndConsistency(t *testing.T) {
+	t.Parallel()
+
+	reg := registry.New()
+	reg.Register(2025, 7, 1, func(context.Context, string) (string, error) {
+		return "instant", nil
+	})
+	reg.Register(2025, 7, 2, func(context.Context, string) (string, error) {
+		time.Sleep(2 * time.Millisecond)
+		return "delayed", nil
+	})
+	srv := server.New(reg, time.Second)
+
+	t.Run("near-instant solve clamps DurationUs to at least 1", func(t *testing.T) {
+		t.Parallel()
+		resp, err := srv.Solve(context.Background(), &pb.SolveRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2025, Day: 7, Part: 1},
+		})
+		if err != nil {
+			t.Fatalf("Solve failed: %v", err)
+		}
+		if resp.GetDurationMs() < 0 {
+			t.Fatalf("DurationMs = %d, want >= 0", resp.GetDurationMs())
+		}
+		if resp.GetDurationUs() < 1 {
+			t.Fatalf("DurationUs = %d, want >= 1", resp.GetDurationUs())
+		}
+	})
+
+	t.Run("millisecond solve reports consistent DurationUs and DurationMs", func(t *testing.T) {
+		t.Parallel()
+		resp, err := srv.Solve(context.Background(), &pb.SolveRequest{
+			Puzzle: &pb.PuzzleKey{Year: 2025, Day: 7, Part: 2},
+		})
+		if err != nil {
+			t.Fatalf("Solve failed: %v", err)
+		}
+		if resp.GetDurationMs() < 1 {
+			t.Fatalf("DurationMs = %d, want >= 1", resp.GetDurationMs())
+		}
+		if resp.GetDurationUs() < 1000 {
+			t.Fatalf("DurationUs = %d, want >= 1000", resp.GetDurationUs())
+		}
+		if resp.GetDurationUs() < resp.GetDurationMs()*1000 {
+			t.Fatalf("DurationUs = %d < DurationMs*1000 (%d)", resp.GetDurationUs(), resp.GetDurationMs()*1000)
 		}
 	})
 }

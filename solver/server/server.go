@@ -130,9 +130,11 @@ func (s *Server) Solve(ctx context.Context, req *pb.SolveRequest) (*pb.SolveResp
 			}
 			return nil, status.Errorf(codes.Internal, "puzzle (%d, %d, %d) failed: %v", key.Year, key.Day, key.Part, res.err)
 		}
+		elapsed := time.Since(start)
 		return &pb.SolveResponse{
 			Answer:       res.answer,
-			DurationMs:   time.Since(start).Milliseconds(),
+			DurationMs:   elapsed.Milliseconds(),
+			DurationUs:   max(elapsed.Microseconds(), 1),
 			BuildVersion: version.Get(),
 		}, nil
 	case <-solveCtx.Done():

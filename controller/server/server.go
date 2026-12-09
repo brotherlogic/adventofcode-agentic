@@ -380,6 +380,7 @@ func (s *Server) SolvePuzzle(ctx context.Context, req *pb.SolvePuzzleRequest) (*
 	return &pb.SolvePuzzleResponse{
 		Answer:             resp.GetAnswer(),
 		DurationMs:         resp.GetDurationMs(),
+		DurationUs:         resp.GetDurationUs(),
 		SolverBuildVersion: resp.GetBuildVersion(),
 	}, nil
 }
