@@ -1,4 +1,4 @@
-// Command controller runs the Unified Controller gRPC and HTTP metrics/health servers.
+// Command controller runs the Unified Controller gRPC, HTTP metrics/health, and read-only web dashboard servers.
 package main
 
 import (
@@ -27,6 +27,7 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/controller/state"
 	"github.com/brotherlogic/adventofcode-agentic/controller/store"
 	"github.com/brotherlogic/adventofcode-agentic/controller/vault"
+	"github.com/brotherlogic/adventofcode-agentic/controller/web"
 	"github.com/brotherlogic/adventofcode-agentic/internal/version"
 	pb "github.com/brotherlogic/adventofcode-agentic/proto"
 )
@@ -36,6 +37,7 @@ const defaultHydrationTimeout = 5 * time.Second
 type config struct {
 	grpcAddr           string
 	metricsAddr        string
+	webAddr            string
 	solverAddr         string
 	stalenessThreshold time.Duration
 	solveTimeout       time.Duration
@@ -58,6 +60,7 @@ func parseConfig(args []string) (config, error) {
 	var cfg config
 	fs.StringVar(&cfg.grpcAddr, "grpc-addr", ":50051", "gRPC listen address")
 	fs.StringVar(&cfg.metricsAddr, "metrics-addr", ":8081", "HTTP metrics and healthz listen address")
+	fs.StringVar(&cfg.webAddr, "web-addr", ":8080", "HTTP read-only web dashboard listen address")
 	fs.StringVar(&cfg.solverAddr, "solver-addr", "solver:50052", "Super Solver gRPC address")
 	fs.DurationVar(&cfg.stalenessThreshold, "staleness-threshold", state.DefaultStalenessThreshold, "Super Solver heartbeat staleness threshold")
 	fs.DurationVar(&cfg.solveTimeout, "solve-timeout", server.DefaultSolveTimeout, "Default timeout applied to SolvePuzzle RPCs")
@@ -82,6 +85,9 @@ func parseConfig(args []string) (config, error) {
 	}
 	if strings.TrimSpace(cfg.metricsAddr) == "" {
 		return config{}, errors.New("--metrics-addr must not be empty")
+	}
+	if strings.TrimSpace(cfg.webAddr) == "" {
+		return config{}, errors.New("--web-addr must not be empty")
 	}
 	if strings.TrimSpace(cfg.solverAddr) == "" {
 		return config{}, errors.New("--solver-addr must not be empty")
@@ -134,7 +140,7 @@ type runDeps struct {
 	hydrateTimeout time.Duration
 }
 
-func run(ctx context.Context, cfg config, onReady func(grpcAddr, metricsAddr string)) error {
+func run(ctx context.Context, cfg config, onReady func(grpcAddr, metricsAddr, webAddr string)) error {
 	return runWithDeps(ctx, cfg, runDeps{
 		store:          store.NewLazyPStore(nil),
 		gh:             github.NewLazyGithubridge(nil, cfg.githubOwner, cfg.githubRepo, cfg.githubCaller),
@@ -142,7 +148,7 @@ func run(ctx context.Context, cfg config, onReady func(grpcAddr, metricsAddr str
 	}, onReady)
 }
 
-func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grpcAddr, metricsAddr string)) error {
+func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grpcAddr, metricsAddr, webAddr string)) error {
 	tracker := state.NewTracker(cfg.stalenessThreshold, nil)
 
 	st := deps.store
@@ -212,6 +218,12 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 		_ = grpcLis.Close()
 		return fmt.Errorf("listening on metrics addr %q: %w", cfg.metricsAddr, err)
 	}
+	webLis, err := net.Listen("tcp", cfg.webAddr)
+	if err != nil {
+		_ = httpLis.Close()
+		_ = grpcLis.Close()
+		return fmt.Errorf("listening on web addr %q: %w", cfg.webAddr, err)
+	}
 
 	grpcSrv := grpc.NewServer(
 		grpc.MaxRecvMsgSize(cfg.maxMsgBytes),
@@ -236,16 +248,31 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	webSrv := &http.Server{
+		Handler: web.NewHandler(web.Config{
+			Vault:                  vaultMgr,
+			Reconciler:             rec,
+			Solver:                 tracker,
+			ControllerBuildVersion: version.Get(),
+			GitHubOwner:            cfg.githubOwner,
+			GitHubRepo:             cfg.githubRepo,
+		}),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
 	if onReady != nil {
-		onReady(grpcLis.Addr().String(), httpLis.Addr().String())
+		onReady(grpcLis.Addr().String(), httpLis.Addr().String(), webLis.Addr().String())
 	}
 
 	reconcileCtx, reconcileCancel := context.WithCancel(ctx)
 	defer reconcileCancel()
 
-	serveErrCh := make(chan error, 2)
+	serveErrCh := make(chan error, 3)
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
 
 	go func() {
 		defer wg.Done()
@@ -258,6 +285,13 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 		defer wg.Done()
 		if err := httpSrv.Serve(httpLis); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErrCh <- fmt.Errorf("HTTP server: %w", err)
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		if err := webSrv.Serve(webLis); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErrCh <- fmt.Errorf("web HTTP server: %w", err)
 		}
 	}()
 
@@ -277,13 +311,21 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 	defer cancel()
 
 	var shutdownWG sync.WaitGroup
-	shutdownWG.Add(2)
+	shutdownWG.Add(3)
 
 	go func() {
 		defer shutdownWG.Done()
 		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 			log.Printf("HTTP server graceful shutdown error: %v", err)
 			_ = httpSrv.Close()
+		}
+	}()
+
+	go func() {
+		defer shutdownWG.Done()
+		if err := webSrv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("web HTTP server graceful shutdown error: %v", err)
+			_ = webSrv.Close()
 		}
 	}()
 
@@ -328,9 +370,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	onReady := func(grpcAddr, metricsAddr string) {
-		log.Printf("controller starting (version=%s, grpc=%s, metrics=%s, solver=%s, dry_run=%t, reconcile_interval=%s, solver_label=%s)",
-			version.Get(), grpcAddr, metricsAddr, cfg.solverAddr, cfg.dryRunSubmit, cfg.reconcileInterval, cfg.solverLabel)
+	onReady := func(grpcAddr, metricsAddr, webAddr string) {
+		log.Printf("controller starting (version=%s, grpc=%s, metrics=%s, web=%s, solver=%s, dry_run=%t, reconcile_interval=%s, solver_label=%s)",
+			version.Get(), grpcAddr, metricsAddr, webAddr, cfg.solverAddr, cfg.dryRunSubmit, cfg.reconcileInterval, cfg.solverLabel)
 	}
 	if err := run(ctx, cfg, onReady); err != nil {
 		log.Fatalf("controller exited with error: %v", err)
