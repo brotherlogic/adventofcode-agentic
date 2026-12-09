@@ -3,6 +3,7 @@ package y2018
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,7 +12,10 @@ import (
 
 func init() {
 	registry.Register(2018, 6, 1, solveDay06Part1)
+	registry.Register(2018, 6, 2, solveDay06Part2)
 }
+
+const day06Part2Limit = 10000
 
 type day06Point struct {
 	x int
@@ -137,4 +141,130 @@ func solveDay06Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(maxArea), nil
+}
+
+func solveDay06Part2(ctx context.Context, input string) (string, error) {
+	return solveDay06Part2WithLimit(ctx, input, day06Part2Limit)
+}
+
+func minDistSum1D(sorted []int) (int, int64) {
+	median := sorted[len(sorted)/2]
+	var sum int64
+	for _, v := range sorted {
+		d := int64(median) - int64(v)
+		if d < 0 {
+			d = -d
+		}
+		sum += d
+	}
+	return median, sum
+}
+
+func count1DDistances(ctx context.Context, sorted []int, median int, minSum, limit int64) ([]int64, error) {
+	counts := make([]int64, int(limit))
+	counts[minSum]++
+
+	n := int64(len(sorted))
+
+	k := len(sorted) / 2
+	cur := minSum
+	c := int64(median)
+	for steps := 0; ; steps++ {
+		if steps&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		for k < len(sorted) && int64(sorted[k]) <= c {
+			k++
+		}
+		cur += 2*int64(k) - n
+		if cur >= limit {
+			break
+		}
+		counts[cur]++
+		c++
+	}
+
+	m := len(sorted) / 2
+	cur = minSum
+	c = int64(median)
+	for steps := 0; ; steps++ {
+		if steps&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		for m > 0 && int64(sorted[m-1]) >= c {
+			m--
+		}
+		cur += n - 2*int64(m)
+		if cur >= limit {
+			break
+		}
+		counts[cur]++
+		c--
+	}
+
+	return counts, nil
+}
+
+func solveDay06Part2WithLimit(ctx context.Context, input string, limit int) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	pts, err := parseDay06Points(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	if limit <= 0 {
+		return "0", nil
+	}
+
+	xs := make([]int, len(pts))
+	ys := make([]int, len(pts))
+	for i, p := range pts {
+		xs[i] = p.x
+		ys[i] = p.y
+	}
+	slices.Sort(xs)
+	slices.Sort(ys)
+
+	medX, minXSum := minDistSum1D(xs)
+	medY, minYSum := minDistSum1D(ys)
+	if minXSum+minYSum >= int64(limit) {
+		return "0", nil
+	}
+
+	xCounts, err := count1DDistances(ctx, xs, medX, minXSum, int64(limit)-minYSum)
+	if err != nil {
+		return "", err
+	}
+	yCounts, err := count1DDistances(ctx, ys, medY, minYSum, int64(limit)-minXSum)
+	if err != nil {
+		return "", err
+	}
+
+	for i := 1; i < len(yCounts); i++ {
+		yCounts[i] += yCounts[i-1]
+	}
+
+	var total int64
+	for dx, cnt := range xCounts {
+		if cnt == 0 {
+			continue
+		}
+		maxDy := limit - 1 - dx
+		if maxDy < 0 {
+			continue
+		}
+		if maxDy >= len(yCounts) {
+			maxDy = len(yCounts) - 1
+		}
+		total += cnt * yCounts[maxDy]
+	}
+
+	return strconv.FormatInt(total, 10), nil
 }
