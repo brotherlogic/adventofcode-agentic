@@ -294,3 +294,197 @@ func TestDay12Part1Errors(t *testing.T) {
 		}
 	})
 }
+
+func TestDay12Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2018, Day: 12, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 12, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay12Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 12, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 12, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "spec_example",
+			input: day12SpecExample,
+			want:  "999999999374",
+		},
+		{
+			name:  "spec_example_crlf_and_all_32_rules",
+			input: withAllExplicitRules(day12SpecExample),
+			want:  "999999999374",
+		},
+		{
+			name: "extinction",
+			input: "initial state: #..#.#\n\n" +
+				"..#.. => .\n" +
+				".#... => .\n",
+			want: "0",
+		},
+		{
+			name: "leftward_shift_negative_sum",
+			input: "initial state: #\n\n" +
+				"....# => #\n",
+			want: "-100000000000",
+		},
+		{
+			name: "stationary_still_life",
+			input: "initial state: ..#\n\n" +
+				"..#.. => #\n",
+			want: "2",
+		},
+		{
+			name: "period_2_oscillator_with_drift",
+			input: "initial state: #\n\n" +
+				"..#.. => #\n" +
+				".#... => #\n" +
+				".##.. => #\n",
+			want: "25000000000",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("period_2_oscillator_odd_and_even_generations", func(t *testing.T) {
+		oscInput := "initial state: #\n\n" +
+			"..#.. => #\n" +
+			".#... => #\n" +
+			".##.. => #\n"
+		oscRules := map[string]bool{
+			"..#..": true,
+			".#...": true,
+			".##..": true,
+		}
+
+		genCases := []struct {
+			generations int64
+			want        string
+		}{
+			{generations: 0, want: "0"},
+			{generations: 5, want: "5"},
+			{generations: 6, want: "3"},
+			{generations: 101, want: "101"},
+			{generations: 102, want: "51"},
+		}
+
+		for _, gc := range genCases {
+			got, err := solveDay12ForGenerations(context.Background(), oscInput, gc.generations)
+			if err != nil {
+				t.Fatalf("generations %d unexpected error: %v", gc.generations, err)
+			}
+			if got != gc.want {
+				t.Fatalf("generations %d got %q, want %q", gc.generations, got, gc.want)
+			}
+			bfWant := fmt.Sprintf("%d", bruteForceDay12("#", oscRules, int(gc.generations)))
+			if got != bfWant {
+				t.Fatalf("generations %d got %q, bruteForce want %q", gc.generations, got, bfWant)
+			}
+		}
+	})
+
+	t.Run("matches_bruteforce_small_generations", func(t *testing.T) {
+		ruleMap := map[string]bool{
+			"...##": true,
+			"..#..": true,
+			".#...": true,
+			".#.#.": true,
+			".#.##": true,
+			".##..": true,
+			".####": true,
+			"#.#.#": true,
+			"#.###": true,
+			"##.#.": true,
+			"##.##": true,
+			"###..": true,
+			"###.#": true,
+			"####.": true,
+		}
+		const initial = "#..#.#..##......###...###"
+
+		for _, gens := range []int{5, 6, 20, 100} {
+			got, err := solveDay12ForGenerations(context.Background(), day12SpecExample, int64(gens))
+			if err != nil {
+				t.Fatalf("generations %d unexpected error: %v", gens, err)
+			}
+			want := fmt.Sprintf("%d", bruteForceDay12(initial, ruleMap, gens))
+			if got != want {
+				t.Fatalf("generations %d got %q, want %q", gens, got, want)
+			}
+		}
+	})
+}
+
+func TestDay12Part2Errors(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 12, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 12, 2) to be registered")
+	}
+
+	errorCases := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: "   \n\t\n"},
+		{name: "missing_initial_state_prefix", input: "#..#\n\n..#.. => #\n"},
+		{name: "empty_initial_state", input: "initial state:\n\n..#.. => #\n"},
+		{name: "invalid_char_in_initial_state", input: "initial state: #.?#\n\n..#.. => #\n"},
+		{name: "no_rules", input: "initial state: #..#\n"},
+		{name: "malformed_rule_missing_arrow", input: "initial state: #..#\n\n..#.. #\n"},
+		{name: "malformed_rule_extra_arrow", input: "initial state: #..#\n\n..#.. => # => .\n"},
+		{name: "malformed_rule_short_pattern", input: "initial state: #..#\n\n..#. => #\n"},
+		{name: "malformed_rule_long_pattern", input: "initial state: #..#\n\n..#... => #\n"},
+		{name: "malformed_rule_invalid_pattern_char", input: "initial state: #..#\n\n..x.. => #\n"},
+		{name: "malformed_rule_invalid_output", input: "initial state: #..#\n\n..#.. => x\n"},
+		{name: "conflicting_duplicate_rules", input: "initial state: #..#\n\n..#.. => #\n..#.. => .\n"},
+		{name: "unbounded_empty_growth", input: "initial state: #..#\n\n..... => #\n"},
+	}
+
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+
+	t.Run("negative_generations", func(t *testing.T) {
+		if _, err := solveDay12ForGenerations(context.Background(), day12SpecExample, -1); err == nil {
+			t.Fatalf("expected error for negative generations, got nil")
+		}
+	})
+
+	t.Run("canceled_context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := fn(ctx, day12SpecExample)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	})
+}
