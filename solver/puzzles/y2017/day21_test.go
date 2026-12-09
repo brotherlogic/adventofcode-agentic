@@ -3,6 +3,7 @@ package y2017
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -272,8 +273,95 @@ func TestDay21InputValidationAndFormatting(t *testing.T) {
 func TestDay21Registered(t *testing.T) {
 	t.Parallel()
 
-	fn, ok := registry.Default().Lookup(registry.Key{Year: 2017, Day: 21, Part: 1})
-	if !ok || fn == nil {
-		t.Fatalf("expected (2017, 21, 1) to be registered")
+	for _, part := range []int32{1, 2} {
+		fn, ok := registry.Default().Lookup(registry.Key{Year: 2017, Day: 21, Part: part})
+		if !ok || fn == nil {
+			t.Fatalf("expected (2017, 21, %d) to be registered", part)
+		}
+	}
+}
+
+func TestDay21Part2EighteenIterations(t *testing.T) {
+	t.Parallel()
+
+	uniformRulebook := strings.Join([]string{
+		".#./..#/### => #..#/..../..../#..#",
+		"../.. => .#./..#/###",
+		"../.# => .#./..#/###",
+		"../## => .#./..#/###",
+		".#/#. => .#./..#/###",
+		".#/## => .#./..#/###",
+		"##/## => .#./..#/###",
+	}, "\n")
+
+	got, err := solveDay21Part2(context.Background(), uniformRulebook)
+	if err != nil {
+		t.Fatalf("uniform rulebook unexpected error: %v", err)
+	}
+	if got != "2657205" {
+		t.Fatalf("uniform rulebook = %q, want %q", got, "2657205")
+	}
+
+	coupledRulebook := strings.Join([]string{
+		".#./..#/### => #.../...#/..../....",
+		"#../.../..# => ..../..../..../....",
+		".../.../... => #..#/..../..../#..#",
+		"../.# => ###/###/###",
+		"../.. => .../.../...",
+		"##/## => .#./..#/###",
+		"../## => #../.../..#",
+	}, "\n")
+
+	got, err = solveDay21Part2(context.Background(), coupledRulebook)
+	if err != nil {
+		t.Fatalf("coupled rulebook unexpected error: %v", err)
+	}
+	if got != "1546938" {
+		t.Fatalf("coupled rulebook = %q, want %q", got, "1546938")
+	}
+
+	ctx := context.Background()
+	for iters := 0; iters <= 9; iters++ {
+		grid, err := solveDay21Grid(ctx, coupledRulebook, iters)
+		if err != nil {
+			t.Fatalf("solveDay21Grid(%d) unexpected error: %v", iters, err)
+		}
+		want := strconv.Itoa(grid.countOn())
+		gotIter, err := solveDay21Iterations(ctx, coupledRulebook, iters)
+		if err != nil {
+			t.Fatalf("solveDay21Iterations(%d) unexpected error: %v", iters, err)
+		}
+		if gotIter != want {
+			t.Fatalf("solveDay21Iterations(%d) = %q, want %q", iters, gotIter, want)
+		}
+	}
+
+	exactChecks := []struct {
+		iters int
+		want  string
+	}{
+		{iters: 3, want: "21"},
+		{iters: 6, want: "198"},
+		{iters: 9, want: "2376"},
+		{iters: 12, want: "17577"},
+	}
+	for _, tc := range exactChecks {
+		gotIter, err := solveDay21Iterations(ctx, coupledRulebook, tc.iters)
+		if err != nil {
+			t.Fatalf("solveDay21Iterations(%d) unexpected error: %v", tc.iters, err)
+		}
+		if gotIter != tc.want {
+			t.Fatalf("solveDay21Iterations(%d) = %q, want %q", tc.iters, gotIter, tc.want)
+		}
+	}
+
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := solveDay21Part2(cancelledCtx, coupledRulebook); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled context error = %v, want context.Canceled", err)
+	}
+
+	if _, err := solveDay21Part2(ctx, "../.# => ##./#../..."); err == nil {
+		t.Fatalf("expected error for missing 3x3 rule, got nil")
 	}
 }
