@@ -1,0 +1,567 @@
+package web
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func testInt32Ptr(v int32) *int32 { return &v }
+func testInt64Ptr(v int64) *int64 { return &v }
+
+func assertSafeRenderedHTML(t *testing.T, html string) {
+	t.Helper()
+	lower := strings.ToLower(html)
+	if strings.Contains(lower, "<script") {
+		t.Fatalf("rendered HTML must not contain <script> tags, got snippet near script: %s", html)
+	}
+	if strings.Contains(lower, `http-equiv="refresh"`) || strings.Contains(lower, `http-equiv='refresh'`) {
+		t.Fatalf("rendered HTML must not contain meta refresh tags")
+	}
+	if strings.Contains(html, "ZgotmplZ") {
+		t.Fatalf("rendered HTML contains Go template sanitization marker ZgotmplZ")
+	}
+}
+
+func TestNewRendererAndEmbeddedCSS(t *testing.T) {
+	r, err := NewRenderer()
+	if err != nil {
+		t.Fatalf("NewRenderer() unexpected error: %v", err)
+	}
+	if r == nil {
+		t.Fatal("NewRenderer() returned nil renderer")
+	}
+	if DefaultRenderer() == nil {
+		t.Fatal("DefaultRenderer() returned nil")
+	}
+
+	css := string(r.CSS())
+	if css == "" {
+		t.Fatal("embedded CSS is empty")
+	}
+
+	requiredTokens := []string{
+		"--bg: #0f0f23",
+		"--surface: #16162e",
+		"--border: #2a2a4a",
+		"--text: #cccccc",
+		"--text-muted: #8c8ca6",
+		"--star-gold: #ffff66",
+		"--star-silver: #9999cc",
+		"--accent-green: #009900",
+		"--tier-fast: #2ecc71",
+		"--tier-medium: #f1c40f",
+		"--tier-slow: #e74c3c",
+		"ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+		"@media (max-width: 768px)",
+		"overflow-wrap: anywhere",
+	}
+	for _, token := range requiredTokens {
+		if !strings.Contains(css, token) {
+			t.Errorf("embedded CSS missing required token %q", token)
+		}
+	}
+}
+
+func TestRenderOverview_ActiveAndPopulated(t *testing.T) {
+	r := DefaultRenderer()
+	summary := SummaryView{
+		ControllerBuildVersion: "v2.3.4",
+		Overall: OverallSummaryView{
+			StarsEarned:         142,
+			MaxStars:            524,
+			CompletionPct:       27.1,
+			TotalRuntimeUs:      testInt64Ptr(12400),
+			TotalRuntimeDisplay: "12.4ms",
+			CountedSolutions:    70,
+		},
+		Pipeline: PipelineView{
+			ActiveIssue: ActiveIssueView{
+				HasActive:             true,
+				IssueID:               400,
+				IssueURL:              "https://github.com/brotherlogic/adventofcode-agentic/issues/400",
+				Year:                  2017,
+				Day:                   14,
+				Part:                  2,
+				Phase:                 "coding",
+				OpenedAtUnix:          1765200000,
+				AgeSeconds:            185,
+				WrongAnswerRetries:    1,
+				MaxWrongAnswerRetries: 5,
+				RuntimeRetries:        0,
+				MaxRuntimeRetries:     3,
+				AttemptCycle:          1,
+			},
+			Solver: SolverView{
+				Registered:          true,
+				Healthy:             true,
+				Status:              "healthy",
+				BuildVersion:        "v1.2.3",
+				LastHeartbeatUnix:   1765200100,
+				HeartbeatAgeSeconds: 4.2,
+				CapabilityCount:     140,
+			},
+			Session: SessionView{
+				State:         "expired",
+				AlertIssueID:  399,
+				AlertIssueURL: "https://github.com/brotherlogic/adventofcode-agentic/issues/399",
+				UpdatedAtUnix: 1765200050,
+			},
+			DryRunSubmit:          true,
+			NextSubmitAllowedUnix: 1765200500,
+			StuckCount:            2,
+			LastSyncedUnix:        1765200120,
+		},
+		Years: []YearSummaryView{
+			{
+				Year:                2015,
+				DaysInYear:          25,
+				StarsEarned:         50,
+				MaxStars:            50,
+				CompletionPct:       100.0,
+				SolvedCount:         50,
+				ActiveCount:         0,
+				StuckCount:          0,
+				TotalRuntimeUs:      testInt64Ptr(8400),
+				TotalRuntimeDisplay: "8.4ms",
+				CountedSolutions:    49,
+				URL:                 "/years/2015",
+			},
+			{
+				Year:                2025,
+				DaysInYear:          12,
+				StarsEarned:         12,
+				MaxStars:            24,
+				CompletionPct:       50.0,
+				SolvedCount:         10,
+				ActiveCount:         1,
+				StuckCount:          1,
+				TotalRuntimeUs:      testInt64Ptr(4000),
+				TotalRuntimeDisplay: "4.0ms",
+				CountedSolutions:    10,
+				URL:                 "/years/2025",
+			},
+		},
+	}
+
+	raw, err := r.RenderOverview(summary)
+	if err != nil {
+		t.Fatalf("RenderOverview() error: %v", err)
+	}
+	html := string(raw)
+	assertSafeRenderedHTML(t, html)
+
+	checks := []string{
+		"<style>",
+		"--bg: #0f0f23",
+		`href="/"`,
+		"Advent of Code Agentic",
+		"v2.3.4",
+		"v1.2.3",
+		"142 / 524",
+		"27.1%",
+		"12.4ms",
+		"2017",
+		"14",
+		"Part 2",
+		"#400",
+		"https://github.com/brotherlogic/adventofcode-agentic/issues/400",
+		"1/5",
+		"0/3",
+		"Dry-Run",
+		"Cooldown",
+		"Expired",
+		"#399",
+		"https://github.com/brotherlogic/adventofcode-agentic/issues/399",
+		`href="/years/2015"`,
+		"50 / 50",
+		"8.4ms",
+		`href="/years/2025"`,
+		"12 / 24",
+		"4.0ms",
+		"<time",
+		"UTC",
+	}
+	for _, want := range checks {
+		if !strings.Contains(html, want) {
+			t.Errorf("overview HTML missing %q", want)
+		}
+	}
+
+	idx2015 := strings.Index(html, `href="/years/2015"`)
+	idx2025 := strings.Index(html, `href="/years/2025"`)
+	if idx2015 < 0 || idx2025 < 0 || idx2015 >= idx2025 {
+		t.Errorf("expected /years/2015 before /years/2025 (idx2015=%d, idx2025=%d)", idx2015, idx2025)
+	}
+}
+
+func TestRenderOverview_IdleColdStart(t *testing.T) {
+	r := DefaultRenderer()
+	summary := SummaryView{
+		Overall: OverallSummaryView{
+			StarsEarned:         0,
+			MaxStars:            524,
+			CompletionPct:       0.0,
+			TotalRuntimeDisplay: "—",
+		},
+		Pipeline: PipelineView{
+			ActiveIssue: ActiveIssueView{HasActive: false},
+			Solver: SolverView{
+				Registered: false,
+				Healthy:    false,
+				Status:     "unregistered",
+			},
+			Session: SessionView{
+				State: "unconfigured",
+			},
+		},
+		Years: []YearSummaryView{
+			{
+				Year:                2015,
+				DaysInYear:          25,
+				StarsEarned:         0,
+				MaxStars:            50,
+				CompletionPct:       0.0,
+				TotalRuntimeDisplay: "—",
+				URL:                 "/years/2015",
+			},
+		},
+	}
+
+	raw, err := r.RenderOverview(summary)
+	if err != nil {
+		t.Fatalf("RenderOverview() cold start error: %v", err)
+	}
+	html := string(raw)
+	assertSafeRenderedHTML(t, html)
+
+	for _, want := range []string{"Idle", "Unregistered", "Unconfigured", "0 / 524", "0.0%", "—"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("cold-start overview HTML missing %q", want)
+		}
+	}
+}
+
+func TestRenderYear_2015And2025Boundaries(t *testing.T) {
+	r := DefaultRenderer()
+	nav := NavMeta{ControllerVersion: "v2.0.0", SolverVersion: "v1.0.0"}
+
+	t.Run("2015_25_days_all_statuses", func(t *testing.T) {
+		days := make([]DayView, 0, 25)
+		for d := int32(1); d <= 25; d++ {
+			p1 := PartView{Part: 1, Status: PartStatusUnsolved, DurationDisplay: "—"}
+			p2 := PartView{Part: 2, Status: PartStatusUnsolved, DurationDisplay: "—"}
+
+			switch d {
+			case 1:
+				p1 = PartView{
+					Part:            1,
+					Status:          PartStatusSolved,
+					DurationUs:      testInt64Ptr(142),
+					DurationDisplay: "142µs",
+					BarPct:          5.0,
+					Tier:            RuntimeTierFast,
+					BuildVersion:    "v0.10.0",
+					SolvedAtUnix:    1765000000,
+					SourceURL:       "https://github.com/brotherlogic/adventofcode-agentic/blob/main/solver/puzzles/y2015/day01.go",
+				}
+				p2 = PartView{
+					Part:            2,
+					Status:          PartStatusSolved,
+					DurationUs:      testInt64Ptr(1200),
+					DurationDisplay: "1.2ms",
+					BarPct:          45.0,
+					Tier:            RuntimeTierMedium,
+					BuildVersion:    "v0.10.1",
+					SolvedAtUnix:    1765000100,
+					SourceURL:       "https://github.com/brotherlogic/adventofcode-agentic/blob/main/solver/puzzles/y2015/day01.go",
+				}
+			case 2:
+				p1 = PartView{
+					Part:            1,
+					Status:          PartStatusSolved,
+					DurationUs:      testInt64Ptr(2800),
+					DurationDisplay: "2.8ms",
+					BarPct:          100.0,
+					Tier:            RuntimeTierSlow,
+					BuildVersion:    "v0.10.2",
+					SolvedAtUnix:    1765000200,
+					SourceURL:       "https://github.com/brotherlogic/adventofcode-agentic/blob/main/solver/puzzles/y2015/day02.go",
+				}
+				p2 = PartView{
+					Part:     2,
+					Status:   PartStatusActive,
+					Phase:    "validating",
+					IssueID:  501,
+					IssueURL: "https://github.com/brotherlogic/adventofcode-agentic/issues/501",
+					DurationDisplay: "—",
+				}
+			case 3:
+				p1 = PartView{
+					Part:          1,
+					Status:        PartStatusStuck,
+					FailureReason: "wrong answer twice",
+					IssueID:       502,
+					IssueURL:      "https://github.com/brotherlogic/adventofcode-agentic/issues/502",
+					DurationDisplay: "—",
+				}
+				p2 = PartView{
+					Part:            2,
+					Status:          PartStatusUnreleased,
+					DurationDisplay: "—",
+				}
+			case 25:
+				p2 = PartView{
+					Part:            2,
+					Status:          PartStatusAutoClaimed,
+					DurationUs:      testInt64Ptr(0),
+					DurationDisplay: "auto-claimed",
+					BarPct:          0.0,
+					Tier:            RuntimeTierFast,
+					BuildVersion:    "auto-claim",
+					SolvedAtUnix:    1765000300,
+				}
+			}
+
+			days = append(days, DayView{Day: d, Part1: p1, Part2: p2})
+		}
+
+		yv := YearView{
+			Year:          2015,
+			DaysInYear:    25,
+			StarsEarned:   4,
+			MaxStars:      50,
+			CompletionPct: 8.0,
+			StuckCount:    1,
+			PrevYear:      nil,
+			NextYear:      testInt32Ptr(2016),
+			RuntimeStats: RuntimeStatsView{
+				TotalUs:          testInt64Ptr(4142),
+				TotalDisplay:     "4.1ms",
+				SlowestUs:        testInt64Ptr(2800),
+				SlowestDisplay:   "2.8ms",
+				AverageUs:        testInt64Ptr(1035),
+				AverageDisplay:   "1.0ms",
+				MedianUs:         testInt64Ptr(671),
+				MedianDisplay:    "671µs",
+				CountedSolutions: 4,
+			},
+			Days: days,
+		}
+
+		raw, err := r.RenderYear(yv, nav)
+		if err != nil {
+			t.Fatalf("RenderYear(2015) error: %v", err)
+		}
+		html := string(raw)
+		assertSafeRenderedHTML(t, html)
+
+		for d := 1; d <= 25; d++ {
+			label := fmt.Sprintf("Day %d", d)
+			if !strings.Contains(html, label) {
+				t.Errorf("2015 HTML missing %q", label)
+			}
+		}
+
+		if strings.Contains(html, `href="/years/2014"`) {
+			t.Errorf("2015 HTML should not link to /years/2014")
+		}
+		for _, want := range []string{
+			`href="/"`,
+			`href="/years/2016"`,
+			"4 / 50",
+			"8.0%",
+			"4.1ms",
+			"2.8ms",
+			"1.0ms",
+			"671µs",
+			"Solved",
+			"Auto-claimed",
+			"Active",
+			"Validating",
+			"#501",
+			"Stuck",
+			"wrong answer twice",
+			"#502",
+			"Unreleased",
+			"Unsolved",
+			"tier-fast",
+			"tier-medium",
+			"tier-slow",
+			"https://github.com/brotherlogic/adventofcode-agentic/blob/main/solver/puzzles/y2015/day01.go",
+			"<time",
+			"Z\"",
+		} {
+			if !strings.Contains(html, want) {
+				t.Errorf("2015 HTML missing %q", want)
+			}
+		}
+	})
+
+	t.Run("2025_12_days_upper_boundary", func(t *testing.T) {
+		days := make([]DayView, 0, 12)
+		for d := int32(1); d <= 12; d++ {
+			days = append(days, DayView{
+				Day:   d,
+				Part1: PartView{Part: 1, Status: PartStatusUnsolved, DurationDisplay: "—"},
+				Part2: PartView{Part: 2, Status: PartStatusUnsolved, DurationDisplay: "—"},
+			})
+		}
+
+		yv := YearView{
+			Year:          2025,
+			DaysInYear:    12,
+			StarsEarned:   0,
+			MaxStars:      24,
+			CompletionPct: 0.0,
+			PrevYear:      testInt32Ptr(2024),
+			NextYear:      nil,
+			RuntimeStats: RuntimeStatsView{
+				TotalDisplay:   "—",
+				SlowestDisplay: "—",
+				AverageDisplay: "—",
+				MedianDisplay:  "—",
+			},
+			Days: days,
+		}
+
+		raw, err := r.RenderYear(yv, nav)
+		if err != nil {
+			t.Fatalf("RenderYear(2025) error: %v", err)
+		}
+		html := string(raw)
+		assertSafeRenderedHTML(t, html)
+
+		for d := 1; d <= 12; d++ {
+			if !strings.Contains(html, fmt.Sprintf("Day %d", d)) {
+				t.Errorf("2025 HTML missing Day %d", d)
+			}
+		}
+		if strings.Contains(html, "Day 13") {
+			t.Errorf("2025 HTML should not render Day 13")
+		}
+		if !strings.Contains(html, `href="/years/2024"`) {
+			t.Errorf("2025 HTML missing prev link /years/2024")
+		}
+		if strings.Contains(html, `href="/years/2026"`) {
+			t.Errorf("2025 HTML should not link to /years/2026")
+		}
+		if !strings.Contains(html, "0 / 24") {
+			t.Errorf("2025 HTML missing 0 / 24 max stars")
+		}
+	})
+}
+
+func TestRenderError_404And405(t *testing.T) {
+	r := DefaultRenderer()
+	for _, tc := range []struct {
+		code  int
+		title string
+		msg   string
+	}{
+		{code: 404, title: "Not Found", msg: "Requested AoC year or route was not found."},
+		{code: 405, title: "Method Not Allowed", msg: "Only GET and HEAD requests are supported."},
+	} {
+		raw, err := r.RenderError(ErrorPageData{
+			StatusCode: tc.code,
+			Title:      tc.title,
+			Message:    tc.msg,
+			Nav:        NavMeta{ControllerVersion: "v1.0.0", SolverVersion: "v1.0.0"},
+		})
+		if err != nil {
+			t.Fatalf("RenderError(%d) error: %v", tc.code, err)
+		}
+		html := string(raw)
+		assertSafeRenderedHTML(t, html)
+
+		for _, want := range []string{fmt.Sprintf("%d", tc.code), tc.title, tc.msg, `href="/"`, "--bg: #0f0f23"} {
+			if !strings.Contains(html, want) {
+				t.Errorf("error(%d) HTML missing %q", tc.code, want)
+			}
+		}
+	}
+}
+
+func TestRenderYear_EscapesXSSPayloads(t *testing.T) {
+	r := DefaultRenderer()
+	xss := `<script>alert(1)</script>`
+	escaped := `&lt;script&gt;alert(1)&lt;/script&gt;`
+
+	yv := YearView{
+		Year:       2015,
+		DaysInYear: 1,
+		MaxStars:   50,
+		RuntimeStats: RuntimeStatsView{
+			TotalDisplay:   "—",
+			SlowestDisplay: "—",
+			AverageDisplay: "—",
+			MedianDisplay:  "—",
+		},
+		Days: []DayView{
+			{
+				Day: 1,
+				Part1: PartView{
+					Part:            1,
+					Status:          PartStatusSolved,
+					DurationUs:      testInt64Ptr(100),
+					DurationDisplay: "100µs",
+					Tier:            RuntimeTierFast,
+					BuildVersion:    xss,
+				},
+				Part2: PartView{
+					Part:            2,
+					Status:          PartStatusStuck,
+					FailureReason:   xss,
+					DurationDisplay: "—",
+				},
+			},
+		},
+	}
+
+	raw, err := r.RenderYear(yv, NavMeta{ControllerVersion: xss, SolverVersion: xss})
+	if err != nil {
+		t.Fatalf("RenderYear XSS test error: %v", err)
+	}
+	html := string(raw)
+	assertSafeRenderedHTML(t, html)
+	if !strings.Contains(html, escaped) {
+		t.Fatalf("expected escaped XSS payload %q in year HTML", escaped)
+	}
+
+	ovRaw, err := r.RenderOverview(SummaryView{
+		ControllerBuildVersion: xss,
+		Pipeline: PipelineView{
+			Solver: SolverView{Status: "healthy", BuildVersion: xss},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RenderOverview XSS test error: %v", err)
+	}
+	ovHTML := string(ovRaw)
+	assertSafeRenderedHTML(t, ovHTML)
+	if !strings.Contains(ovHTML, escaped) {
+		t.Fatalf("expected escaped XSS payload %q in overview HTML", escaped)
+	}
+}
+
+func TestRenderer_ConcurrentRenderRace(t *testing.T) {
+	r := DefaultRenderer()
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := r.RenderOverview(SummaryView{}); err != nil {
+				t.Errorf("concurrent RenderOverview error: %v", err)
+			}
+			if _, err := r.RenderYear(YearView{Year: 2015, DaysInYear: 1, MaxStars: 50}, NavMeta{}); err != nil {
+				t.Errorf("concurrent RenderYear error: %v", err)
+			}
+			if _, err := r.RenderError(ErrorPageData{StatusCode: 404, Title: "Not Found"}); err != nil {
+				t.Errorf("concurrent RenderError error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+}

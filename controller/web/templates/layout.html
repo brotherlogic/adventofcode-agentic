@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{.Title}}</title>
+  <style>{{.CSS}}</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/">Advent of Code Agentic</a>
+      <div class="topbar-meta">
+        <span>Controller: <span class="build-version">{{versionOrDash .ControllerVersion}}</span></span>
+        <span>Solver: <span class="build-version">{{versionOrDash .SolverVersion}}</span></span>
+      </div>
+    </div>
+  </header>
+  <main class="container">
+    {{block "content" .}}{{end}}
+  </main>
+  <footer class="footer">
+    <span>Read-only AoC Progress &amp; Runtime Dashboard</span>
+  </footer>
+</body>
+</html>

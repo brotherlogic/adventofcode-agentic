@@ -1,0 +1,126 @@
+{{define "partCell"}}
+<div class="part-cell">
+  <div class="part-top">
+    <span class="badge badge-status-{{safeClass .Status}}">{{statusLabel .Status}}</span>
+    {{if and (eq .Status "active") .Phase}}
+    <span class="badge badge-phase">{{phaseLabel .Phase}}</span>
+    {{end}}
+    {{if gt .IssueID 0}}
+      {{if .IssueURL}}
+      <a class="mono-link issue-id" href="{{.IssueURL}}">#{{.IssueID}}</a>
+      {{else}}
+      <span class="issue-id">#{{.IssueID}}</span>
+      {{end}}
+    {{end}}
+  </div>
+
+  {{if and (eq .Status "stuck") .FailureReason}}
+  <div class="failure-reason">{{.FailureReason}}</div>
+  {{end}}
+
+  <div class="part-runtime">
+    <span class="runtime-value{{if hasDuration .DurationUs}} tier-{{safeClass .Tier}}{{else}} muted{{end}}">{{.DurationDisplay}}</span>
+    {{if hasDuration .DurationUs}}
+    <div class="bar-track">
+      <div class="bar-fill tier-{{safeClass .Tier}}" style="width: {{pctCSS .BarPct}};"></div>
+    </div>
+    {{end}}
+  </div>
+
+  {{if or .BuildVersion (gt .SolvedAtUnix 0) .SourceURL}}
+  <div class="part-meta">
+    {{if .BuildVersion}}
+    <span class="build-version">{{.BuildVersion}}</span>
+    {{end}}
+    {{if gt .SolvedAtUnix 0}}
+    <time datetime="{{formatUnixISO .SolvedAtUnix}}">{{formatUnixUTC .SolvedAtUnix}}</time>
+    {{end}}
+    {{if .SourceURL}}
+    <a class="source-link" href="{{.SourceURL}}">source</a>
+    {{end}}
+  </div>
+  {{end}}
+</div>
+{{end}}
+
+{{define "content"}}
+<section class="card" aria-labelledby="year-heading">
+  <div class="year-nav">
+    <div>
+      <a href="/">← Back to Overview</a>
+      <h1 id="year-heading" class="section-title" style="margin-top: 0.4rem; margin-bottom: 0;">Advent of Code {{.Year.Year}}</h1>
+    </div>
+    <div class="year-nav-links">
+      {{if .Year.PrevYear}}
+      <a class="nav-btn" href="/years/{{derefInt32 .Year.PrevYear}}">← {{derefInt32 .Year.PrevYear}}</a>
+      {{else}}
+      <span class="nav-btn nav-btn-disabled" aria-disabled="true">← Prev</span>
+      {{end}}
+      {{if .Year.NextYear}}
+      <a class="nav-btn" href="/years/{{derefInt32 .Year.NextYear}}">{{derefInt32 .Year.NextYear}} →</a>
+      {{else}}
+      <span class="nav-btn nav-btn-disabled" aria-disabled="true">Next →</span>
+      {{end}}
+    </div>
+  </div>
+
+  <div class="summary-stats">
+    <div class="stat-block">
+      <span class="stat-label">Stars Earned</span>
+      <span class="stat-value mono"><span class="star-gold">*</span> {{.Year.StarsEarned}} / {{.Year.MaxStars}}</span>
+    </div>
+    <div class="stat-block">
+      <span class="stat-label">Completion</span>
+      <span class="stat-value mono">{{formatPct .Year.CompletionPct}}</span>
+    </div>
+    <div class="stat-block">
+      <span class="stat-label">Stuck Parts</span>
+      <span class="stat-value mono">{{.Year.StuckCount}}</span>
+    </div>
+  </div>
+  <div class="progress-track">
+    <div class="progress-fill" style="width: {{pctCSS .Year.CompletionPct}};"></div>
+  </div>
+
+  <div class="stat-pills">
+    <div class="stat-pill">
+      <span class="stat-pill-label">Total</span>
+      <span class="runtime-value">{{.Year.RuntimeStats.TotalDisplay}}</span>
+    </div>
+    <div class="stat-pill">
+      <span class="stat-pill-label">Slowest</span>
+      <span class="runtime-value">{{.Year.RuntimeStats.SlowestDisplay}}</span>
+    </div>
+    <div class="stat-pill">
+      <span class="stat-pill-label">Average</span>
+      <span class="runtime-value">{{.Year.RuntimeStats.AverageDisplay}}</span>
+    </div>
+    <div class="stat-pill">
+      <span class="stat-pill-label">Median</span>
+      <span class="runtime-value">{{.Year.RuntimeStats.MedianDisplay}}</span>
+    </div>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="days-heading">
+  <h2 id="days-heading" class="section-title">Day-by-Day Progress ({{.Year.DaysInYear}} Days)</h2>
+  <table class="days-table">
+    <thead>
+      <tr>
+        <th scope="col">Day</th>
+        <th scope="col">Part 1</th>
+        <th scope="col">Part 2</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Year.Days}}
+      <tr>
+        <td class="day-col mono">Day {{.Day}}</td>
+        <td class="part-col" data-label="Part 1">{{template "partCell" .Part1}}</td>
+        <td class="part-col" data-label="Part 2">{{template "partCell" .Part2}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}

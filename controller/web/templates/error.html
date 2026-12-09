@@ -1,0 +1,8 @@
+{{define "content"}}
+<section class="card error-card" aria-labelledby="error-heading">
+  <div class="error-code mono">{{.StatusCode}}</div>
+  <h1 id="error-heading" class="section-title" style="margin-bottom: 0;">{{.ErrorTitle}}</h1>
+  <p class="muted" style="margin: 0;">{{.Message}}</p>
+  <a class="nav-btn" href="/">← Back to Overview</a>
+</section>
+{{end}}
