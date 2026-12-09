@@ -5,7 +5,31 @@ package web
 import (
 	"fmt"
 	"slices"
+	"time"
+	_ "time/tzdata" // Embed tzdata so America/Los_Angeles resolves in distroless/scratch images.
 )
+
+const pacificTimeLayout = "2006-01-02 15:04:05 MST"
+
+var pacificLoc = mustLoadPacificLocation()
+
+func mustLoadPacificLocation() *time.Location {
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		panic(fmt.Sprintf("web: failed to load America/Los_Angeles timezone: %v", err))
+	}
+	return loc
+}
+
+// FormatUnixPacific formats a Unix epoch timestamp in US Pacific Time
+// (America/Los_Angeles) using the 24-hour "YYYY-MM-DD HH:MM:SS PST|PDT" layout.
+// Non-positive timestamps return "—".
+func FormatUnixPacific(unixSec int64) string {
+	if unixSec <= 0 {
+		return "—"
+	}
+	return time.Unix(unixSec, 0).In(pacificLoc).Format(pacificTimeLayout)
+}
 
 // Auto-claim build version identifiers stored by the reconciler.
 const (
