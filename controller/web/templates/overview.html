@@ -1,0 +1,126 @@
+{{define "content"}}
+<section class="card" aria-labelledby="overall-heading">
+  <h1 id="overall-heading" class="section-title">Overall Progress</h1>
+  <div class="summary-stats">
+    <div class="stat-block">
+      <span class="stat-label">Stars Earned</span>
+      <span class="stat-value mono"><span class="star-gold">*</span> {{.Summary.Overall.StarsEarned}} / {{.Summary.Overall.MaxStars}}</span>
+    </div>
+    <div class="stat-block">
+      <span class="stat-label">Completion</span>
+      <span class="stat-value mono">{{formatPct .Summary.Overall.CompletionPct}}</span>
+    </div>
+    <div class="stat-block">
+      <span class="stat-label">Aggregate Runtime</span>
+      <span class="stat-value mono">{{.Summary.Overall.TotalRuntimeDisplay}}</span>
+    </div>
+    <div class="stat-block">
+      <span class="stat-label">Timed Solutions</span>
+      <span class="stat-value mono">{{.Summary.Overall.CountedSolutions}}</span>
+    </div>
+  </div>
+  <div class="progress-track" aria-label="Overall star completion">
+    <div class="progress-fill" style="width: {{pctCSS .Summary.Overall.CompletionPct}};"></div>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="pipeline-heading">
+  <h2 id="pipeline-heading" class="section-title">Live Pipeline Status</h2>
+  <div class="pipeline-grid">
+    <div class="pipeline-item">
+      <span class="stat-label">Active Puzzle</span>
+      {{if .Summary.Pipeline.ActiveIssue.HasActive}}
+      <div class="pipeline-row">
+        <strong class="mono">{{.Summary.Pipeline.ActiveIssue.Year}} Day {{.Summary.Pipeline.ActiveIssue.Day}} Part {{.Summary.Pipeline.ActiveIssue.Part}}</strong>
+        <span class="badge badge-phase">{{phaseLabel .Summary.Pipeline.ActiveIssue.Phase}}</span>
+        {{if .Summary.Pipeline.ActiveIssue.IssueURL}}
+        <a class="mono-link issue-id" href="{{.Summary.Pipeline.ActiveIssue.IssueURL}}">#{{.Summary.Pipeline.ActiveIssue.IssueID}}</a>
+        {{else if gt .Summary.Pipeline.ActiveIssue.IssueID 0}}
+        <span class="issue-id">#{{.Summary.Pipeline.ActiveIssue.IssueID}}</span>
+        {{end}}
+      </div>
+      <div class="pipeline-row muted">
+        <span>Age: <span class="mono">{{formatAge .Summary.Pipeline.ActiveIssue.AgeSeconds}}</span></span>
+        <span>WA retries: <span class="mono">{{.Summary.Pipeline.ActiveIssue.WrongAnswerRetries}}/{{.Summary.Pipeline.ActiveIssue.MaxWrongAnswerRetries}}</span></span>
+        <span>Runtime retries: <span class="mono">{{.Summary.Pipeline.ActiveIssue.RuntimeRetries}}/{{.Summary.Pipeline.ActiveIssue.MaxRuntimeRetries}}</span></span>
+      </div>
+      {{else}}
+      <div class="pipeline-row">
+        <span class="badge">Idle</span>
+        <span class="muted">No active puzzle issue</span>
+      </div>
+      {{end}}
+      {{if or .Summary.Pipeline.DryRunSubmit (gt .Summary.Pipeline.NextSubmitAllowedUnix 0)}}
+      <div class="pipeline-row">
+        {{if .Summary.Pipeline.DryRunSubmit}}
+        <span class="badge badge-warn">Dry-Run</span>
+        {{end}}
+        {{if gt .Summary.Pipeline.NextSubmitAllowedUnix 0}}
+        <span class="badge badge-warn">Cooldown until <time datetime="{{formatUnixISO .Summary.Pipeline.NextSubmitAllowedUnix}}">{{formatUnixUTC .Summary.Pipeline.NextSubmitAllowedUnix}}</time></span>
+        {{end}}
+      </div>
+      {{end}}
+    </div>
+
+    <div class="pipeline-item">
+      <span class="stat-label">Components &amp; Sync</span>
+      <div class="pipeline-row">
+        <span>Super Solver:</span>
+        <span class="badge badge-solver-{{safeClass .Summary.Pipeline.Solver.Status}}">{{solverStatusLabel .Summary.Pipeline.Solver.Status}}</span>
+        <span class="build-version muted">{{versionOrDash .Summary.Pipeline.Solver.BuildVersion}}</span>
+      </div>
+      <div class="pipeline-row">
+        <span>Controller:</span>
+        <span class="build-version">{{versionOrDash .Summary.ControllerBuildVersion}}</span>
+      </div>
+      <div class="pipeline-row">
+        <span>AoC Session:</span>
+        <span class="badge badge-session-{{safeClass .Summary.Pipeline.Session.State}}">{{sessionLabel .Summary.Pipeline.Session.State}}</span>
+        {{if gt .Summary.Pipeline.Session.AlertIssueID 0}}
+          {{if .Summary.Pipeline.Session.AlertIssueURL}}
+          <a class="mono-link issue-id" href="{{.Summary.Pipeline.Session.AlertIssueURL}}">#{{.Summary.Pipeline.Session.AlertIssueID}}</a>
+          {{else}}
+          <span class="issue-id">#{{.Summary.Pipeline.Session.AlertIssueID}}</span>
+          {{end}}
+        {{end}}
+      </div>
+      <div class="pipeline-row muted">
+        <span>Stuck: <strong class="mono">{{.Summary.Pipeline.StuckCount}}</strong></span>
+        <span>Last sync:
+          {{if gt .Summary.Pipeline.LastSyncedUnix 0}}
+          <time datetime="{{formatUnixISO .Summary.Pipeline.LastSyncedUnix}}">{{formatUnixUTC .Summary.Pipeline.LastSyncedUnix}}</time>
+          {{else}}
+          <span class="mono">—</span>
+          {{end}}
+        </span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="years-heading">
+  <h2 id="years-heading" class="section-title">Year-by-Year Breakdown</h2>
+  <div class="years-grid">
+    {{range .Summary.Years}}
+    <a class="year-card" href="{{.URL}}">
+      <div class="year-card-head">
+        <span class="year-title mono">{{.Year}}</span>
+        <span class="mono"><span class="star-gold">*</span> {{.StarsEarned}} / {{.MaxStars}}</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill{{if eq .StarsEarned .MaxStars}} progress-fill-gold{{end}}" style="width: {{pctCSS .CompletionPct}};"></div>
+      </div>
+      <div class="year-card-head muted">
+        <span class="mono">{{formatPct .CompletionPct}}</span>
+        <span class="runtime-value">{{.TotalRuntimeDisplay}}</span>
+      </div>
+      <div class="year-counts">
+        <span>{{.SolvedCount}} solved</span>
+        <span>{{.StuckCount}} stuck</span>
+        <span>{{.ActiveCount}} active</span>
+      </div>
+    </a>
+    {{end}}
+  </div>
+</section>
+{{end}}
