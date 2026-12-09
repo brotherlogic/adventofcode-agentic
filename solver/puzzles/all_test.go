@@ -2578,3 +2578,40 @@ func TestAllRegisters2017Day24Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "19")
 	}
 }
+
+func TestAllRegisters2017Day25Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2017, Day: 25, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2017, 25, 1)")
+	}
+
+	sample := "" +
+		"Begin in state A.\n" +
+		"Perform a diagnostic checksum after 6 steps.\n\n" +
+		"In state A:\n" +
+		"  If the current value is 0:\n" +
+		"    - Write the value 1.\n" +
+		"    - Move one slot to the right.\n" +
+		"    - Continue with state B.\n" +
+		"  If the current value is 1:\n" +
+		"    - Write the value 0.\n" +
+		"    - Move one slot to the left.\n" +
+		"    - Continue with state B.\n\n" +
+		"In state B:\n" +
+		"  If the current value is 0:\n" +
+		"    - Write the value 1.\n" +
+		"    - Move one slot to the left.\n" +
+		"    - Continue with state A.\n" +
+		"  If the current value is 1:\n" +
+		"    - Write the value 1.\n" +
+		"    - Move one slot to the right.\n" +
+		"    - Continue with state A.\n"
+
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "3" {
+		t.Fatalf("got %q, want %q", got, "3")
+	}
+}
