@@ -13,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2018, 4, 1, solveDay04Part1)
+	registry.Register(2018, 4, 2, solveDay04Part2)
 }
 
 type day04EventKind int
@@ -227,17 +228,21 @@ func buildDay04SleepStats(ctx context.Context, records []day04Record) (map[int]*
 	return stats, nil
 }
 
-func solveDay04Part1(ctx context.Context, input string) (string, error) {
+func loadDay04SleepStats(ctx context.Context, input string) (map[int]*day04GuardSleep, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return nil, err
 	}
 
 	records, err := parseDay04Records(ctx, input)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	stats, err := buildDay04SleepStats(ctx, records)
+	return buildDay04SleepStats(ctx, records)
+}
+
+func solveDay04Part1(ctx context.Context, input string) (string, error) {
+	stats, err := loadDay04SleepStats(ctx, input)
 	if err != nil {
 		return "", err
 	}
@@ -263,6 +268,33 @@ func solveDay04Part1(ctx context.Context, input string) (string, error) {
 			bestMinuteCount = bestStat.minutes[m]
 			bestMinute = m
 		}
+	}
+
+	return strconv.Itoa(bestGuard * bestMinute), nil
+}
+
+func solveDay04Part2(ctx context.Context, input string) (string, error) {
+	stats, err := loadDay04SleepStats(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	bestGuard := 0
+	bestMinute := 0
+	bestCount := 0
+	for guardID, stat := range stats {
+		for m := 0; m < 60; m++ {
+			count := stat.minutes[m]
+			if count > bestCount || (count == bestCount && count > 0 && (guardID < bestGuard || (guardID == bestGuard && m < bestMinute))) {
+				bestGuard = guardID
+				bestMinute = m
+				bestCount = count
+			}
+		}
+	}
+
+	if bestCount == 0 {
+		return "", fmt.Errorf("y2018 day04 part2: no sleep records found")
 	}
 
 	return strconv.Itoa(bestGuard * bestMinute), nil
