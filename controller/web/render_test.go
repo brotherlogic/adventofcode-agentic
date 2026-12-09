@@ -181,12 +181,18 @@ func TestRenderOverview_ActiveAndPopulated(t *testing.T) {
 		"12 / 24",
 		"4.0ms",
 		"<time",
-		"UTC",
+		"2025-12-08 05:28:20 PST",
+		"2025-12-08 05:22:00 PST",
+		`datetime="2025-12-08T13:28:20Z"`,
+		`datetime="2025-12-08T13:22:00Z"`,
 	}
 	for _, want := range checks {
 		if !strings.Contains(html, want) {
 			t.Errorf("overview HTML missing %q", want)
 		}
+	}
+	if strings.Contains(html, "UTC") {
+		t.Errorf("overview HTML must not contain visible UTC")
 	}
 
 	idx2015 := strings.Index(html, `href="/years/2015"`)
@@ -240,6 +246,12 @@ func TestRenderOverview_IdleColdStart(t *testing.T) {
 		if !strings.Contains(html, want) {
 			t.Errorf("cold-start overview HTML missing %q", want)
 		}
+	}
+	if strings.Contains(html, "Cooldown") {
+		t.Errorf("cold-start overview HTML should omit cooldown badge")
+	}
+	if strings.Contains(html, "UTC") {
+		t.Errorf("cold-start overview HTML must not contain visible UTC")
 	}
 }
 
@@ -391,11 +403,15 @@ func TestRenderYear_2015And2025Boundaries(t *testing.T) {
 			"tier-slow",
 			"https://github.com/brotherlogic/adventofcode-agentic/blob/main/solver/puzzles/y2015/day01.go",
 			"<time",
+			"2025-12-05 21:46:40 PST",
 			"Z\"",
 		} {
 			if !strings.Contains(html, want) {
 				t.Errorf("2015 HTML missing %q", want)
 			}
+		}
+		if strings.Contains(html, "UTC") {
+			t.Errorf("2015 year HTML must not contain visible UTC")
 		}
 	})
 
@@ -450,6 +466,9 @@ func TestRenderYear_2015And2025Boundaries(t *testing.T) {
 		if !strings.Contains(html, "0 / 24") {
 			t.Errorf("2025 HTML missing 0 / 24 max stars")
 		}
+		if strings.Contains(html, "UTC") {
+			t.Errorf("2025 year HTML must not contain visible UTC")
+		}
 	})
 }
 
@@ -479,6 +498,9 @@ func TestRenderError_404And405(t *testing.T) {
 			if !strings.Contains(html, want) {
 				t.Errorf("error(%d) HTML missing %q", tc.code, want)
 			}
+		}
+		if strings.Contains(html, "UTC") {
+			t.Errorf("error(%d) HTML must not contain visible UTC", tc.code)
 		}
 	}
 }
@@ -542,6 +564,85 @@ func TestRenderYear_EscapesXSSPayloads(t *testing.T) {
 	assertSafeRenderedHTML(t, ovHTML)
 	if !strings.Contains(ovHTML, escaped) {
 		t.Fatalf("expected escaped XSS payload %q in overview HTML", escaped)
+	}
+}
+
+func TestRenderOverviewAndYear_SummerPDT(t *testing.T) {
+	r := DefaultRenderer()
+
+	const (
+		lastSyncedSummer = int64(1783545453) // 2026-07-08 21:17:33 UTC -> 2026-07-08 14:17:33 PDT
+		cooldownSummer   = int64(1783545753) // 2026-07-08 21:22:33 UTC -> 2026-07-08 14:22:33 PDT
+	)
+
+	ovRaw, err := r.RenderOverview(SummaryView{
+		ControllerBuildVersion: "v2.3.4",
+		Pipeline: PipelineView{
+			Solver:                SolverView{Status: "healthy", BuildVersion: "v1.2.3"},
+			Session:               SessionView{State: "valid"},
+			NextSubmitAllowedUnix: cooldownSummer,
+			LastSyncedUnix:        lastSyncedSummer,
+		},
+	})
+	if err != nil {
+		t.Fatalf("RenderOverview() summer PDT error: %v", err)
+	}
+	ovHTML := string(ovRaw)
+	assertSafeRenderedHTML(t, ovHTML)
+	for _, want := range []string{
+		"2026-07-08 14:22:33 PDT",
+		`datetime="2026-07-08T21:22:33Z"`,
+		"2026-07-08 14:17:33 PDT",
+		`datetime="2026-07-08T21:17:33Z"`,
+	} {
+		if !strings.Contains(ovHTML, want) {
+			t.Errorf("summer overview HTML missing %q", want)
+		}
+	}
+	if strings.Contains(ovHTML, "UTC") {
+		t.Errorf("summer overview HTML must not contain visible UTC")
+	}
+
+	yrRaw, err := r.RenderYear(YearView{
+		Year:       2025,
+		DaysInYear: 1,
+		MaxStars:   2,
+		RuntimeStats: RuntimeStatsView{
+			TotalDisplay:   "—",
+			SlowestDisplay: "—",
+			AverageDisplay: "—",
+			MedianDisplay:  "—",
+		},
+		Days: []DayView{
+			{
+				Day: 1,
+				Part1: PartView{
+					Part:            1,
+					Status:          PartStatusSolved,
+					DurationUs:      testInt64Ptr(150),
+					DurationDisplay: "150µs",
+					Tier:            RuntimeTierFast,
+					SolvedAtUnix:    lastSyncedSummer,
+				},
+				Part2: PartView{Part: 2, Status: PartStatusUnsolved, DurationDisplay: "—"},
+			},
+		},
+	}, NavMeta{ControllerVersion: "v2.3.4", SolverVersion: "v1.2.3"})
+	if err != nil {
+		t.Fatalf("RenderYear() summer PDT error: %v", err)
+	}
+	yrHTML := string(yrRaw)
+	assertSafeRenderedHTML(t, yrHTML)
+	for _, want := range []string{
+		"2026-07-08 14:17:33 PDT",
+		`datetime="2026-07-08T21:17:33Z"`,
+	} {
+		if !strings.Contains(yrHTML, want) {
+			t.Errorf("summer year HTML missing %q", want)
+		}
+	}
+	if strings.Contains(yrHTML, "UTC") {
+		t.Errorf("summer year HTML must not contain visible UTC")
 	}
 }
 

@@ -56,7 +56,7 @@
         <span class="badge badge-warn">Dry-Run</span>
         {{end}}
         {{if gt .Summary.Pipeline.NextSubmitAllowedUnix 0}}
-        <span class="badge badge-warn">Cooldown until <time datetime="{{formatUnixISO .Summary.Pipeline.NextSubmitAllowedUnix}}">{{formatUnixUTC .Summary.Pipeline.NextSubmitAllowedUnix}}</time></span>
+        <span class="badge badge-warn">Cooldown until <time datetime="{{formatUnixISO .Summary.Pipeline.NextSubmitAllowedUnix}}">{{formatUnixPacific .Summary.Pipeline.NextSubmitAllowedUnix}}</time></span>
         {{end}}
       </div>
       {{end}}
@@ -88,7 +88,7 @@
         <span>Stuck: <strong class="mono">{{.Summary.Pipeline.StuckCount}}</strong></span>
         <span>Last sync:
           {{if gt .Summary.Pipeline.LastSyncedUnix 0}}
-          <time datetime="{{formatUnixISO .Summary.Pipeline.LastSyncedUnix}}">{{formatUnixUTC .Summary.Pipeline.LastSyncedUnix}}</time>
+          <time datetime="{{formatUnixISO .Summary.Pipeline.LastSyncedUnix}}">{{formatUnixPacific .Summary.Pipeline.LastSyncedUnix}}</time>
           {{else}}
           <span class="mono">—</span>
           {{end}}
