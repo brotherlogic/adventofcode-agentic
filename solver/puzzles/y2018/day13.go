@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2018, 13, 1, solveDay13Part1)
+	registry.Register(2018, 13, 2, solveDay13Part2)
 }
 
 type day13Dir uint8
@@ -33,6 +34,7 @@ type day13Cart struct {
 	y        int
 	dir      day13Dir
 	nextTurn uint8 // 0=left, 1=straight, 2=right
+	removed  bool
 }
 
 type day13Map struct {
@@ -151,6 +153,25 @@ func nextDay13CartState(cart day13Cart, tile byte) (day13Dir, uint8, error) {
 	return 0, 0, fmt.Errorf("y2018 day13: cart ran off track onto %q at (%d,%d)", tile, cart.x, cart.y)
 }
 
+func sortDay13Carts(carts []day13Cart) {
+	slices.SortFunc(carts, func(a, b day13Cart) int {
+		if c := cmp.Compare(a.y, b.y); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.x, b.x)
+	})
+}
+
+func moveDay13Cart(grid [][]byte, c *day13Cart) (day13Pos, error) {
+	dx, dy := c.dir.delta()
+	nx, ny := c.x+dx, c.y+dy
+	if ny < 0 || ny >= len(grid) || nx < 0 || nx >= len(grid[ny]) {
+		return day13Pos{}, fmt.Errorf("y2018 day13: cart moved out of bounds to (%d,%d)", nx, ny)
+	}
+	c.x, c.y = nx, ny
+	return day13Pos{x: nx, y: ny}, nil
+}
+
 func solveDay13Part1(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -171,36 +192,98 @@ func solveDay13Part1(ctx context.Context, input string) (string, error) {
 			return "", err
 		}
 
-		slices.SortFunc(parsed.carts, func(a, b day13Cart) int {
-			if c := cmp.Compare(a.y, b.y); c != 0 {
-				return c
-			}
-			return cmp.Compare(a.x, b.x)
-		})
+		sortDay13Carts(parsed.carts)
 
 		for i := range parsed.carts {
 			c := &parsed.carts[i]
 			delete(occupied, day13Pos{x: c.x, y: c.y})
 
-			dx, dy := c.dir.delta()
-			nx, ny := c.x+dx, c.y+dy
-			if ny < 0 || ny >= len(parsed.grid) || nx < 0 || nx >= len(parsed.grid[ny]) {
-				return "", fmt.Errorf("y2018 day13: cart moved out of bounds to (%d,%d)", nx, ny)
+			nextPos, err := moveDay13Cart(parsed.grid, c)
+			if err != nil {
+				return "", err
 			}
 
-			c.x, c.y = nx, ny
-			nextPos := day13Pos{x: nx, y: ny}
 			if _, crashed := occupied[nextPos]; crashed {
-				return fmt.Sprintf("%d,%d", nx, ny), nil
+				return fmt.Sprintf("%d,%d", nextPos.x, nextPos.y), nil
 			}
 			occupied[nextPos] = struct{}{}
 
-			nextDir, nextTurn, err := nextDay13CartState(*c, parsed.grid[ny][nx])
+			nextDir, nextTurn, err := nextDay13CartState(*c, parsed.grid[nextPos.y][nextPos.x])
 			if err != nil {
 				return "", err
 			}
 			c.dir = nextDir
 			c.nextTurn = nextTurn
+		}
+	}
+}
+
+func solveDay13Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	parsed, err := parseDay13Input(input)
+	if err != nil {
+		return "", err
+	}
+
+	if len(parsed.carts)%2 == 0 {
+		return "", fmt.Errorf("y2018 day13: need an odd number of carts so one remains, got %d", len(parsed.carts))
+	}
+
+	carts := parsed.carts
+	occupied := make(map[day13Pos]int, len(carts))
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+
+		sortDay13Carts(carts)
+		clear(occupied)
+		for i := range carts {
+			occupied[day13Pos{x: carts[i].x, y: carts[i].y}] = i
+		}
+
+		for i := range carts {
+			c := &carts[i]
+			if c.removed {
+				continue
+			}
+
+			delete(occupied, day13Pos{x: c.x, y: c.y})
+
+			nextPos, err := moveDay13Cart(parsed.grid, c)
+			if err != nil {
+				return "", err
+			}
+
+			if otherIdx, crashed := occupied[nextPos]; crashed {
+				c.removed = true
+				carts[otherIdx].removed = true
+				delete(occupied, nextPos)
+				continue
+			}
+			occupied[nextPos] = i
+
+			nextDir, nextTurn, err := nextDay13CartState(*c, parsed.grid[nextPos.y][nextPos.x])
+			if err != nil {
+				return "", err
+			}
+			c.dir = nextDir
+			c.nextTurn = nextTurn
+		}
+
+		carts = slices.DeleteFunc(carts, func(c day13Cart) bool {
+			return c.removed
+		})
+
+		if len(carts) == 1 {
+			return fmt.Sprintf("%d,%d", carts[0].x, carts[0].y), nil
+		}
+		if len(carts) == 0 {
+			return "", fmt.Errorf("y2018 day13: all carts crashed with none remaining")
 		}
 	}
 }
