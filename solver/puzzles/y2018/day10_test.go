@@ -434,3 +434,113 @@ func TestDay10Part1ContextCanceled(t *testing.T) {
 		t.Fatalf("got err %v, want context.Canceled", err)
 	}
 }
+
+func TestDay10Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2018, Day: 10, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 10, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay10Part2Sample(t *testing.T) {
+	got, err := solveDay10Part2(context.Background(), day10SampleInput)
+	if err != nil {
+		t.Fatalf("solveDay10Part2 failed: %v", err)
+	}
+	if got != "3" {
+		t.Fatalf("got %q, want %q", got, "3")
+	}
+}
+
+func TestDay10Part2SyntheticTimes(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "already_aligned_at_zero",
+			input: buildDay10InputFromWord(t, "AZ", 0, 10, 20, true, false),
+			want:  "0",
+		},
+		{
+			name:  "typical_time_with_duplicate",
+			input: buildDay10InputFromWord(t, "ABCEFGHJ", 10420, 120, 80, false, true),
+			want:  "10420",
+		},
+		{
+			name:  "large_time_negative_origin",
+			input: buildDay10InputFromWord(t, "XER", 50000, -50, -30, false, false),
+			want:  "50000",
+		},
+		{
+			name:  "single_point",
+			input: "position=<5, -3> velocity=<1, 2>\n",
+			want:  "0",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay10Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("solveDay10Part2 failed: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay10Part2Errors(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty",
+			input: "",
+		},
+		{
+			name:  "whitespace_only",
+			input: "   \n\t\n  ",
+		},
+		{
+			name:  "malformed_line",
+			input: "position=<1, 2> velocity=bad\n",
+		},
+		{
+			name:  "position_out_of_bounds",
+			input: "position=<1000000000001, 0> velocity=<1, 1>\n",
+		},
+		{
+			name:  "velocity_out_of_bounds",
+			input: "position=<0, 0> velocity=<1000000001, 0>\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay10Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestDay10Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay10Part2(ctx, day10SampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err %v, want context.Canceled", err)
+	}
+}
