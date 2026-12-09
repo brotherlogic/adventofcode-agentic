@@ -183,3 +183,148 @@ func TestDay11Part1Errors(t *testing.T) {
 		}
 	})
 }
+
+func TestDay11Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2018, Day: 11, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 11, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func sumSquarePower(x, y, size int, serial int64) int {
+	sum := 0
+	for dy := 0; dy < size; dy++ {
+		for dx := 0; dx < size; dx++ {
+			sum += day11PowerLevel(x+dx, y+dy, serial)
+		}
+	}
+	return sum
+}
+
+func TestDay11Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 11, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 11, 2) to be registered")
+	}
+
+	tests := []struct {
+		name      string
+		input     string
+		want      string
+		wantX     int
+		wantY     int
+		wantSize  int
+		serial    int64
+		wantPower int
+	}{
+		{
+			name:      "serial_18",
+			input:     "18",
+			want:      "90,269,16",
+			wantX:     90,
+			wantY:     269,
+			wantSize:  16,
+			serial:    18,
+			wantPower: 113,
+		},
+		{
+			name:      "serial_42",
+			input:     "42",
+			want:      "232,251,12",
+			wantX:     232,
+			wantY:     251,
+			wantSize:  12,
+			serial:    42,
+			wantPower: 119,
+		},
+		{
+			name:      "serial_18_crlf_whitespace",
+			input:     "\r\n  18 \n",
+			want:      "90,269,16",
+			wantX:     90,
+			wantY:     269,
+			wantSize:  16,
+			serial:    18,
+			wantPower: 113,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if power := sumSquarePower(tc.wantX, tc.wantY, tc.wantSize, tc.serial); power != tc.wantPower {
+				t.Fatalf("sumSquarePower(%d, %d, %d, %d) = %d, want %d", tc.wantX, tc.wantY, tc.wantSize, tc.serial, power, tc.wantPower)
+			}
+		})
+	}
+
+	t.Run("edge_sizes_match_direct_sum", func(t *testing.T) {
+		sat, err := buildDay11PrefixSums(context.Background(), 18)
+		if err != nil {
+			t.Fatalf("unexpected error building prefix sums: %v", err)
+		}
+
+		for _, size := range []int{1, day11GridSize} {
+			gotX, gotY, gotPower := bestDay11Square(&sat, size)
+			wantPower := sumSquarePower(gotX, gotY, size, 18)
+			if gotPower != wantPower {
+				t.Fatalf("size %d: bestDay11Square power = %d, direct sumSquarePower = %d", size, gotPower, wantPower)
+			}
+			limit := day11GridSize - size + 1
+			for y := 1; y <= limit; y++ {
+				for x := 1; x <= limit; x++ {
+					if p := sumSquarePower(x, y, size, 18); p > gotPower {
+						t.Fatalf("size %d: (%d,%d) has power %d > best %d", size, x, y, p, gotPower)
+					}
+				}
+			}
+		}
+	})
+}
+
+func TestDay11Part2Errors(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 11, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 11, 2) to be registered")
+	}
+
+	errorCases := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: "   \n"},
+		{name: "non_numeric", input: "abc"},
+		{name: "multi_line", input: "18\n42"},
+		{name: "negative_serial", input: "-1"},
+	}
+
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got nil", tc.input)
+			}
+		})
+	}
+
+	t.Run("canceled_context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := fn(ctx, "18")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	})
+}

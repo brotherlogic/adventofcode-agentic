@@ -17,6 +17,7 @@ const (
 
 func init() {
 	registry.Register(2018, 11, 1, solveDay11Part1)
+	registry.Register(2018, 11, 2, solveDay11Part2)
 }
 
 func parseDay11Input(input string) (int64, error) {
@@ -95,4 +96,38 @@ func solveDay11Part1(ctx context.Context, input string) (string, error) {
 
 	bestX, bestY, _ := bestDay11Square(&sat, day11Part1SquareSize)
 	return fmt.Sprintf("%d,%d", bestX, bestY), nil
+}
+
+func solveDay11Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	serial, err := parseDay11Input(input)
+	if err != nil {
+		return "", err
+	}
+
+	sat, err := buildDay11PrefixSums(ctx, serial)
+	if err != nil {
+		return "", err
+	}
+
+	found := false
+	var bestX, bestY, bestSize, bestPower int
+	for size := 1; size <= day11GridSize; size++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		x, y, power := bestDay11Square(&sat, size)
+		if !found || power > bestPower {
+			bestX = x
+			bestY = y
+			bestSize = size
+			bestPower = power
+			found = true
+		}
+	}
+
+	return fmt.Sprintf("%d,%d,%d", bestX, bestY, bestSize), nil
 }
