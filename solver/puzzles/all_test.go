@@ -2496,3 +2496,53 @@ func TestAllRegisters2017Day23Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "3")
 	}
 }
+
+func TestAllRegisters2017Day23Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2017, Day: 23, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2017, 23, 2)")
+	}
+
+	sample := "" +
+		"set b 4\n" +
+		"set c b\n" +
+		"jnz a 2\n" +
+		"jnz 1 5\n" +
+		"mul b 1\n" +
+		"sub b 0\n" +
+		"set c b\n" +
+		"sub c -6\n" +
+		"set f 1\n" +
+		"set d 2\n" +
+		"set e 2\n" +
+		"set g d\n" +
+		"mul g e\n" +
+		"sub g b\n" +
+		"jnz g 2\n" +
+		"set f 0\n" +
+		"sub e -1\n" +
+		"set g e\n" +
+		"sub g b\n" +
+		"jnz g -8\n" +
+		"sub d -1\n" +
+		"set g d\n" +
+		"sub g b\n" +
+		"jnz g -13\n" +
+		"jnz f 2\n" +
+		"sub h -1\n" +
+		"set g b\n" +
+		"sub g c\n" +
+		"jnz g 2\n" +
+		"jnz 1 3\n" +
+		"sub b -1\n" +
+		"jnz 1 -23\n"
+
+	// b iterates 4..10 inclusive: composites are 4, 6, 8, 9, 10 (5 total).
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "5" {
+		t.Fatalf("got %q, want %q", got, "5")
+	}
+}
