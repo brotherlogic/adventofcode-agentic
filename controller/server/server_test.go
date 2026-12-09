@@ -306,6 +306,7 @@ func TestServer_SolvePuzzleHappyPath(t *testing.T) {
 	fake.SetSolveResponse(0, 0, 1, &pb.SolveResponse{
 		Answer:       "123",
 		DurationMs:   7,
+		DurationUs:   7345,
 		BuildVersion: "v0.1.0",
 	})
 	srv := New(tracker, fake, DefaultSolveTimeout)
@@ -330,6 +331,9 @@ func TestServer_SolvePuzzleHappyPath(t *testing.T) {
 	if resp.GetDurationMs() != 7 {
 		t.Fatalf("DurationMs = %d, want 7", resp.GetDurationMs())
 	}
+	if resp.GetDurationUs() != 7345 {
+		t.Fatalf("DurationUs = %d, want 7345", resp.GetDurationUs())
+	}
 	if resp.GetSolverBuildVersion() != "v0.1.0" {
 		t.Fatalf("SolverBuildVersion = %q, want %q", resp.GetSolverBuildVersion(), "v0.1.0")
 	}
@@ -343,6 +347,40 @@ func TestServer_SolvePuzzleHappyPath(t *testing.T) {
 	}
 	if string(calls[0].GetData()) != "sample input" {
 		t.Fatalf("forwarded data = %q, want %q", string(calls[0].GetData()), "sample input")
+	}
+}
+
+func TestServer_SolvePuzzleForwardsSubMillisecondDurationUs(t *testing.T) {
+	clk := newTestClock(time.Unix(1700000000, 0).UTC())
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, clk.Now)
+	fake := solverclient.NewFakeClient()
+	fake.SetSolveResponse(0, 0, 1, &pb.SolveResponse{
+		Answer:       "42",
+		DurationMs:   0,
+		DurationUs:   142,
+		BuildVersion: "v0.1.0",
+	})
+	srv := New(tracker, fake, DefaultSolveTimeout)
+
+	if _, err := srv.RegisterSolver(context.Background(), &pb.RegisterSolverRequest{
+		BuildVersion: "v0.1.0",
+		Capabilities: []*pb.PuzzleKey{{Year: 0, Day: 0, Part: 1}},
+	}); err != nil {
+		t.Fatalf("RegisterSolver() error = %v", err)
+	}
+
+	resp, err := srv.SolvePuzzle(context.Background(), &pb.SolvePuzzleRequest{
+		Puzzle: &pb.PuzzleKey{Year: 0, Day: 0, Part: 1},
+		Input:  []byte("sub-ms input"),
+	})
+	if err != nil {
+		t.Fatalf("SolvePuzzle() error = %v", err)
+	}
+	if resp.GetDurationMs() != 0 {
+		t.Fatalf("DurationMs = %d, want 0", resp.GetDurationMs())
+	}
+	if resp.GetDurationUs() != 142 {
+		t.Fatalf("DurationUs = %d, want 142", resp.GetDurationUs())
 	}
 }
 
