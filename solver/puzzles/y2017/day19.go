@@ -3,6 +3,7 @@ package y2017
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
@@ -10,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2017, 19, 1, solveDay19Part1)
+	registry.Register(2017, 19, 2, solveDay19Part2)
 }
 
 func solveDay19Part1(ctx context.Context, input string) (string, error) {
@@ -18,6 +20,14 @@ func solveDay19Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 	return letters, nil
+}
+
+func solveDay19Part2(ctx context.Context, input string) (string, error) {
+	_, steps, err := traverseDay19(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Itoa(steps), nil
 }
 
 type day19Dir struct {
