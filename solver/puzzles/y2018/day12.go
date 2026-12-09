@@ -9,10 +9,14 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
-const day12Part1Generations = 20
+const (
+	day12Part1Generations int64 = 20
+	day12Part2Generations int64 = 50000000000
+)
 
 func init() {
 	registry.Register(2018, 12, 1, solveDay12Part1)
+	registry.Register(2018, 12, 2, solveDay12Part2)
 }
 
 type day12Input struct {
@@ -162,9 +166,29 @@ func sumDay12Plants(offset int64, plants []bool) int64 {
 	return sum
 }
 
-func solveDay12Part1(ctx context.Context, input string) (string, error) {
+type day12State struct {
+	gen    int64
+	offset int64
+}
+
+func day12PatternKey(plants []bool) string {
+	b := make([]byte, len(plants))
+	for i, hasPlant := range plants {
+		if hasPlant {
+			b[i] = '#'
+		} else {
+			b[i] = '.'
+		}
+	}
+	return string(b)
+}
+
+func solveDay12ForGenerations(ctx context.Context, input string, generations int64) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if generations < 0 {
+		return "", fmt.Errorf("y2018 day12: negative generations %d", generations)
 	}
 
 	parsed, err := parseDay12Input(input)
@@ -173,12 +197,48 @@ func solveDay12Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	offset, plants := parsed.offset, parsed.plants
-	for gen := 0; gen < day12Part1Generations; gen++ {
+	if generations == 0 || len(plants) == 0 {
+		return strconv.FormatInt(sumDay12Plants(offset, plants), 10), nil
+	}
+
+	seen := map[string]day12State{
+		day12PatternKey(plants): {gen: 0, offset: offset},
+	}
+
+	for gen := int64(1); gen <= generations; gen++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		offset, plants = stepDay12(offset, plants, &parsed.rules)
+		if len(plants) == 0 {
+			return "0", nil
+		}
+
+		key := day12PatternKey(plants)
+		if prev, ok := seen[key]; ok {
+			period := gen - prev.gen
+			offsetDelta := offset - prev.offset
+			remaining := generations - gen
+			offset += (remaining / period) * offsetDelta
+			rem := remaining % period
+			for r := int64(0); r < rem; r++ {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+				offset, plants = stepDay12(offset, plants, &parsed.rules)
+			}
+			break
+		}
+		seen[key] = day12State{gen: gen, offset: offset}
 	}
 
 	return strconv.FormatInt(sumDay12Plants(offset, plants), 10), nil
+}
+
+func solveDay12Part1(ctx context.Context, input string) (string, error) {
+	return solveDay12ForGenerations(ctx, input, day12Part1Generations)
+}
+
+func solveDay12Part2(ctx context.Context, input string) (string, error) {
+	return solveDay12ForGenerations(ctx, input, day12Part2Generations)
 }
