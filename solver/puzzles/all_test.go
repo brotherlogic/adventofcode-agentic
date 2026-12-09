@@ -2858,3 +2858,25 @@ func TestAllRegisters2018Day07Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "CABDFE")
 	}
 }
+
+func TestAllRegisters2018Day07Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 7, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2018, 7, 2)")
+	}
+
+	sample := "Step C must be finished before step A can begin.\n" +
+		"Step C must be finished before step F can begin.\n" +
+		"Step A must be finished before step B can begin.\n" +
+		"Step A must be finished before step D can begin.\n" +
+		"Step B must be finished before step E can begin.\n" +
+		"Step D must be finished before step E can begin.\n" +
+		"Step F must be finished before step E can begin.\n"
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "253" {
+		t.Fatalf("got %q, want %q", got, "253")
+	}
+}

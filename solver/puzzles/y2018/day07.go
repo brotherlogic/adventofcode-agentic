@@ -3,6 +3,7 @@ package y2018
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
@@ -10,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2018, 7, 1, solveDay07Part1)
+	registry.Register(2018, 7, 2, solveDay07Part2)
 }
 
 type day07Graph struct {
@@ -128,4 +130,98 @@ func solveDay07Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return string(order), nil
+}
+
+func solveDay07Part2(ctx context.Context, input string) (string, error) {
+	elapsed, err := solveDay07Part2WithConfig(ctx, input, 5, 60)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Itoa(elapsed), nil
+}
+
+func solveDay07Part2WithConfig(ctx context.Context, input string, numWorkers, baseDuration int) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if numWorkers <= 0 {
+		return 0, fmt.Errorf("y2018 day07: invalid worker count %d", numWorkers)
+	}
+	if baseDuration < 0 {
+		return 0, fmt.Errorf("y2018 day07: invalid base duration %d", baseDuration)
+	}
+
+	g, err := parseDay07Graph(ctx, input)
+	if err != nil {
+		return 0, err
+	}
+
+	type worker struct {
+		step     int
+		finishAt int
+	}
+
+	workers := make([]worker, numWorkers)
+	for i := range workers {
+		workers[i].step = -1
+	}
+
+	inDeg := g.inDegree
+	var started [26]bool
+	now := 0
+	completed := 0
+
+	for completed < g.total {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+
+		for i := range workers {
+			if workers[i].step != -1 {
+				continue
+			}
+			next := -1
+			for u := 0; u < 26; u++ {
+				if g.present[u] && !started[u] && inDeg[u] == 0 {
+					next = u
+					break
+				}
+			}
+			if next == -1 {
+				break
+			}
+			started[next] = true
+			workers[i] = worker{
+				step:     next,
+				finishAt: now + baseDuration + next + 1,
+			}
+		}
+
+		nextTime := -1
+		for _, w := range workers {
+			if w.step != -1 && (nextTime == -1 || w.finishAt < nextTime) {
+				nextTime = w.finishAt
+			}
+		}
+		if nextTime == -1 {
+			return 0, fmt.Errorf("y2018 day07: dependency cycle detected")
+		}
+
+		now = nextTime
+		for i := range workers {
+			if workers[i].step == -1 || workers[i].finishAt != now {
+				continue
+			}
+			u := workers[i].step
+			workers[i].step = -1
+			completed++
+			for v := 0; v < 26; v++ {
+				if g.edges[u][v] {
+					inDeg[v]--
+				}
+			}
+		}
+	}
+
+	return now, nil
 }
