@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -2967,4 +2968,470 @@ func TestAutoRemoveSolverLabelWhenCapabilityAlreadyDeployed(t *testing.T) {
 			t.Fatalf("SolveCalls = %d, want 0", len(env.solver.SolveCalls()))
 		}
 	})
+}
+
+func TestDurationUsPersistence(t *testing.T) {
+	ctx := context.Background()
+
+	seedCompleteYear := func(aocFake *aoc.FakeClient, year int32, skipFinalPart2 bool) {
+		days := puzzle.DaysInYear(year)
+		dayMap := make(map[int32]int32, days)
+		for d := int32(1); d <= days; d++ {
+			stars := int32(2)
+			if skipFinalPart2 && d == days {
+				stars = 1
+			}
+			dayMap[d] = stars
+		}
+		aocFake.SetStars(year, &aoc.StarCalendar{Year: year, Stars: dayMap})
+	}
+
+	t.Run("positive_duration_us", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		if err := env.gh.RemoveLabel(ctx, resp.GetActiveIssue().GetIssueId(), DefaultSolverLabel); err != nil {
+			t.Fatalf("RemoveLabel() error = %v", err)
+		}
+
+		env.tracker.Register("v1.2.3", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{
+			Answer:       "42",
+			DurationMs:   0,
+			DurationUs:   142,
+			BuildVersion: "v1.2.3",
+		})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce() error = %v", err)
+		}
+
+		key := puzzle.KeyString(2015, 1, 1)
+		sols := readSolutionsFromStore(t, env.st)
+		sol := sols.GetEntries()[key]
+		if sol == nil {
+			t.Fatalf("expected stored solution for %s", key)
+		}
+		if sol.GetDurationUs() != 142 || sol.GetDurationMs() != 0 || sol.GetBuildVersion() != "v1.2.3" || sol.GetAnswer() != "42" {
+			t.Fatalf("VerifiedSolution = %+v, want DurationUs=142 DurationMs=0 BuildVersion=v1.2.3 Answer=42", sol)
+		}
+
+		snap := env.rec.DashboardSnapshot()
+		got, ok := snap.Solutions[key]
+		if !ok {
+			t.Fatalf("DashboardSnapshot().Solutions missing %s", key)
+		}
+		want := SolutionSummary{
+			Year:         2015,
+			Day:          1,
+			Part:         1,
+			SolvedAtUnix: env.clock.Now().Unix(),
+			BuildVersion: "v1.2.3",
+			DurationMs:   0,
+			DurationUs:   142,
+		}
+		if got != want {
+			t.Fatalf("DashboardSnapshot().Solutions[%s] = %+v, want %+v", key, got, want)
+		}
+	})
+
+	t.Run("zero_and_negative_no_rpc_fallback", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			durationUs int64
+		}{
+			{name: "zero_duration_us", durationUs: 0},
+			{name: "negative_duration_us_clamped", durationUs: -10},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				env := newTestEnv(t, false)
+				env.seedValidCookie(t)
+				if err := env.rec.Hydrate(ctx); err != nil {
+					t.Fatalf("Hydrate() error = %v", err)
+				}
+
+				resp, err := env.rec.PostNextProblem(ctx)
+				if err != nil {
+					t.Fatalf("PostNextProblem() error = %v", err)
+				}
+				if err := env.gh.RemoveLabel(ctx, resp.GetActiveIssue().GetIssueId(), DefaultSolverLabel); err != nil {
+					t.Fatalf("RemoveLabel() error = %v", err)
+				}
+
+				env.tracker.Register("v1.0.0", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+				env.solver.SetSolveFunc(func(ctx context.Context, req *pb.SolveRequest) (*pb.SolveResponse, error) {
+					time.Sleep(3 * time.Millisecond)
+					return &pb.SolveResponse{
+						Answer:       "99",
+						DurationMs:   5,
+						DurationUs:   tc.durationUs,
+						BuildVersion: "v1.0.0",
+					}, nil
+				})
+				env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+
+				if err := env.rec.ReconcileOnce(ctx); err != nil {
+					t.Fatalf("ReconcileOnce() error = %v", err)
+				}
+
+				key := puzzle.KeyString(2015, 1, 1)
+				sols := readSolutionsFromStore(t, env.st)
+				sol := sols.GetEntries()[key]
+				if sol == nil {
+					t.Fatalf("expected stored solution for %s", key)
+				}
+				if sol.GetDurationUs() != 0 {
+					t.Fatalf("VerifiedSolution.DurationUs = %d, want 0 (must not fall back to RPC elapsed)", sol.GetDurationUs())
+				}
+				if sol.GetDurationMs() != 5 {
+					t.Fatalf("VerifiedSolution.DurationMs = %d, want 5", sol.GetDurationMs())
+				}
+
+				got, ok := env.rec.DashboardSnapshot().Solutions[key]
+				if !ok {
+					t.Fatalf("DashboardSnapshot().Solutions missing %s", key)
+				}
+				if got.DurationUs != 0 || got.DurationMs != 5 {
+					t.Fatalf("SolutionSummary = %+v, want DurationUs=0 DurationMs=5", got)
+				}
+			})
+		}
+	})
+
+	t.Run("auto_claim_final_day_part2", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		seedCompleteYear(env.aoc, 2015, true)
+		env.aoc.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 49}})
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		env.aoc.SetSubmitResult(2015, 25, 2, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(auto-claim) error = %v", err)
+		}
+		if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_AUTO_CLAIMED {
+			t.Fatalf("Action = %v, want AUTO_CLAIMED", resp.GetAction())
+		}
+
+		key := puzzle.KeyString(2015, 25, 2)
+		sols := readSolutionsFromStore(t, env.st)
+		sol := sols.GetEntries()[key]
+		if sol == nil {
+			t.Fatalf("expected stored solution for %s", key)
+		}
+		if sol.GetDurationMs() != 0 || sol.GetDurationUs() != 0 || sol.GetBuildVersion() != AutoClaimBuildVersion {
+			t.Fatalf("VerifiedSolution = %+v, want DurationMs=0 DurationUs=0 BuildVersion=%q", sol, AutoClaimBuildVersion)
+		}
+
+		got, ok := env.rec.DashboardSnapshot().Solutions[key]
+		if !ok {
+			t.Fatalf("DashboardSnapshot().Solutions missing %s", key)
+		}
+		want := SolutionSummary{
+			Year:         2015,
+			Day:          25,
+			Part:         2,
+			SolvedAtUnix: env.clock.Now().Unix(),
+			BuildVersion: AutoClaimBuildVersion,
+			DurationMs:   0,
+			DurationUs:   0,
+		}
+		if got != want {
+			t.Fatalf("DashboardSnapshot().Solutions[%s] = %+v, want %+v", key, got, want)
+		}
+	})
+}
+
+func TestDashboardSnapshotZeroIOAndDefensiveClones(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("unhydrated_zero_io", func(t *testing.T) {
+		env := newTestEnv(t, true)
+		env.st.readFn = func(ctx context.Context, key string) ([]byte, error) {
+			t.Fatalf("unexpected Store.Read(%q) in DashboardSnapshot", key)
+			return nil, nil
+		}
+		env.st.writeFn = func(ctx context.Context, key string, val []byte) error {
+			t.Fatalf("unexpected Store.Write(%q) in DashboardSnapshot", key)
+			return nil
+		}
+		env.st.deleteFn = func(ctx context.Context, key string) error {
+			t.Fatalf("unexpected Store.Delete(%q) in DashboardSnapshot", key)
+			return nil
+		}
+
+		snap := env.rec.DashboardSnapshot()
+		if snap.Solutions == nil || len(snap.Solutions) != 0 {
+			t.Fatalf("Solutions = %v, want non-nil empty map", snap.Solutions)
+		}
+		if snap.ActiveIssue == nil || snap.ActiveIssue.GetHasActive() {
+			t.Fatalf("ActiveIssue = %+v, want HasActive=false", snap.ActiveIssue)
+		}
+		if !snap.DryRunSubmit {
+			t.Fatalf("DryRunSubmit = false, want true")
+		}
+		if snap.NextSubmitAllowedUnix != 0 {
+			t.Fatalf("NextSubmitAllowedUnix = %d, want 0", snap.NextSubmitAllowedUnix)
+		}
+	})
+
+	t.Run("hydrated_zero_io_privacy_and_clones", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+
+		const secretCanary = "SECRET_ANSWER_CANARY_379"
+		key := puzzle.KeyString(2015, 1, 1)
+		seedMap := &pb.StoredSolutionsMap{
+			Entries: map[string]*pb.VerifiedSolution{
+				key: {
+					Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+					Answer:       secretCanary,
+					SolvedAtUnix: 1700000000,
+					BuildVersion: "v2.0.0",
+					DurationMs:   3,
+					DurationUs:   3210,
+				},
+			},
+		}
+		raw, err := proto.Marshal(seedMap)
+		if err != nil {
+			t.Fatalf("proto.Marshal(seedMap) error = %v", err)
+		}
+		if err := env.st.MemoryStore.Write(ctx, vault.KeySolutions, raw); err != nil {
+			t.Fatalf("MemoryStore.Write(KeySolutions) error = %v", err)
+		}
+
+		// Set an active issue and cooldown before hydrating.
+		if _, err := env.throttle.SetSubmitCooldown(ctx, 2*time.Minute); err != nil {
+			t.Fatalf("SetSubmitCooldown() error = %v", err)
+		}
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		if _, err := env.rec.PostNextProblem(ctx); err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+
+		// Fail test on any storage or GitHub I/O during DashboardSnapshot().
+		env.st.readFn = func(ctx context.Context, k string) ([]byte, error) {
+			t.Fatalf("unexpected Store.Read(%q) in DashboardSnapshot", k)
+			return nil, nil
+		}
+		env.st.writeFn = func(ctx context.Context, k string, val []byte) error {
+			t.Fatalf("unexpected Store.Write(%q) in DashboardSnapshot", k)
+			return nil
+		}
+		env.st.deleteFn = func(ctx context.Context, k string) error {
+			t.Fatalf("unexpected Store.Delete(%q) in DashboardSnapshot", k)
+			return nil
+		}
+		env.gh.getFn = func(ctx context.Context, issueNumber int64) (*github.Issue, error) {
+			t.Fatalf("unexpected GitHub.GetIssue(%d) in DashboardSnapshot", issueNumber)
+			return nil, nil
+		}
+
+		// Structural check: SolutionSummary must not have an Answer field.
+		summaryType := reflect.TypeOf(SolutionSummary{})
+		for i := 0; i < summaryType.NumField(); i++ {
+			if strings.EqualFold(summaryType.Field(i).Name, "Answer") {
+				t.Fatalf("SolutionSummary must structurally omit Answer, found field %q", summaryType.Field(i).Name)
+			}
+		}
+
+		snap := env.rec.DashboardSnapshot()
+		if strings.Contains(fmt.Sprintf("%+v", snap), secretCanary) {
+			t.Fatalf("DashboardSnapshot leaked answer canary %q", secretCanary)
+		}
+		if !snap.ActiveIssue.GetHasActive() {
+			t.Fatalf("expected ActiveIssue.HasActive == true")
+		}
+		if snap.NextSubmitAllowedUnix == 0 {
+			t.Fatalf("expected non-zero NextSubmitAllowedUnix")
+		}
+		got := snap.Solutions[key]
+		want := SolutionSummary{
+			Year:         2015,
+			Day:          1,
+			Part:         1,
+			SolvedAtUnix: 1700000000,
+			BuildVersion: "v2.0.0",
+			DurationMs:   3,
+			DurationUs:   3210,
+		}
+		if got != want {
+			t.Fatalf("Solutions[%s] = %+v, want %+v", key, got, want)
+		}
+
+		origIssueID := snap.ActiveIssue.GetIssueId()
+		origYear := snap.ActiveIssue.GetPuzzle().GetYear()
+		origPhase := snap.ActiveIssue.GetPhase()
+
+		// Mutate returned snapshot aggressively.
+		delete(snap.Solutions, key)
+		snap.Solutions["9999-99-p1"] = SolutionSummary{Year: 9999, Day: 99, Part: 1, DurationUs: 1}
+		snap.ActiveIssue.IssueId = 99999
+		snap.ActiveIssue.Puzzle.Year = 9999
+		snap.ActiveIssue.Phase = pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_VALIDATING
+
+		snap2 := env.rec.DashboardSnapshot()
+		if len(snap2.Solutions) != 1 || snap2.Solutions[key] != want {
+			t.Fatalf("snapshot Solutions mutated across calls: %+v", snap2.Solutions)
+		}
+		if snap2.ActiveIssue.GetIssueId() != origIssueID ||
+			snap2.ActiveIssue.GetPuzzle().GetYear() != origYear ||
+			snap2.ActiveIssue.GetPhase() != origPhase {
+			t.Fatalf("snapshot ActiveIssue mutated across calls: %+v", snap2.ActiveIssue)
+		}
+	})
+
+	t.Run("store_write_failure_does_not_update_snapshot", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		if err := env.gh.RemoveLabel(ctx, resp.GetActiveIssue().GetIssueId(), DefaultSolverLabel); err != nil {
+			t.Fatalf("RemoveLabel() error = %v", err)
+		}
+
+		env.tracker.Register("v1.0.1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{
+			Answer:       "42",
+			DurationMs:   1,
+			DurationUs:   1111,
+			BuildVersion: "v1.0.1",
+		})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+
+		env.st.writeFn = func(ctx context.Context, key string, val []byte) error {
+			if key == vault.KeySolutions {
+				return errors.New("simulated pstore write failure")
+			}
+			return env.st.MemoryStore.Write(ctx, key, val)
+		}
+
+		if err := env.rec.ReconcileOnce(ctx); err == nil {
+			t.Fatalf("expected ReconcileOnce() to fail on KeySolutions write error")
+		}
+		if len(env.rec.DashboardSnapshot().Solutions) != 0 {
+			t.Fatalf("expected DashboardSnapshot().Solutions empty after failed store write, got %+v", env.rec.DashboardSnapshot().Solutions)
+		}
+	})
+}
+
+func TestDashboardSnapshotConcurrentRace(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.seedValidCookie(t)
+	if err := env.rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+
+	resp, err := env.rec.PostNextProblem(ctx)
+	if err != nil {
+		t.Fatalf("PostNextProblem() error = %v", err)
+	}
+	if err := env.gh.RemoveLabel(ctx, resp.GetActiveIssue().GetIssueId(), DefaultSolverLabel); err != nil {
+		t.Fatalf("RemoveLabel() error = %v", err)
+	}
+
+	env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	inSolve := make(chan struct{})
+	releaseSolve := make(chan struct{})
+	env.solver.SetSolveFunc(func(ctx context.Context, req *pb.SolveRequest) (*pb.SolveResponse, error) {
+		close(inSolve)
+		<-releaseSolve
+		return &pb.SolveResponse{
+			Answer:       "232",
+			DurationMs:   2,
+			DurationUs:   2050,
+			BuildVersion: "v1",
+		}, nil
+	})
+	env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+
+	reconcileDone := make(chan error, 1)
+	go func() {
+		reconcileDone <- env.rec.ReconcileOnce(ctx)
+	}()
+
+	<-inSolve
+
+	// DashboardSnapshot() must not block on r.reconcileMu while Solve is in flight.
+	snapDone := make(chan DashboardSnapshot, 1)
+	go func() {
+		snapDone <- env.rec.DashboardSnapshot()
+	}()
+	select {
+	case snap := <-snapDone:
+		if snap.ActiveIssue == nil || !snap.ActiveIssue.GetHasActive() {
+			t.Fatalf("expected active issue while Solve is in flight, got %+v", snap.ActiveIssue)
+		}
+	case <-time.After(500 * time.Millisecond):
+		close(releaseSolve)
+		t.Fatal("DashboardSnapshot() blocked while ReconcileOnce held reconcileMu")
+	}
+
+	close(releaseSolve)
+	if err := <-reconcileDone; err != nil {
+		t.Fatalf("ReconcileOnce() error = %v", err)
+	}
+
+	// Concurrent readers vs Hydrate/ReconcileOnce writers under -race.
+	stopReaders := make(chan struct{})
+	var readerWG sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		readerWG.Add(1)
+		go func() {
+			defer readerWG.Done()
+			for {
+				select {
+				case <-stopReaders:
+					return
+				default:
+					snap := env.rec.DashboardSnapshot()
+					_ = len(snap.Solutions)
+					_ = snap.ActiveIssue.GetIssueId()
+				}
+			}
+		}()
+	}
+
+	for i := 0; i < 5; i++ {
+		if err := env.rec.Hydrate(ctx); err != nil {
+			close(stopReaders)
+			readerWG.Wait()
+			t.Fatalf("Hydrate() loop error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			close(stopReaders)
+			readerWG.Wait()
+			t.Fatalf("ReconcileOnce() loop error = %v", err)
+		}
+	}
+
+	close(stopReaders)
+	readerWG.Wait()
+
+	finalSnap := env.rec.DashboardSnapshot()
+	sol, ok := finalSnap.Solutions[puzzle.KeyString(2015, 1, 1)]
+	if !ok || sol.DurationUs != 2050 {
+		t.Fatalf("final DashboardSnapshot().Solutions[2015-01-p1] = (%+v, %v), want DurationUs=2050", sol, ok)
+	}
 }
