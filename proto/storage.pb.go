@@ -841,6 +841,7 @@ type VerifiedSolution struct {
 	SolvedAtUnix  int64                  `protobuf:"varint,3,opt,name=solved_at_unix,json=solvedAtUnix,proto3" json:"solved_at_unix,omitempty"`
 	BuildVersion  string                 `protobuf:"bytes,4,opt,name=build_version,json=buildVersion,proto3" json:"build_version,omitempty"`
 	DurationMs    int64                  `protobuf:"varint,5,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
+	DurationUs    int64                  `protobuf:"varint,6,opt,name=duration_us,json=durationUs,proto3" json:"duration_us,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -906,6 +907,13 @@ func (x *VerifiedSolution) GetBuildVersion() string {
 func (x *VerifiedSolution) GetDurationMs() int64 {
 	if x != nil {
 		return x.DurationMs
+	}
+	return 0
+}
+
+func (x *VerifiedSolution) GetDurationUs() int64 {
+	if x != nil {
+		return x.DurationUs
 	}
 	return 0
 }
@@ -1037,14 +1045,16 @@ const file_proto_storage_proto_rawDesc = "" +
 	"\x0fupdated_at_unix\x18\v \x01(\x03R\rupdatedAtUnix\x1aB\n" +
 	"\x14RejectedAnswersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xc8\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe9\x01\n" +
 	"\x10VerifiedSolution\x120\n" +
 	"\x06puzzle\x18\x01 \x01(\v2\x18.aocagentic.v1.PuzzleKeyR\x06puzzle\x12\x16\n" +
 	"\x06answer\x18\x02 \x01(\tR\x06answer\x12$\n" +
 	"\x0esolved_at_unix\x18\x03 \x01(\x03R\fsolvedAtUnix\x12#\n" +
 	"\rbuild_version\x18\x04 \x01(\tR\fbuildVersion\x12\x1f\n" +
 	"\vduration_ms\x18\x05 \x01(\x03R\n" +
-	"durationMs\"\xbb\x01\n" +
+	"durationMs\x12\x1f\n" +
+	"\vduration_us\x18\x06 \x01(\x03R\n" +
+	"durationUs\"\xbb\x01\n" +
 	"\x12StoredSolutionsMap\x12H\n" +
 	"\aentries\x18\x01 \x03(\v2..aocagentic.v1.StoredSolutionsMap.EntriesEntryR\aentries\x1a[\n" +
 	"\fEntriesEntry\x12\x10\n" +

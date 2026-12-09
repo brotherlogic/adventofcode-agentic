@@ -107,6 +107,7 @@ message VerifiedSolution {
   int64 solved_at_unix = 3;
   string build_version = 4;
   int64 duration_ms = 5;
+  int64 duration_us = 6;
 }
 
 // Stored under: adventofcode-agentic/state/solutions
