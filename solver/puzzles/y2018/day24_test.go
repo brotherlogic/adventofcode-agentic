@@ -3,6 +3,7 @@ package y2018
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -330,6 +331,194 @@ func TestSolveDay24Part1InvalidInputs(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := solveDay24Part1(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestDay24Part2Registered(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 24, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 24, 2) to be registered")
+	}
+
+	got, err := fn(context.Background(), day24Sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "51" {
+		t.Fatalf("got %q, want %q", got, "51")
+	}
+}
+
+func TestSolveDay24Part2Sample(t *testing.T) {
+	got, err := solveDay24Part2(context.Background(), day24Sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "51" {
+		t.Fatalf("got %q, want %q", got, "51")
+	}
+
+	groups, err := parseDay24Input(context.Background(), day24Sample)
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+
+	winner, _, stalemate, err := simulateDay24Boosted(context.Background(), groups, 1569)
+	if err != nil {
+		t.Fatalf("simulate boost 1569 failed: %v", err)
+	}
+	if !stalemate && winner == day24ImmuneSystem {
+		t.Fatalf("expected boost 1569 not to yield an immune system win")
+	}
+
+	round1Groups := slices.Clone(groups)
+	for i := range round1Groups {
+		if round1Groups[i].army == day24ImmuneSystem {
+			round1Groups[i].attackDamage += 1570
+		}
+	}
+	runDay24Round(round1Groups)
+	wantAfterR1 := map[[2]int]int64{
+		{int(day24ImmuneSystem), 1}: 8,
+		{int(day24ImmuneSystem), 2}: 905,
+		{int(day24Infection), 1}:    466,
+		{int(day24Infection), 2}:    4453,
+	}
+	for _, g := range round1Groups {
+		key := [2]int{int(g.army), g.id}
+		if g.units != wantAfterR1[key] {
+			t.Fatalf("boost 1570 after round 1 army=%d id=%d units=%d, want %d", g.army, g.id, g.units, wantAfterR1[key])
+		}
+	}
+
+	winner, remaining, stalemate, err := simulateDay24Boosted(context.Background(), groups, 1570)
+	if err != nil {
+		t.Fatalf("simulate boost 1570 failed: %v", err)
+	}
+	if stalemate {
+		t.Fatalf("unexpected stalemate at boost 1570")
+	}
+	if winner != day24ImmuneSystem {
+		t.Fatalf("winner = %v, want immune system", winner)
+	}
+	if remaining != 51 {
+		t.Fatalf("remaining = %d, want 51", remaining)
+	}
+}
+
+func TestSolveDay24Part2SkipsStalemateAndNonMonotonic(t *testing.T) {
+	input := "" +
+		"Immune System:\n" +
+		"10 units each with 10 hit points with an attack that does 5 fire damage at initiative 2\n" +
+		"9 units each with 1000 hit points with an attack that does 6 slashing damage at initiative 1\n" +
+		"Infection:\n" +
+		"1 unit each with 60 hit points (immune to slashing) with an attack that does 100 bludgeoning damage at initiative 3\n"
+
+	groups, err := parseDay24Input(context.Background(), input)
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+
+	_, _, stalemate, err := simulateDay24Boosted(context.Background(), groups, 0)
+	if err != nil {
+		t.Fatalf("simulate boost 0 failed: %v", err)
+	}
+	if !stalemate {
+		t.Fatalf("expected boost 0 to stalemate")
+	}
+
+	winner, remaining, stalemate, err := simulateDay24Boosted(context.Background(), groups, 1)
+	if err != nil {
+		t.Fatalf("simulate boost 1 failed: %v", err)
+	}
+	if stalemate || winner != day24ImmuneSystem || remaining != 19 {
+		t.Fatalf("boost 1 got (winner=%v, remaining=%d, stalemate=%v), want (immune, 19, false)", winner, remaining, stalemate)
+	}
+
+	_, _, stalemate, err = simulateDay24Boosted(context.Background(), groups, 5)
+	if err != nil {
+		t.Fatalf("simulate boost 5 failed: %v", err)
+	}
+	if !stalemate {
+		t.Fatalf("expected boost 5 to stalemate (non-monotonic outcome)")
+	}
+
+	got, err := solveDay24Part2(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "19" {
+		t.Fatalf("got %q, want %q", got, "19")
+	}
+}
+
+func TestSolveDay24Part2BoostZeroAlreadyWins(t *testing.T) {
+	input := "" +
+		"Immune System:\n" +
+		"20 units each with 100 hit points with an attack that does 60 cold damage at initiative 2\n" +
+		"Infection:\n" +
+		"10 units each with 100 hit points with an attack that does 50 fire damage at initiative 1\n"
+
+	got, err := solveDay24Part2(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "20" {
+		t.Fatalf("got %q, want %q", got, "20")
+	}
+}
+
+func TestSolveDay24Part2Unwinnable(t *testing.T) {
+	t.Run("infection immune to all immune attack types", func(t *testing.T) {
+		input := "" +
+			"Immune System:\n" +
+			"10 units each with 100 hit points with an attack that does 50 fire damage at initiative 2\n" +
+			"Infection:\n" +
+			"10 units each with 100 hit points (immune to fire) with an attack that does 50 slashing damage at initiative 1\n"
+
+		if _, err := solveDay24Part2(context.Background(), input); err == nil {
+			t.Fatalf("expected error for unwinnable immunity scenario, got nil")
+		}
+	})
+
+	t.Run("infection kills sole immune group at higher initiative in round 1", func(t *testing.T) {
+		input := "" +
+			"Immune System:\n" +
+			"1 unit each with 10 hit points with an attack that does 5 fire damage at initiative 1\n" +
+			"Infection:\n" +
+			"1 unit each with 10 hit points with an attack that does 100 slashing damage at initiative 2\n"
+
+		if _, err := solveDay24Part2(context.Background(), input); err == nil {
+			t.Fatalf("expected error for unwinnable higher-initiative kill scenario, got nil")
+		}
+	})
+}
+
+func TestSolveDay24Part2ContextCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay24Part2(ctx, day24Sample)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestSolveDay24Part2InvalidInputs(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: "   \n\t\n"},
+		{name: "malformed line", input: "Immune System:\nnot valid\nInfection:\n10 units each with 10 hit points with an attack that does 5 fire damage at initiative 1\n"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay24Part2(context.Background(), tc.input); err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 
 func init() {
 	registry.Register(2018, 24, 1, solveDay24Part1)
+	registry.Register(2018, 24, 2, solveDay24Part2)
 }
 
 type day24Army int
@@ -286,7 +288,18 @@ func runDay24Round(groups []day24Group) int64 {
 }
 
 func simulateDay24(ctx context.Context, initial []day24Group) (winner day24Army, remaining int64, stalemate bool, err error) {
+	return simulateDay24Boosted(ctx, initial, 0)
+}
+
+func simulateDay24Boosted(ctx context.Context, initial []day24Group, boost int64) (winner day24Army, remaining int64, stalemate bool, err error) {
 	groups := slices.Clone(initial)
+	if boost != 0 {
+		for i := range groups {
+			if groups[i].army == day24ImmuneSystem {
+				groups[i].attackDamage += boost
+			}
+		}
+	}
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -319,6 +332,79 @@ func simulateDay24(ctx context.Context, initial []day24Group) (winner day24Army,
 	}
 }
 
+func canImmuneDamageAllInfection(groups []day24Group) bool {
+	for i := range groups {
+		if groups[i].army != day24Infection {
+			continue
+		}
+		canDamage := false
+		for j := range groups {
+			if groups[j].army != day24ImmuneSystem {
+				continue
+			}
+			if _, immune := groups[i].immunities[groups[j].attackType]; !immune {
+				canDamage = true
+				break
+			}
+		}
+		if !canDamage {
+			return false
+		}
+	}
+	return true
+}
+
+func safeMulInt64(a, b int64) int64 {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	if a > math.MaxInt64/b {
+		return math.MaxInt64
+	}
+	return a * b
+}
+
+func day24MaxEffectiveBoost(groups []day24Group) int64 {
+	var maxImmUnits, maxImmDmg int64
+	var maxInfEP, maxInfTotalHP int64
+
+	for i := range groups {
+		g := &groups[i]
+		switch g.army {
+		case day24ImmuneSystem:
+			if g.units > maxImmUnits {
+				maxImmUnits = g.units
+			}
+			if g.attackDamage > maxImmDmg {
+				maxImmDmg = g.attackDamage
+			}
+		case day24Infection:
+			if ep := g.effectivePower(); ep > maxInfEP {
+				maxInfEP = ep
+			}
+			if totalHP := safeMulInt64(g.units, g.hp); totalHP > maxInfTotalHP {
+				maxInfTotalHP = totalHP
+			}
+		}
+	}
+
+	if maxImmUnits <= 0 {
+		return 0
+	}
+
+	bound := max(safeMulInt64(maxImmUnits, maxImmDmg), maxInfEP, maxInfTotalHP)
+	if bound < math.MaxInt64 {
+		bound++
+	}
+
+	denom := safeMulInt64(2, maxImmUnits)
+	maxSafeBoost := (math.MaxInt64 / denom) - maxImmDmg
+	if maxSafeBoost < 0 {
+		maxSafeBoost = 0
+	}
+	return min(bound, maxSafeBoost)
+}
+
 func solveDay24Part1(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -338,4 +424,36 @@ func solveDay24Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(remaining, 10), nil
+}
+
+func solveDay24Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	groups, err := parseDay24Input(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	if !canImmuneDamageAllInfection(groups) {
+		return "", fmt.Errorf("y2018 day24: immune system cannot damage all infection groups")
+	}
+
+	maxBoost := day24MaxEffectiveBoost(groups)
+	for boost := int64(0); boost <= maxBoost; boost++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+
+		winner, remaining, stalemate, err := simulateDay24Boosted(ctx, groups, boost)
+		if err != nil {
+			return "", err
+		}
+		if !stalemate && winner == day24ImmuneSystem {
+			return strconv.FormatInt(remaining, 10), nil
+		}
+	}
+
+	return "", fmt.Errorf("y2018 day24: immune system cannot win at any boost")
 }
