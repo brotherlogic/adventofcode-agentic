@@ -4,14 +4,21 @@ package web
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"time"
 	_ "time/tzdata" // Embed tzdata so America/Los_Angeles resolves in distroless/scratch images.
 )
 
-const pacificTimeLayout = "2006-01-02 15:04:05 MST"
+const (
+	pacificTimeLayout = "2006-01-02 15:04:05 MST"
+	pacificDateLayout = "2006-01-02"
+)
 
-var pacificLoc = mustLoadPacificLocation()
+var (
+	pacificLoc       = mustLoadPacificLocation()
+	maxPredictedUnix = time.Date(9999, time.December, 31, 23, 59, 59, 0, pacificLoc).Unix()
+)
 
 func mustLoadPacificLocation() *time.Location {
 	loc, err := time.LoadLocation("America/Los_Angeles")
@@ -29,6 +36,34 @@ func FormatUnixPacific(unixSec int64) string {
 		return "—"
 	}
 	return time.Unix(unixSec, 0).In(pacificLoc).Format(pacificTimeLayout)
+}
+
+// FormatUnixPacificDate formats a Unix epoch timestamp as a YYYY-MM-DD calendar
+// date in US Pacific Time (America/Los_Angeles). Non-positive or out-of-range
+// timestamps return "—".
+func FormatUnixPacificDate(unixSec int64) string {
+	if unixSec <= 0 || unixSec > maxPredictedUnix {
+		return "—"
+	}
+	return time.Unix(unixSec, 0).In(pacificLoc).Format(pacificDateLayout)
+}
+
+// FormatPace formats a positive per-star pace in seconds using adaptive units.
+func FormatPace(paceSeconds float64) string {
+	if math.IsNaN(paceSeconds) || math.IsInf(paceSeconds, 0) || paceSeconds <= 0 || paceSeconds >= float64(math.MaxInt64) {
+		return "—"
+	}
+	if paceSeconds < 60 {
+		return "<1m/star"
+	}
+	total := int64(math.Round(paceSeconds))
+	if total < 3600 {
+		return fmt.Sprintf("%dm/star", total/60)
+	}
+	if total < 86400 {
+		return fmt.Sprintf("%dh %dm/star", total/3600, (total%3600)/60)
+	}
+	return fmt.Sprintf("%dd %dh/star", total/86400, (total%86400)/3600)
 }
 
 // Auto-claim build version identifiers stored by the reconciler.
