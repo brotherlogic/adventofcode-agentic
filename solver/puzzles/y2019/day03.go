@@ -11,10 +11,12 @@ import (
 
 func init() {
 	registry.Register(2019, 3, 1, solveDay03Part1)
+	registry.Register(2019, 3, 2, solveDay03Part2)
 }
 
 type day03Segment struct {
 	x1, y1, x2, y2 int64
+	startSteps     int64
 	horizontal     bool
 }
 
@@ -22,7 +24,7 @@ func parseDay03Wire(ctx context.Context, line string) ([]day03Segment, error) {
 	parts := strings.Split(line, ",")
 	segments := make([]day03Segment, 0, len(parts))
 
-	var x, y int64
+	var x, y, steps int64
 	for i, raw := range parts {
 		if i&1023 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -66,9 +68,11 @@ func parseDay03Wire(ctx context.Context, line string) ([]day03Segment, error) {
 			y1:         y,
 			x2:         nx,
 			y2:         ny,
+			startSteps: steps,
 			horizontal: horizontal,
 		})
 		x, y = nx, ny
+		steps += dist
 	}
 
 	return segments, nil
@@ -175,7 +179,92 @@ func closestDay03SegmentIntersection(a, b day03Segment) (int64, bool) {
 	return minNonOriginAxisDist(a.x1, lo, hi)
 }
 
-func solveDay03Part1(ctx context.Context, input string) (string, error) {
+func minCollinearDay03Steps(fixedCoord, lo, hi, aStart, aDir, aSteps, bStart, bDir, bSteps int64) (int64, bool) {
+	if fixedCoord == 0 && lo == 0 && hi == 0 {
+		return 0, false
+	}
+
+	var p int64
+	switch {
+	case aDir == 1 && bDir == 1:
+		p = lo
+		if fixedCoord == 0 && lo == 0 {
+			p = lo + 1
+		}
+	case aDir == -1 && bDir == -1:
+		p = hi
+		if fixedCoord == 0 && hi == 0 {
+			p = hi - 1
+		}
+	default:
+		p = lo
+		if fixedCoord == 0 && lo == 0 {
+			p = hi
+		}
+	}
+
+	return aSteps + abs64(p-aStart) + bSteps + abs64(p-bStart), true
+}
+
+func fewestStepsDay03SegmentIntersection(a, b day03Segment) (int64, bool) {
+	if a.horizontal != b.horizontal {
+		h, v := a, b
+		if !a.horizontal {
+			h, v = b, a
+		}
+		hMinX, hMaxX := min(h.x1, h.x2), max(h.x1, h.x2)
+		vMinY, vMaxY := min(v.y1, v.y2), max(v.y1, v.y2)
+		if v.x1 < hMinX || v.x1 > hMaxX || h.y1 < vMinY || h.y1 > vMaxY {
+			return 0, false
+		}
+		if v.x1 == 0 && h.y1 == 0 {
+			return 0, false
+		}
+		hSteps := h.startSteps + abs64(v.x1-h.x1)
+		vSteps := v.startSteps + abs64(h.y1-v.y1)
+		return hSteps + vSteps, true
+	}
+
+	if a.horizontal {
+		if a.y1 != b.y1 {
+			return 0, false
+		}
+		lo := max(min(a.x1, a.x2), min(b.x1, b.x2))
+		hi := min(max(a.x1, a.x2), max(b.x1, b.x2))
+		if lo > hi {
+			return 0, false
+		}
+		aDir := int64(1)
+		if a.x2 < a.x1 {
+			aDir = -1
+		}
+		bDir := int64(1)
+		if b.x2 < b.x1 {
+			bDir = -1
+		}
+		return minCollinearDay03Steps(a.y1, lo, hi, a.x1, aDir, a.startSteps, b.x1, bDir, b.startSteps)
+	}
+
+	if a.x1 != b.x1 {
+		return 0, false
+	}
+	lo := max(min(a.y1, a.y2), min(b.y1, b.y2))
+	hi := min(max(a.y1, a.y2), max(b.y1, b.y2))
+	if lo > hi {
+		return 0, false
+	}
+	aDir := int64(1)
+	if a.y2 < a.y1 {
+		aDir = -1
+	}
+	bDir := int64(1)
+	if b.y2 < b.y1 {
+		bDir = -1
+	}
+	return minCollinearDay03Steps(a.x1, lo, hi, a.y1, aDir, a.startSteps, b.y1, bDir, b.startSteps)
+}
+
+func solveDay03MinMetric(ctx context.Context, input string, metric func(a, b day03Segment) (int64, bool)) (string, error) {
 	wire1, wire2, err := parseDay03Wires(ctx, input)
 	if err != nil {
 		return "", err
@@ -193,9 +282,9 @@ func solveDay03Part1(ctx context.Context, input string) (string, error) {
 			}
 			checks++
 
-			if dist, ok := closestDay03SegmentIntersection(s1, s2); ok {
-				if !found || dist < best {
-					best = dist
+			if val, ok := metric(s1, s2); ok {
+				if !found || val < best {
+					best = val
 					found = true
 				}
 			}
@@ -207,4 +296,12 @@ func solveDay03Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(best, 10), nil
+}
+
+func solveDay03Part1(ctx context.Context, input string) (string, error) {
+	return solveDay03MinMetric(ctx, input, closestDay03SegmentIntersection)
+}
+
+func solveDay03Part2(ctx context.Context, input string) (string, error) {
+	return solveDay03MinMetric(ctx, input, fewestStepsDay03SegmentIntersection)
 }
