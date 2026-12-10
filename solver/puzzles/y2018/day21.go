@@ -3,6 +3,7 @@ package y2018
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
@@ -10,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2018, 21, 1, solveDay21Part1)
+	registry.Register(2018, 21, 2, solveDay21Part2)
 }
 
 func parseDay21Input(input string) (day19Program, error) {
@@ -163,6 +165,9 @@ func solveDay21Part1(ctx context.Context, input string) (string, error) {
 		nextConcrete := make([]*day21ConcreteBranch, 0, len(concreteBranches))
 		for _, b := range concreteBranches {
 			state := day21ConcreteState{ip: b.ip, regs: b.regs}
+			if b.visited == nil {
+				b.visited = make(map[day21ConcreteState]struct{})
+			}
 			if _, seen := b.visited[state]; seen {
 				continue
 			}
@@ -272,7 +277,7 @@ func evalDay21Symbolic(
 					r0:      target,
 					ip:      cIP,
 					regs:    cRegs,
-					visited: make(map[day21ConcreteState]struct{}),
+					visited: nil,
 				}
 			}
 		}
@@ -359,4 +364,323 @@ func evalDay21Symbolic(
 	}
 
 	return day21Reg{}, nil, fmt.Errorf("y2018 day21: unsupported operation on register 0 at ip %d", ip)
+}
+
+type day21DivLoop struct {
+	qReg    int
+	tmpReg  int
+	divReg  int
+	divisor int
+	exitIP  int
+}
+
+func day21ExtractUncondJump(inst day19Inst, ipReg, currentIP int) (int, bool) {
+	if inst.c != ipReg {
+		return 0, false
+	}
+	switch inst.op {
+	case day19Seti:
+		return inst.a + 1, true
+	case day19Addi:
+		if inst.a == ipReg {
+			return currentIP + inst.b + 1, true
+		}
+	}
+	return 0, false
+}
+
+// matchDay21DivLoop matches the 8-instruction floor-division loop used in Day 21 programs.
+func matchDay21DivLoop(prog day19Program, start int) (day21DivLoop, bool) {
+	if start+8 > len(prog.instructions) {
+		return day21DivLoop{}, false
+	}
+	insts := prog.instructions[start : start+8]
+	ipReg := prog.ipReg
+
+	if insts[0].op != day19Addi || insts[0].b != 1 {
+		return day21DivLoop{}, false
+	}
+	qReg := insts[0].a
+	tmpReg := insts[0].c
+
+	if insts[1].op != day19Muli || insts[1].a != tmpReg || insts[1].c != tmpReg || insts[1].b <= 0 {
+		return day21DivLoop{}, false
+	}
+	divisor := insts[1].b
+
+	if insts[2].op != day19Gtrr || insts[2].a != tmpReg || insts[2].c != tmpReg {
+		return day21DivLoop{}, false
+	}
+	divReg := insts[2].b
+
+	if qReg == tmpReg || qReg == divReg || qReg == ipReg ||
+		tmpReg == divReg || tmpReg == ipReg ||
+		divReg == ipReg {
+		return day21DivLoop{}, false
+	}
+
+	if insts[3].op != day19Addr || insts[3].c != ipReg || !day19MatchPair(insts[3], tmpReg, ipReg) {
+		return day21DivLoop{}, false
+	}
+	if !day19MatchJump(insts[4], ipReg, start+6, start+4) {
+		return day21DivLoop{}, false
+	}
+	exitIP, ok := day21ExtractUncondJump(insts[5], ipReg, start+5)
+	if !ok {
+		return day21DivLoop{}, false
+	}
+	if insts[6].op != day19Addi || insts[6].a != qReg || insts[6].b != 1 || insts[6].c != qReg {
+		return day21DivLoop{}, false
+	}
+	if !day19MatchJump(insts[7], ipReg, start, start+7) {
+		return day21DivLoop{}, false
+	}
+
+	return day21DivLoop{
+		qReg:    qReg,
+		tmpReg:  tmpReg,
+		divReg:  divReg,
+		divisor: divisor,
+		exitIP:  exitIP,
+	}, true
+}
+
+func buildDay21DivLoops(prog day19Program) []*day21DivLoop {
+	loops := make([]*day21DivLoop, len(prog.instructions))
+	for i := range prog.instructions {
+		if l, ok := matchDay21DivLoop(prog, i); ok {
+			loopCopy := l
+			loops[i] = &loopCopy
+		}
+	}
+	return loops
+}
+
+func applyDay21DivLoop(q, v, d int) (qFinal int, deltaSteps int64, ok bool) {
+	if d <= 0 || q < 0 || v < 0 || q > (math.MaxInt/d)-2 {
+		return 0, 0, false
+	}
+	prod := (q + 1) * d
+	if prod > v {
+		return q, 5, true
+	}
+	k := (v-prod)/d + 1
+	return q + k, int64(k)*7 + 5, true
+}
+
+type day21SymKey struct {
+	ip     int
+	regs   [6]int
+	r0Mask uint8
+}
+
+func makeDay21SymKey(ip int, regs [6]day21Reg) day21SymKey {
+	key := day21SymKey{ip: ip}
+	for i, r := range regs {
+		if r.kind == day21R0 {
+			key.r0Mask |= 1 << i
+		} else {
+			key.regs[i] = r.val
+		}
+	}
+	return key
+}
+
+func runDay21ConcreteBranch(
+	ctx context.Context,
+	prog day19Program,
+	divLoops []*day21DivLoop,
+	startIP int,
+	startRegs day19Regs,
+	startSteps int64,
+) (int64, bool, error) {
+	ipReg := prog.ipReg
+	insts := prog.instructions
+	n := len(insts)
+
+	ip := startIP
+	regs := startRegs
+	steps := startSteps
+	var visited map[day21ConcreteState]struct{}
+
+	for iter := 0; ip >= 0 && ip < n; iter++ {
+		if iter&4095 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, false, err
+			}
+		}
+
+		prevIP := ip
+		if loop := divLoops[ip]; loop != nil {
+			if qFinal, deltaSteps, ok := applyDay21DivLoop(regs[loop.qReg], regs[loop.divReg], loop.divisor); ok {
+				regs[loop.qReg] = qFinal
+				regs[loop.tmpReg] = 1
+				regs[ipReg] = loop.exitIP - 1
+				steps += deltaSteps
+				ip = loop.exitIP
+				if ip >= 0 && ip < n && ip <= prevIP {
+					if visited == nil {
+						visited = make(map[day21ConcreteState]struct{})
+					}
+					st := day21ConcreteState{ip: ip, regs: regs}
+					if _, seen := visited[st]; seen {
+						return 0, false, nil
+					}
+					visited[st] = struct{}{}
+				}
+				continue
+			}
+		}
+
+		regs[ipReg] = ip
+		execDay21ConcreteInst(&regs, insts[ip])
+		steps++
+		ip = regs[ipReg] + 1
+		if ip >= 0 && ip < n && ip <= prevIP {
+			if visited == nil {
+				visited = make(map[day21ConcreteState]struct{})
+			}
+			st := day21ConcreteState{ip: ip, regs: regs}
+			if _, seen := visited[st]; seen {
+				return 0, false, nil
+			}
+			visited[st] = struct{}{}
+		}
+	}
+
+	return steps, true, nil
+}
+
+func solveDay21Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	prog, err := parseDay21Input(input)
+	if err != nil {
+		return "", err
+	}
+
+	ipReg := prog.ipReg
+	insts := prog.instructions
+	n := len(insts)
+	divLoops := buildDay21DivLoops(prog)
+
+	bestFound := false
+	var bestSteps int64
+	bestR0 := 0
+	recordHalt := func(r0 int, totalSteps int64) {
+		if !bestFound || totalSteps > bestSteps || (totalSteps == bestSteps && r0 < bestR0) {
+			bestFound = true
+			bestSteps = totalSteps
+			bestR0 = r0
+		}
+	}
+
+	symAlive := true
+	symIP := 0
+	var symRegs [6]day21Reg
+	symRegs[0] = day21Reg{kind: day21R0}
+	var symSteps int64
+	excluded := make(map[int]struct{})
+	symVisited := make(map[day21SymKey]struct{})
+
+	for iter := 0; symAlive; iter++ {
+		if iter&4095 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		prevIP := symIP
+		if loop := divLoops[symIP]; loop != nil &&
+			symRegs[loop.qReg].kind == day21Concrete &&
+			symRegs[loop.divReg].kind == day21Concrete {
+			if qFinal, deltaSteps, ok := applyDay21DivLoop(symRegs[loop.qReg].val, symRegs[loop.divReg].val, loop.divisor); ok {
+				symRegs[loop.qReg] = day21Reg{kind: day21Concrete, val: qFinal}
+				symRegs[loop.tmpReg] = day21Reg{kind: day21Concrete, val: 1}
+				symRegs[ipReg] = day21Reg{kind: day21Concrete, val: loop.exitIP - 1}
+				symSteps += deltaSteps
+				symIP = loop.exitIP
+				if symIP < 0 || symIP >= n {
+					recordHalt(day21LowestAllowed(0, excluded), symSteps)
+					symAlive = false
+				} else if symIP <= prevIP {
+					key := makeDay21SymKey(symIP, symRegs)
+					if _, seen := symVisited[key]; seen {
+						symAlive = false
+					} else {
+						symVisited[key] = struct{}{}
+					}
+				}
+				continue
+			}
+		}
+
+		symRegs[ipReg] = day21Reg{kind: day21Concrete, val: symIP}
+		inst := insts[symIP]
+		symSteps++
+
+		if day21ReadsConcrete(symRegs, inst) {
+			tmp := day21MaterializeRegs(symRegs, 0)
+			execDay21ConcreteInst(&tmp, inst)
+			symRegs[inst.c] = day21Reg{kind: day21Concrete, val: tmp[inst.c]}
+		} else {
+			res, spawned, err := evalDay21Symbolic(&symRegs, inst, ipReg, excluded)
+			if err != nil {
+				return "", err
+			}
+			symRegs[inst.c] = res
+			if spawned != nil {
+				if spawned.ip < 0 || spawned.ip >= n {
+					recordHalt(spawned.r0, symSteps)
+				} else {
+					haltSteps, halts, err := runDay21ConcreteBranch(ctx, prog, divLoops, spawned.ip, spawned.regs, symSteps)
+					if err != nil {
+						return "", err
+					}
+					if halts {
+						recordHalt(spawned.r0, haltSteps)
+					}
+				}
+			}
+		}
+
+		if symRegs[ipReg].kind == day21Concrete {
+			symIP = symRegs[ipReg].val + 1
+			if symIP < 0 || symIP >= n {
+				recordHalt(day21LowestAllowed(0, excluded), symSteps)
+				symAlive = false
+			} else if symIP <= prevIP {
+				key := makeDay21SymKey(symIP, symRegs)
+				if _, seen := symVisited[key]; seen {
+					symAlive = false
+				} else {
+					symVisited[key] = struct{}{}
+				}
+			}
+		} else {
+			recordHalt(day21LowestAllowed(n-1, excluded), symSteps)
+			for cand := 0; cand < n-1; cand++ {
+				if _, blocked := excluded[cand]; blocked {
+					continue
+				}
+				excluded[cand] = struct{}{}
+				cRegs := day21MaterializeRegs(symRegs, cand)
+				haltSteps, halts, err := runDay21ConcreteBranch(ctx, prog, divLoops, cand+1, cRegs, symSteps)
+				if err != nil {
+					return "", err
+				}
+				if halts {
+					recordHalt(cand, haltSteps)
+				}
+			}
+			symAlive = false
+		}
+	}
+
+	if !bestFound {
+		return "", fmt.Errorf("y2018 day21: program never halts for any non-negative register 0")
+	}
+	return strconv.Itoa(bestR0), nil
 }
