@@ -20,6 +20,7 @@ const (
 
 func init() {
 	registry.Register(2018, 17, 1, solveDay17Part1)
+	registry.Register(2018, 17, 2, solveDay17Part2)
 }
 
 type day17Vein struct {
@@ -297,4 +298,22 @@ func solveDay17Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(reached), nil
+}
+
+func solveDay17Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	veins, err := parseDay17Input(input)
+	if err != nil {
+		return "", err
+	}
+
+	_, settled, err := simulateDay17(ctx, veins)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(settled), nil
 }
