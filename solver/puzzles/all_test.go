@@ -3388,3 +3388,50 @@ func TestAllRegisters2018Day18Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "1147")
 	}
 }
+
+func TestAllRegisters2018Day18Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 18, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2018, 18, 2)")
+	}
+
+	cyclic := "" +
+		"#.|#|#.|##\n" +
+		".....#.#..\n" +
+		"..|.#||..|\n" +
+		"||..#|##|#\n" +
+		"#.|.#...##\n" +
+		"..####.|||\n" +
+		"|#.#||#|||\n" +
+		"#.|||..||.\n" +
+		"#|.#|.####\n" +
+		"|.|.|#||..\n"
+
+	gotCyclic, err := fn(context.Background(), cyclic)
+	if err != nil {
+		t.Fatalf("unexpected error on cyclic input: %v", err)
+	}
+	if gotCyclic != "64" {
+		t.Fatalf("cyclic got %q, want %q", gotCyclic, "64")
+	}
+
+	sample := "" +
+		".#.#...|#.\n" +
+		".....#|##|\n" +
+		".|..|...#.\n" +
+		"..|#.....#\n" +
+		"#.#|||#|#|\n" +
+		"...#.||...\n" +
+		".|....|...\n" +
+		"||...#|.#|\n" +
+		"|.||||..|.\n" +
+		"...#.|..|.\n"
+
+	gotSample, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error on sample input: %v", err)
+	}
+	if gotSample != "0" {
+		t.Fatalf("sample got %q, want %q", gotSample, "0")
+	}
+}

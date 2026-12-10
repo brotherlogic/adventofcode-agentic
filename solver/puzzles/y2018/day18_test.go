@@ -22,6 +22,18 @@ const day18SampleInput = "" +
 	"|.||||..|.\n" +
 	"...#.|..|.\n"
 
+const day18CyclicInput = "" +
+	"#.|#|#.|##\n" +
+	".....#.#..\n" +
+	"..|.#||..|\n" +
+	"||..#|##|#\n" +
+	"#.|.#...##\n" +
+	"..####.|||\n" +
+	"|#.#||#|||\n" +
+	"#.|||..||.\n" +
+	"#|.#|.####\n" +
+	"|.|.|#||..\n"
+
 func TestDay18Part1Registered(t *testing.T) {
 	key := registry.Key{Year: 2018, Day: 18, Part: 1}
 	fn, ok := registry.Default().Lookup(key)
@@ -395,6 +407,161 @@ func TestDay18Part1ContextCanceled(t *testing.T) {
 	cancel()
 
 	_, err := solveDay18Part1(ctx, day18SampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestDay18Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2018, Day: 18, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 18, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay18Part2Sample(t *testing.T) {
+	got, err := solveDay18Part2(context.Background(), day18SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "0" {
+		t.Fatalf("solveDay18Part2(sample) = %q, want %q", got, "0")
+	}
+}
+
+func TestDay18Part2CycleDetection(t *testing.T) {
+	got, err := solveDay18Part2(context.Background(), day18CyclicInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "64" {
+		t.Fatalf("solveDay18Part2(cyclic) = %q, want %q", got, "64")
+	}
+
+	grid, err := parseDay18Input(day18CyclicInput)
+	if err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+
+	cur := make([]byte, len(grid.cells))
+	copy(cur, grid.cells)
+	next := make([]byte, len(grid.cells))
+
+	wantValues := map[int]int{
+		27: 80,
+		28: 64,
+		29: 48,
+	}
+
+	for m := 0; m <= 100; m++ {
+		simGrid, err := simulateDay18(context.Background(), grid, m)
+		if err != nil {
+			t.Fatalf("simulateDay18(%d) unexpected error: %v", m, err)
+		}
+		bruteGrid := day18Grid{
+			width:  grid.width,
+			height: grid.height,
+			cells:  cur,
+		}
+		if simGrid.String() != bruteGrid.String() {
+			t.Fatalf("minute %d mismatch:\nsim:\n%s\nbrute:\n%s", m, simGrid.String(), bruteGrid.String())
+		}
+
+		if wantVal, ok := wantValues[m]; ok {
+			_, _, val := day18ResourceValue(bruteGrid)
+			if val != wantVal {
+				t.Fatalf("minute %d resource value = %d, want %d", m, val, wantVal)
+			}
+		}
+
+		stepDay18(cur, next, grid.width, grid.height)
+		cur, next = next, cur
+	}
+}
+
+func TestDay18Part2EdgeCases(t *testing.T) {
+	t.Run("crlf_and_blank_lines", func(t *testing.T) {
+		crlfInput := "\r\n" + strings.ReplaceAll(day18CyclicInput, "\n", "\r\n") + "\r\n"
+		got, err := solveDay18Part2(context.Background(), crlfInput)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "64" {
+			t.Fatalf("solveDay18Part2(crlf) = %q, want %q", got, "64")
+		}
+	})
+
+	t.Run("single_cell_grids", func(t *testing.T) {
+		for _, tc := range []string{".", "|", "#"} {
+			got, err := solveDay18Part2(context.Background(), tc)
+			if err != nil {
+				t.Fatalf("solveDay18Part2(%q) unexpected error: %v", tc, err)
+			}
+			if got != "0" {
+				t.Fatalf("solveDay18Part2(%q) = %q, want %q", tc, got, "0")
+			}
+		}
+	})
+
+	t.Run("all_open_grid", func(t *testing.T) {
+		got, err := solveDay18Part2(context.Background(), "...\n...\n...\n")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "0" {
+			t.Fatalf("solveDay18Part2(all_open) = %q, want %q", got, "0")
+		}
+	})
+
+	t.Run("simulate_zero_and_negative_minutes", func(t *testing.T) {
+		grid, err := parseDay18Input(day18CyclicInput)
+		if err != nil {
+			t.Fatalf("unexpected parse error: %v", err)
+		}
+		zeroGrid, err := simulateDay18(context.Background(), grid, 0)
+		if err != nil {
+			t.Fatalf("simulateDay18(0) unexpected error: %v", err)
+		}
+		if zeroGrid.String() != grid.String() {
+			t.Fatalf("simulateDay18(0) modified grid:\ngot:\n%s\nwant:\n%s", zeroGrid.String(), grid.String())
+		}
+		if _, err := simulateDay18(context.Background(), grid, -1); err == nil {
+			t.Fatalf("expected error for negative minutes")
+		}
+	})
+}
+
+func TestDay18Part2InvalidInput(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: "   \n\t\n"},
+		{name: "ragged_rows", input: ".#.\n.#\n.#.\n"},
+		{name: "invalid_char", input: ".#.\n.X.\n.#.\n"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay18Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s input %q, got nil", tc.name, tc.input)
+			}
+		})
+	}
+}
+
+func TestDay18Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay18Part2(ctx, day18CyclicInput)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
