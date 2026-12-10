@@ -2,6 +2,8 @@ package web
 
 import (
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,13 +82,19 @@ type SummaryView struct {
 
 // OverallSummaryView summarizes cumulative stars and recorded runtime across all years.
 type OverallSummaryView struct {
-	StarsEarned         int32   `json:"stars_earned"`
-	MaxStars            int32   `json:"max_stars"`
-	CompletionPct       float64 `json:"completion_pct"`
-	TotalRuntimeUs      *int64  `json:"total_runtime_us"`
-	TotalRuntimeDisplay string  `json:"total_runtime_display"`
-	CountedSolutions    int     `json:"counted_solutions"`
+	StarsEarned                int32   `json:"stars_earned"`
+	MaxStars                   int32   `json:"max_stars"`
+	CompletionPct              float64 `json:"completion_pct"`
+	TotalRuntimeUs             *int64  `json:"total_runtime_us"`
+	TotalRuntimeDisplay        string  `json:"total_runtime_display"`
+	CountedSolutions           int     `json:"counted_solutions"`
+	PaceSeconds                *int64  `json:"pace_seconds"`
+	PaceDisplay                string  `json:"pace_display"`
+	PredictedCompletionUnix    *int64  `json:"predicted_completion_unix"`
+	PredictedCompletionDisplay string  `json:"predicted_completion_display"`
 }
+
+const paceWindowIntervals = 20
 
 // PipelineView summarizes live controller, solver, session, and queue health.
 type PipelineView struct {
@@ -289,6 +297,7 @@ func (b *Builder) BuildSummary() SummaryView {
 	var totalStars, totalMaxStars int32
 	var totalRuntimeUs int64
 	var totalCounted int
+	var solvedTimestamps []int64
 
 	for year := puzzle.FirstAoCYear; year <= cs.latestYear; year++ {
 		yv := b.buildYearFromState(cs, year)
@@ -298,6 +307,9 @@ func (b *Builder) BuildSummary() SummaryView {
 				switch p.Status {
 				case PartStatusSolved, PartStatusAutoClaimed:
 					solvedCount++
+					if p.SolvedAtUnix > 0 {
+						solvedTimestamps = append(solvedTimestamps, p.SolvedAtUnix)
+					}
 				case PartStatusActive:
 					activeCount++
 				}
@@ -332,12 +344,19 @@ func (b *Builder) BuildSummary() SummaryView {
 		overallPct = (float64(totalStars) / float64(totalMaxStars)) * 100.0
 	}
 
+	remainingStars := max(int32(0), totalMaxStars-totalStars)
+	paceSec, paceDisplay, predUnix, predDisplay := computePaceAndPrediction(solvedTimestamps, totalMaxStars, remainingStars, cs.now)
+
 	overall := OverallSummaryView{
-		StarsEarned:         totalStars,
-		MaxStars:            totalMaxStars,
-		CompletionPct:       overallPct,
-		TotalRuntimeDisplay: "—",
-		CountedSolutions:    totalCounted,
+		StarsEarned:                totalStars,
+		MaxStars:                   totalMaxStars,
+		CompletionPct:              overallPct,
+		TotalRuntimeDisplay:        "—",
+		CountedSolutions:           totalCounted,
+		PaceSeconds:                paceSec,
+		PaceDisplay:                paceDisplay,
+		PredictedCompletionUnix:    predUnix,
+		PredictedCompletionDisplay: predDisplay,
 	}
 	if totalCounted > 0 {
 		overall.TotalRuntimeUs = int64Ptr(totalRuntimeUs)
@@ -350,6 +369,68 @@ func (b *Builder) BuildSummary() SummaryView {
 		Pipeline:               b.buildPipelineView(cs),
 		Years:                  years,
 	}
+}
+
+// computePaceAndPrediction computes the rolling-average per-star pace across up
+// to the last paceWindowIntervals completion intervals and projects the full
+// completion date forward from now.
+func computePaceAndPrediction(solvedTimestamps []int64, totalMaxStars, remainingStars int32, now time.Time) (*int64, string, *int64, string) {
+	if remainingStars < 0 {
+		remainingStars = 0
+	}
+
+	paceDisplay := "—"
+	predDisplay := "—"
+	var paceSec *int64
+	var predUnix *int64
+
+	ts := make([]int64, 0, len(solvedTimestamps))
+	for _, t := range solvedTimestamps {
+		if t > 0 {
+			ts = append(ts, t)
+		}
+	}
+	slices.Sort(ts)
+
+	var paceFloat float64
+	var validPace bool
+	if m := len(ts); m >= 2 {
+		intervals := m - 1
+		startIdx := 0
+		if m >= paceWindowIntervals+1 {
+			intervals = paceWindowIntervals
+			startIdx = m - 1 - paceWindowIntervals
+		}
+		if span := ts[m-1] - ts[startIdx]; span > 0 {
+			paceFloat = float64(span) / float64(intervals)
+			if !math.IsNaN(paceFloat) && !math.IsInf(paceFloat, 0) && paceFloat > 0 {
+				validPace = true
+				paceDisplay = FormatPace(paceFloat)
+				if paceFloat < float64(math.MaxInt64) {
+					paceSec = int64Ptr(max(int64(1), int64(math.Round(paceFloat))))
+				}
+			}
+		}
+	}
+
+	switch {
+	case totalMaxStars > 0 && remainingStars == 0:
+		predDisplay = "Complete"
+	case remainingStars > 0 && validPace:
+		nowUnix := now.Unix()
+		// Project in float64 seconds to avoid time.Duration's ~292-year cap and overflow.
+		projectedFloat := float64(nowUnix) + math.Ceil(float64(remainingStars)*paceFloat)
+		if !math.IsNaN(projectedFloat) && !math.IsInf(projectedFloat, 0) &&
+			projectedFloat >= float64(nowUnix) && projectedFloat <= float64(maxPredictedUnix) {
+			proj := int64(projectedFloat)
+			if proj > 0 {
+				predUnix = int64Ptr(proj)
+				predDisplay = FormatUnixPacificDate(proj)
+			}
+		}
+	}
+
+	return paceSec, paceDisplay, predUnix, predDisplay
 }
 
 // BuildYear builds the drill-down DTO for year, returning false when year is
