@@ -9,4 +9,5 @@ import (
 	_ "github.com/brotherlogic/adventofcode-agentic/solver/puzzles/y2016"
 	_ "github.com/brotherlogic/adventofcode-agentic/solver/puzzles/y2017"
 	_ "github.com/brotherlogic/adventofcode-agentic/solver/puzzles/y2018"
+	_ "github.com/brotherlogic/adventofcode-agentic/solver/puzzles/y2019"
 )
