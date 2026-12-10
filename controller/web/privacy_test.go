@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -82,6 +83,14 @@ func TestEndToEndPrivacyCanaries(t *testing.T) {
 				BuildVersion: "v1.2.3",
 				DurationMs:   5,
 				DurationUs:   5123,
+			},
+			"2015-1-2": {
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2},
+				Answer:       canaryAnswer,
+				SolvedAtUnix: now.Add(-1 * time.Hour).Unix(),
+				BuildVersion: "v1.2.3",
+				DurationMs:   3,
+				DurationUs:   3100,
 			},
 		},
 	})); err != nil {
@@ -205,6 +214,23 @@ func TestEndToEndPrivacyCanaries(t *testing.T) {
 			if reqSpec.method == http.MethodGet && (reqSpec.path == "/years/2015" || reqSpec.path == "/api/years/2015") {
 				if !strings.Contains(body, "v1.2.3") {
 					t.Fatalf("GET %s missing expected non-sensitive build_version v1.2.3", reqSpec.path)
+				}
+			}
+			if reqSpec.method == http.MethodGet && reqSpec.path == "/" {
+				for _, want := range []string{"Predicted Completion", "Avg Pace (Last 20)", `<time datetime="`} {
+					if !strings.Contains(body, want) {
+						t.Fatalf("GET / missing populated pace/prediction marker %q", want)
+					}
+				}
+			}
+			if reqSpec.method == http.MethodGet && reqSpec.path == "/api/summary" {
+				var summary SummaryView
+				if err := json.Unmarshal(rec.Body.Bytes(), &summary); err != nil {
+					t.Fatalf("decode /api/summary: %v", err)
+				}
+				if summary.Overall.PaceSeconds == nil || summary.Overall.PredictedCompletionUnix == nil {
+					t.Fatalf("/api/summary expected non-nil pace_seconds and predicted_completion_unix, got pace=%v pred=%v",
+						summary.Overall.PaceSeconds, summary.Overall.PredictedCompletionUnix)
 				}
 			}
 		})

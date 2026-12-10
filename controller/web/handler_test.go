@@ -12,6 +12,7 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/controller/reconciler"
 	"github.com/brotherlogic/adventofcode-agentic/controller/state"
 	"github.com/brotherlogic/adventofcode-agentic/controller/vault"
+	"github.com/brotherlogic/adventofcode-agentic/internal/puzzle"
 	pb "github.com/brotherlogic/adventofcode-agentic/proto"
 )
 
@@ -447,4 +448,248 @@ func TestHandlerBufferedRenderErrors(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestHandlerOverviewAndSummaryPaceAndPrediction(t *testing.T) {
+	solvedAt := time.Date(2025, time.December, 10, 12, 0, 0, 0, time.UTC).Unix()
+
+	makeCompleteCalendars := func() map[int32]vault.YearCalendarSnapshot {
+		cals := make(map[int32]vault.YearCalendarSnapshot)
+		for y := puzzle.FirstAoCYear; y <= 2025; y++ {
+			days := puzzle.DaysInYear(y)
+			dayStars := make(map[int32]int32, days)
+			for d := int32(1); d <= days; d++ {
+				dayStars[d] = 2
+			}
+			cals[y] = vault.YearCalendarSnapshot{
+				Year:           y,
+				DayStars:       dayStars,
+				TotalStars:     days * 2,
+				LastSyncedUnix: solvedAt,
+			}
+		}
+		return cals
+	}
+
+	makeTwoSolutions := func() map[string]reconciler.SolutionSummary {
+		return map[string]reconciler.SolutionSummary{
+			"2015-1-1": {
+				Year:         2015,
+				Day:          1,
+				Part:         1,
+				SolvedAtUnix: solvedAt,
+				BuildVersion: "v0.100.0",
+				DurationUs:   2150,
+			},
+			"2015-1-2": {
+				Year:         2015,
+				Day:          1,
+				Part:         2,
+				SolvedAtUnix: solvedAt + 3600,
+				BuildVersion: "v0.100.1",
+				DurationUs:   3100,
+			},
+		}
+	}
+
+	t.Run("projected", func(t *testing.T) {
+		cfg := newTestHandlerConfig()
+		cfg.Reconciler = stubReconcilerProvider{
+			snap: reconciler.DashboardSnapshot{
+				Solutions: makeTwoSolutions(),
+			},
+		}
+		h := NewHandler(cfg)
+
+		apiReq := httptest.NewRequest(http.MethodGet, "/api/summary", nil)
+		apiRec := httptest.NewRecorder()
+		h.ServeHTTP(apiRec, apiReq)
+		if apiRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/summary status = %d, want 200", apiRec.Code)
+		}
+		assertSecurityHeaders(t, apiRec.Header())
+
+		var raw map[string]any
+		if err := json.Unmarshal(apiRec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("decode raw /api/summary: %v", err)
+		}
+		overallMap, ok := raw["overall"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing overall object in /api/summary JSON")
+		}
+		for _, key := range []string{"pace_seconds", "pace_display", "predicted_completion_unix", "predicted_completion_display"} {
+			if _, exists := overallMap[key]; !exists {
+				t.Fatalf("overall JSON missing key %q", key)
+			}
+		}
+
+		var summary SummaryView
+		if err := json.Unmarshal(apiRec.Body.Bytes(), &summary); err != nil {
+			t.Fatalf("decode SummaryView: %v", err)
+		}
+		if summary.Overall.PaceSeconds == nil || *summary.Overall.PaceSeconds != 3600 {
+			t.Fatalf("PaceSeconds = %v, want 3600", summary.Overall.PaceSeconds)
+		}
+		if summary.Overall.PaceDisplay != "1h 0m/star" {
+			t.Fatalf("PaceDisplay = %q, want %q", summary.Overall.PaceDisplay, "1h 0m/star")
+		}
+		if summary.Overall.PredictedCompletionUnix == nil || *summary.Overall.PredictedCompletionUnix <= testFixedNow.Unix() {
+			t.Fatalf("PredictedCompletionUnix = %v, want > %d", summary.Overall.PredictedCompletionUnix, testFixedNow.Unix())
+		}
+		if len(summary.Overall.PredictedCompletionDisplay) != len("2006-01-02") {
+			t.Fatalf("PredictedCompletionDisplay = %q, want YYYY-MM-DD", summary.Overall.PredictedCompletionDisplay)
+		}
+
+		htmlReq := httptest.NewRequest(http.MethodGet, "/", nil)
+		htmlRec := httptest.NewRecorder()
+		h.ServeHTTP(htmlRec, htmlReq)
+		if htmlRec.Code != http.StatusOK {
+			t.Fatalf("GET / status = %d, want 200", htmlRec.Code)
+		}
+		assertSecurityHeaders(t, htmlRec.Header())
+		body := htmlRec.Body.String()
+		assertSafeRenderedHTML(t, body)
+
+		wantDateElem := `<time datetime="` + summary.Overall.PredictedCompletionDisplay + `">` + summary.Overall.PredictedCompletionDisplay + `</time>`
+		for _, want := range []string{"Predicted Completion", "Avg Pace (Last 20)", wantDateElem, summary.Overall.PaceDisplay} {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET / HTML missing %q", want)
+			}
+		}
+		if strings.Contains(body, "UTC") {
+			t.Errorf("GET / HTML must not contain visible UTC")
+		}
+	})
+
+	t.Run("complete", func(t *testing.T) {
+		cfg := newTestHandlerConfig()
+		cfg.Vault = stubVaultProvider{
+			snap: vault.DashboardSnapshot{
+				Session: &pb.SessionStatus{
+					State:         pb.SessionState_SESSION_STATE_VALID,
+					UpdatedAtUnix: solvedAt,
+				},
+				Calendars:      makeCompleteCalendars(),
+				LastSyncedUnix: solvedAt,
+			},
+		}
+		cfg.Reconciler = stubReconcilerProvider{
+			snap: reconciler.DashboardSnapshot{
+				Solutions: makeTwoSolutions(),
+			},
+		}
+		h := NewHandler(cfg)
+
+		apiReq := httptest.NewRequest(http.MethodGet, "/api/summary", nil)
+		apiRec := httptest.NewRecorder()
+		h.ServeHTTP(apiRec, apiReq)
+		if apiRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/summary status = %d, want 200", apiRec.Code)
+		}
+		assertSecurityHeaders(t, apiRec.Header())
+
+		var raw map[string]any
+		if err := json.Unmarshal(apiRec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("decode raw /api/summary: %v", err)
+		}
+		overallMap := raw["overall"].(map[string]any)
+		if overallMap["predicted_completion_unix"] != nil {
+			t.Fatalf("predicted_completion_unix = %v, want null when complete", overallMap["predicted_completion_unix"])
+		}
+
+		var summary SummaryView
+		if err := json.Unmarshal(apiRec.Body.Bytes(), &summary); err != nil {
+			t.Fatalf("decode SummaryView: %v", err)
+		}
+		if summary.Overall.PredictedCompletionDisplay != "Complete" {
+			t.Fatalf("PredictedCompletionDisplay = %q, want Complete", summary.Overall.PredictedCompletionDisplay)
+		}
+		if summary.Overall.PaceSeconds == nil || *summary.Overall.PaceSeconds != 3600 {
+			t.Fatalf("PaceSeconds = %v, want 3600", summary.Overall.PaceSeconds)
+		}
+		if summary.Overall.PaceDisplay != "1h 0m/star" {
+			t.Fatalf("PaceDisplay = %q, want 1h 0m/star", summary.Overall.PaceDisplay)
+		}
+
+		htmlReq := httptest.NewRequest(http.MethodGet, "/", nil)
+		htmlRec := httptest.NewRecorder()
+		h.ServeHTTP(htmlRec, htmlReq)
+		if htmlRec.Code != http.StatusOK {
+			t.Fatalf("GET / status = %d, want 200", htmlRec.Code)
+		}
+		assertSecurityHeaders(t, htmlRec.Header())
+		body := htmlRec.Body.String()
+		assertSafeRenderedHTML(t, body)
+
+		for _, want := range []string{"Predicted Completion", "Avg Pace (Last 20)", `<span class="stat-value mono star-gold">Complete</span>`, "1h 0m/star"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET / HTML missing %q", want)
+			}
+		}
+		if strings.Contains(body, "UTC") {
+			t.Errorf("GET / HTML must not contain visible UTC")
+		}
+	})
+
+	t.Run("unavailable", func(t *testing.T) {
+		h := NewHandler(newTestHandlerConfig())
+
+		apiReq := httptest.NewRequest(http.MethodGet, "/api/summary", nil)
+		apiRec := httptest.NewRecorder()
+		h.ServeHTTP(apiRec, apiReq)
+		if apiRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/summary status = %d, want 200", apiRec.Code)
+		}
+		assertSecurityHeaders(t, apiRec.Header())
+
+		var raw map[string]any
+		if err := json.Unmarshal(apiRec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("decode raw /api/summary: %v", err)
+		}
+		overallMap := raw["overall"].(map[string]any)
+		if overallMap["pace_seconds"] != nil {
+			t.Fatalf("pace_seconds = %v, want null when unavailable", overallMap["pace_seconds"])
+		}
+		if overallMap["predicted_completion_unix"] != nil {
+			t.Fatalf("predicted_completion_unix = %v, want null when unavailable", overallMap["predicted_completion_unix"])
+		}
+
+		var summary SummaryView
+		if err := json.Unmarshal(apiRec.Body.Bytes(), &summary); err != nil {
+			t.Fatalf("decode SummaryView: %v", err)
+		}
+		if summary.Overall.PaceDisplay != "—" {
+			t.Fatalf("PaceDisplay = %q, want —", summary.Overall.PaceDisplay)
+		}
+		if summary.Overall.PredictedCompletionDisplay != "—" {
+			t.Fatalf("PredictedCompletionDisplay = %q, want —", summary.Overall.PredictedCompletionDisplay)
+		}
+
+		htmlReq := httptest.NewRequest(http.MethodGet, "/", nil)
+		htmlRec := httptest.NewRecorder()
+		h.ServeHTTP(htmlRec, htmlReq)
+		if htmlRec.Code != http.StatusOK {
+			t.Fatalf("GET / status = %d, want 200", htmlRec.Code)
+		}
+		assertSecurityHeaders(t, htmlRec.Header())
+		body := htmlRec.Body.String()
+		assertSafeRenderedHTML(t, body)
+
+		for _, label := range []string{"Predicted Completion", "Avg Pace (Last 20)"} {
+			idx := strings.Index(body, label)
+			if idx < 0 {
+				t.Fatalf("GET / HTML missing %q", label)
+			}
+			blockEnd := strings.Index(body[idx:], "</div>")
+			if blockEnd < 0 {
+				t.Fatalf("GET / HTML missing closing div for %q", label)
+			}
+			if !strings.Contains(body[idx:idx+blockEnd], `<span class="stat-value mono">—</span>`) {
+				t.Errorf("%s block did not render —: %s", label, body[idx:idx+blockEnd])
+			}
+		}
+		if strings.Contains(body, "UTC") {
+			t.Errorf("GET / HTML must not contain visible UTC")
+		}
+	})
 }

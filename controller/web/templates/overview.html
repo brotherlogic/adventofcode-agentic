@@ -11,6 +11,20 @@
       <span class="stat-value mono">{{formatPct .Summary.Overall.CompletionPct}}</span>
     </div>
     <div class="stat-block">
+      <span class="stat-label">Predicted Completion</span>
+      {{if .Summary.Overall.PredictedCompletionUnix}}
+      <span class="stat-value mono"><time datetime="{{.Summary.Overall.PredictedCompletionDisplay}}">{{.Summary.Overall.PredictedCompletionDisplay}}</time></span>
+      {{else if eq .Summary.Overall.PredictedCompletionDisplay "Complete"}}
+      <span class="stat-value mono star-gold">Complete</span>
+      {{else}}
+      <span class="stat-value mono">{{or .Summary.Overall.PredictedCompletionDisplay "—"}}</span>
+      {{end}}
+    </div>
+    <div class="stat-block">
+      <span class="stat-label">Avg Pace (Last 20)</span>
+      <span class="stat-value mono">{{or .Summary.Overall.PaceDisplay "—"}}</span>
+    </div>
+    <div class="stat-block">
       <span class="stat-label">Aggregate Runtime</span>
       <span class="stat-value mono">{{.Summary.Overall.TotalRuntimeDisplay}}</span>
     </div>
