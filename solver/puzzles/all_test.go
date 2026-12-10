@@ -3460,3 +3460,37 @@ func TestAllRegisters2018Day19Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "6")
 	}
 }
+
+func TestAllRegisters2018Day19Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 19, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2018, 19, 2)")
+	}
+
+	sample := "" +
+		"#ip 0\n" +
+		"seti 5 0 1\n" +
+		"seti 6 0 2\n" +
+		"addi 0 1 0\n" +
+		"addr 1 2 3\n" +
+		"setr 1 0 0\n" +
+		"seti 8 0 4\n" +
+		"seti 9 0 5\n"
+
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "6" {
+		t.Fatalf("got %q, want %q", got, "6")
+	}
+
+	r0Sensitive := "#ip 5\naddr 5 0 5\nseti 3 0 5\nseti 99 0 0\nseti 10 0 5\nseti 42 0 0\n"
+	gotSensitive, err := fn(context.Background(), r0Sensitive)
+	if err != nil {
+		t.Fatalf("unexpected error on r0-sensitive program: %v", err)
+	}
+	if gotSensitive != "99" {
+		t.Fatalf("got %q, want %q", gotSensitive, "99")
+	}
+}
