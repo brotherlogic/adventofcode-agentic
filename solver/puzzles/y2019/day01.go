@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2019, 1, 1, solveDay01Part1)
+	registry.Register(2019, 1, 2, solveDay01Part2)
 }
 
 func parseDay01Masses(ctx context.Context, input string) ([]int64, error) {
@@ -49,7 +50,15 @@ func fuelForMass(mass int64) int64 {
 	return mass/3 - 2
 }
 
-func solveDay01Part1(ctx context.Context, input string) (string, error) {
+func totalFuelForMass(mass int64) int64 {
+	var total int64
+	for fuel := fuelForMass(mass); fuel > 0; fuel = fuelForMass(fuel) {
+		total += fuel
+	}
+	return total
+}
+
+func sumDay01Fuel(ctx context.Context, input string, fuelFn func(int64) int64) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -66,8 +75,16 @@ func solveDay01Part1(ctx context.Context, input string) (string, error) {
 				return "", err
 			}
 		}
-		total += fuelForMass(m)
+		total += fuelFn(m)
 	}
 
 	return strconv.FormatInt(total, 10), nil
+}
+
+func solveDay01Part1(ctx context.Context, input string) (string, error) {
+	return sumDay01Fuel(ctx, input, fuelForMass)
+}
+
+func solveDay01Part2(ctx context.Context, input string) (string, error) {
+	return sumDay01Fuel(ctx, input, totalFuelForMass)
 }
