@@ -1,9 +1,11 @@
 package y2018
 
 import (
+	"container/heap"
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -257,6 +259,9 @@ func TestDay22CanceledContext(t *testing.T) {
 	if _, err := solveDay22Part1(ctx, "depth: 510\ntarget: 10,10\n"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("solveDay22Part1 error = %v, want %v", err, context.Canceled)
 	}
+	if _, err := solveDay22Part2(ctx, "depth: 510\ntarget: 10,10\n"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("solveDay22Part2 error = %v, want %v", err, context.Canceled)
+	}
 	if _, err := day22ErosionGrid(ctx, day22Config{depth: 510, targetX: 10, targetY: 10}, 11, 11); !errors.Is(err, context.Canceled) {
 		t.Fatalf("day22ErosionGrid error = %v, want %v", err, context.Canceled)
 	}
@@ -287,7 +292,10 @@ func TestDay22ParseAndValidationErrors(t *testing.T) {
 	for _, tc := range invalidInputs {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := solveDay22Part1(context.Background(), tc.input); err == nil {
-				t.Fatalf("expected error for %s, got nil", tc.name)
+				t.Fatalf("part1: expected error for %s, got nil", tc.name)
+			}
+			if _, err := solveDay22Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("part2: expected error for %s, got nil", tc.name)
 			}
 		})
 	}
@@ -298,4 +306,177 @@ func TestDay22ParseAndValidationErrors(t *testing.T) {
 	if _, err := day22ErosionGrid(context.Background(), day22Config{depth: 510, targetX: 10, targetY: 10}, 5, 0); err == nil {
 		t.Fatalf("expected error for zero height")
 	}
+}
+
+func TestDay22Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2018, Day: 22, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 22, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay22Part2Sample(t *testing.T) {
+	got, err := solveDay22Part2(context.Background(), "depth: 510\ntarget: 10,10\n")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "45" {
+		t.Fatalf("got %q, want %q", got, "45")
+	}
+}
+
+type testDay22DijkstraItem struct {
+	x, y, tool, dist int
+}
+
+type testDay22DijkstraHeap []testDay22DijkstraItem
+
+func (h testDay22DijkstraHeap) Len() int           { return len(h) }
+func (h testDay22DijkstraHeap) Less(i, j int) bool { return h[i].dist < h[j].dist }
+func (h testDay22DijkstraHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *testDay22DijkstraHeap) Push(x any)        { *h = append(*h, x.(testDay22DijkstraItem)) }
+func (h *testDay22DijkstraHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
+}
+
+func referenceDay22Dijkstra(t *testing.T, cfg day22Config, pad int) int {
+	t.Helper()
+	width := cfg.targetX + pad + 1
+	height := cfg.targetY + pad + 1
+	grid, err := day22ErosionGrid(context.Background(), cfg, width, height)
+	if err != nil {
+		t.Fatalf("grid error: %v", err)
+	}
+
+	// Tool encoding in reference: 0=neither, 1=torch, 2=climbing; invalid iff tool == regionType.
+	const inf = int(1e9)
+	dist := make([][3]int, width*height)
+	for i := range dist {
+		dist[i] = [3]int{inf, inf, inf}
+	}
+
+	const torch = 1
+	dist[0][torch] = 0
+	pq := &testDay22DijkstraHeap{{0, 0, torch, 0}}
+	heap.Init(pq)
+
+	dirs := [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
+
+	for pq.Len() > 0 {
+		cur := heap.Pop(pq).(testDay22DijkstraItem)
+		idx := cur.y*width + cur.x
+		if cur.dist > dist[idx][cur.tool] {
+			continue
+		}
+		if cur.x == cfg.targetX && cur.y == cfg.targetY && cur.tool == torch {
+			return cur.dist
+		}
+
+		region := grid[idx] % 3
+		for nextTool := 0; nextTool < 3; nextTool++ {
+			if nextTool == cur.tool || nextTool == region {
+				continue
+			}
+			nd := cur.dist + 7
+			if nd < dist[idx][nextTool] {
+				dist[idx][nextTool] = nd
+				heap.Push(pq, testDay22DijkstraItem{cur.x, cur.y, nextTool, nd})
+			}
+		}
+
+		for _, d := range dirs {
+			nx, ny := cur.x+d[0], cur.y+d[1]
+			if nx < 0 || nx >= width || ny < 0 || ny >= height {
+				continue
+			}
+			nidx := ny*width + nx
+			nregion := grid[nidx] % 3
+			if nregion == cur.tool {
+				continue
+			}
+			nd := cur.dist + 1
+			if nd < dist[nidx][cur.tool] {
+				dist[nidx][cur.tool] = nd
+				heap.Push(pq, testDay22DijkstraItem{nx, ny, cur.tool, nd})
+			}
+		}
+	}
+
+	t.Fatalf("reference Dijkstra did not reach target for %+v", cfg)
+	return -1
+}
+
+func TestDay22Part2EdgeCases(t *testing.T) {
+	t.Run("target at origin", func(t *testing.T) {
+		got, err := solveDay22Part2(context.Background(), "depth: 510\ntarget: 0,0\n")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "0" {
+			t.Fatalf("got %q, want %q", got, "0")
+		}
+	})
+
+	t.Run("whitespace crlf and reversed order", func(t *testing.T) {
+		got, err := solveDay22Part2(context.Background(), "  target: 10 , 10 \r\n\r\n depth: 510 \r\n")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "45" {
+			t.Fatalf("got %q, want %q", got, "45")
+		}
+	})
+
+	t.Run("cross-check against reference Dijkstra", func(t *testing.T) {
+		configs := []day22Config{
+			{depth: 510, targetX: 10, targetY: 10},
+			{depth: 0, targetX: 5, targetY: 5},
+			{depth: 300, targetX: 3, targetY: 7},
+			{depth: 12345, targetX: 8, targetY: 4},
+			{depth: 9999, targetX: 1, targetY: 12},
+		}
+		for _, cfg := range configs {
+			want := referenceDay22Dijkstra(t, cfg, 40)
+			input := "depth: " + strconv.Itoa(cfg.depth) + "\ntarget: " + strconv.Itoa(cfg.targetX) + "," + strconv.Itoa(cfg.targetY) + "\n"
+			gotStr, err := solveDay22Part2(context.Background(), input)
+			if err != nil {
+				t.Fatalf("cfg %+v unexpected error: %v", cfg, err)
+			}
+			got, err := strconv.Atoi(gotStr)
+			if err != nil {
+				t.Fatalf("cfg %+v non-integer output %q: %v", cfg, gotStr, err)
+			}
+			if got != want {
+				t.Fatalf("cfg %+v: got %d, want %d", cfg, got, want)
+			}
+		}
+	})
+
+	t.Run("unreachable wet mouth and target", func(t *testing.T) {
+		// depth=1 => (0 + 1) % 20183 = 1, 1 % 3 = 1 (wet), where torch is invalid.
+		if _, err := solveDay22Part2(context.Background(), "depth: 1\ntarget: 2,2\n"); err == nil {
+			t.Fatalf("expected error for wet mouth/target, got nil")
+		}
+	})
+
+	t.Run("moderate scale target", func(t *testing.T) {
+		gotStr, err := solveDay22Part2(context.Background(), "depth: 510\ntarget: 20,200\n")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		got, err := strconv.Atoi(gotStr)
+		if err != nil || got <= 0 {
+			t.Fatalf("expected positive integer, got %q (err=%v)", gotStr, err)
+		}
+	})
 }
