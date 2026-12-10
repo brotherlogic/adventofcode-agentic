@@ -3636,3 +3636,27 @@ func TestAllRegisters2018Day23Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "36")
 	}
 }
+
+func TestAllRegisters2018Day24Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2018, Day: 24, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2018, 24, 1)")
+	}
+
+	sample := "" +
+		"Immune System:\n" +
+		"17 units each with 5390 hit points (weak to radiation, bludgeoning) with an attack that does 4507 fire damage at initiative 2\n" +
+		"989 units each with 1274 hit points (immune to fire; weak to bludgeoning, slashing) with an attack that does 25 slashing damage at initiative 3\n" +
+		"\n" +
+		"Infection:\n" +
+		"801 units each with 4706 hit points (weak to radiation) with an attack that does 116 bludgeoning damage at initiative 1\n" +
+		"4485 units each with 2961 hit points (immune to radiation; weak to fire, cold) with an attack that does 12 slashing damage at initiative 4\n"
+
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "5216" {
+		t.Fatalf("got %q, want %q", got, "5216")
+	}
+}
