@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,12 @@ func TestBuilder_ColdStartNilProviders(t *testing.T) {
 	}
 	if summary.Overall.CountedSolutions != 0 {
 		t.Fatalf("Overall.CountedSolutions = %d, want 0", summary.Overall.CountedSolutions)
+	}
+	if summary.Overall.PaceSeconds != nil || summary.Overall.PaceDisplay != "—" {
+		t.Fatalf("Overall pace = (%v, %q), want (nil, %q)", summary.Overall.PaceSeconds, summary.Overall.PaceDisplay, "—")
+	}
+	if summary.Overall.PredictedCompletionUnix != nil || summary.Overall.PredictedCompletionDisplay != "—" {
+		t.Fatalf("Overall predicted completion = (%v, %q), want (nil, %q)", summary.Overall.PredictedCompletionUnix, summary.Overall.PredictedCompletionDisplay, "—")
 	}
 
 	if summary.Pipeline.ActiveIssue.HasActive {
@@ -757,4 +764,434 @@ func indexYearParts(yv YearView) map[string]PartView {
 		out[puzzle.KeyString(yv.Year, d.Day, 2)] = d.Part2
 	}
 	return out
+}
+
+func TestComputePaceAndPrediction(t *testing.T) {
+	fixedNow := time.Date(2026, time.January, 15, 20, 0, 0, 0, time.UTC) // 2026-01-15 12:00:00 PST
+	nowUnix := fixedNow.Unix()
+
+	seq := func(start int64, step int64, count int) []int64 {
+		out := make([]int64, count)
+		for i := range count {
+			out[i] = start + int64(i)*step
+		}
+		return out
+	}
+
+	tests := []struct {
+		name            string
+		timestamps      []int64
+		totalMaxStars   int32
+		remainingStars  int32
+		now             time.Time
+		wantPaceSec     *int64
+		wantPaceDisplay string
+		wantPredUnix    *int64
+		wantPredDisplay string
+	}{
+		{
+			name:            "m0_remaining_positive",
+			timestamps:      nil,
+			totalMaxStars:   500,
+			remainingStars:  10,
+			now:             fixedNow,
+			wantPaceSec:     nil,
+			wantPaceDisplay: "—",
+			wantPredUnix:    nil,
+			wantPredDisplay: "—",
+		},
+		{
+			name:            "m1_remaining_positive",
+			timestamps:      []int64{nowUnix - 3600},
+			totalMaxStars:   500,
+			remainingStars:  10,
+			now:             fixedNow,
+			wantPaceSec:     nil,
+			wantPaceDisplay: "—",
+			wantPredUnix:    nil,
+			wantPredDisplay: "—",
+		},
+		{
+			name:            "partial_window_m2",
+			timestamps:      []int64{nowUnix - 7200, nowUnix - 3600}, // 3600s / 1 = 3600s/star
+			totalMaxStars:   500,
+			remainingStars:  24,
+			now:             fixedNow,
+			wantPaceSec:     ptrInt64(3600),
+			wantPaceDisplay: "1h 0m/star",
+			wantPredUnix:    ptrInt64(nowUnix + 24*3600), // 2026-01-16 12:00 PST
+			wantPredDisplay: "2026-01-16",
+		},
+		{
+			name:            "partial_window_m5",
+			timestamps:      seq(nowUnix-10000, 1800, 5), // 7200s / 4 = 1800s/star (30m/star)
+			totalMaxStars:   500,
+			remainingStars:  48,
+			now:             fixedNow,
+			wantPaceSec:     ptrInt64(1800),
+			wantPaceDisplay: "30m/star",
+			wantPredUnix:    ptrInt64(nowUnix + 48*1800), // +1d -> 2026-01-16 12:00 PST
+			wantPredDisplay: "2026-01-16",
+		},
+		{
+			name:            "partial_window_m20",
+			timestamps:      seq(nowUnix-50000, 2700, 20), // 19 intervals * 2700s => 2700s/star (45m/star)
+			totalMaxStars:   500,
+			remainingStars:  32,
+			now:             fixedNow,
+			wantPaceSec:     ptrInt64(2700),
+			wantPaceDisplay: "45m/star",
+			wantPredUnix:    ptrInt64(nowUnix + 32*2700), // +1d -> 2026-01-16 12:00 PST
+			wantPredDisplay: "2026-01-16",
+		},
+		{
+			name: "full_window_m25_ignores_older_completions",
+			// First 5 completions spaced 100000s apart, then last 20 intervals spaced 3600s apart.
+			timestamps: append(
+				[]int64{1000, 101000, 201000, 301000, 401000},
+				seq(500000, 3600, 20)..., // indices 5..24, wait: M=25 needs ts[4..24] for 20 intervals!
+			),
+			totalMaxStars:   500,
+			remainingStars:  24,
+			now:             fixedNow,
+			wantPaceSec:     ptrInt64(3600),
+			wantPaceDisplay: "1h 0m/star",
+			wantPredUnix:    ptrInt64(nowUnix + 24*3600),
+			wantPredDisplay: "2026-01-16",
+		},
+		{
+			name:            "unsorted_and_nonpositive_filtered",
+			timestamps:      []int64{0, -100, nowUnix - 1000, nowUnix - 4600, nowUnix - 2800}, // sorted positive: [-4600, -2800, -1000] => 3600/2 = 1800s/star
+			totalMaxStars:   500,
+			remainingStars:  48,
+			now:             fixedNow,
+			wantPaceSec:     ptrInt64(1800),
+			wantPaceDisplay: "30m/star",
+			wantPredUnix:    ptrInt64(nowUnix + 48*1800),
+			wantPredDisplay: "2026-01-16",
+		},
+		{
+			name:            "complete_with_m_less_than_2",
+			timestamps:      []int64{nowUnix - 1000},
+			totalMaxStars:   500,
+			remainingStars:  0,
+			now:             fixedNow,
+			wantPaceSec:     nil,
+			wantPaceDisplay: "—",
+			wantPredUnix:    nil,
+			wantPredDisplay: "Complete",
+		},
+		{
+			name:            "complete_with_m_ge_2",
+			timestamps:      []int64{nowUnix - 7200, nowUnix - 3600},
+			totalMaxStars:   500,
+			remainingStars:  0,
+			now:             fixedNow,
+			wantPaceSec:     ptrInt64(3600),
+			wantPaceDisplay: "1h 0m/star",
+			wantPredUnix:    nil,
+			wantPredDisplay: "Complete",
+		},
+		{
+			name:            "zero_total_max_stars_remains_dash",
+			timestamps:      nil,
+			totalMaxStars:   0,
+			remainingStars:  0,
+			now:             fixedNow,
+			wantPaceSec:     nil,
+			wantPaceDisplay: "—",
+			wantPredUnix:    nil,
+			wantPredDisplay: "—",
+		},
+		{
+			name:            "earned_exceeds_max_negative_remaining_clamped_to_complete",
+			timestamps:      []int64{nowUnix - 7200, nowUnix - 3600},
+			totalMaxStars:   500,
+			remainingStars:  -5,
+			now:             fixedNow,
+			wantPaceSec:     ptrInt64(3600),
+			wantPaceDisplay: "1h 0m/star",
+			wantPredUnix:    nil,
+			wantPredDisplay: "Complete",
+		},
+		{
+			name:            "zero_elapsed_span",
+			timestamps:      []int64{nowUnix - 1000, nowUnix - 1000, nowUnix - 1000},
+			totalMaxStars:   500,
+			remainingStars:  10,
+			now:             fixedNow,
+			wantPaceSec:     nil,
+			wantPaceDisplay: "—",
+			wantPredUnix:    nil,
+			wantPredDisplay: "—",
+		},
+		{
+			name:            "zero_elapsed_span_when_complete",
+			timestamps:      []int64{nowUnix - 1000, nowUnix - 1000},
+			totalMaxStars:   500,
+			remainingStars:  0,
+			now:             fixedNow,
+			wantPaceSec:     nil,
+			wantPaceDisplay: "—",
+			wantPredUnix:    nil,
+			wantPredDisplay: "Complete",
+		},
+		{
+			name:            "idle_pipeline_projects_forward_from_now",
+			timestamps:      []int64{nowUnix - 20*86400, nowUnix - 10*86400}, // t_M is 10 days ago, pace = 10d/star
+			totalMaxStars:   500,
+			remainingStars:  2,
+			now:             fixedNow,
+			wantPaceSec:     ptrInt64(10 * 86400),
+			wantPaceDisplay: "10d 0h/star",
+			wantPredUnix:    ptrInt64(nowUnix + 20*86400), // 20 days after now (not 10 days after t_M)
+			wantPredDisplay: "2026-02-04",
+		},
+		{
+			name:            "sub_second_pace_clamped_to_one_second",
+			timestamps:      []int64{nowUnix - 10, nowUnix - 10, nowUnix - 10, nowUnix - 9, nowUnix - 9}, // span=1, intervals=4 => 0.25s/star
+			totalMaxStars:   500,
+			remainingStars:  4,
+			now:             fixedNow,
+			wantPaceSec:     ptrInt64(1),
+			wantPaceDisplay: "<1m/star",
+			wantPredUnix:    ptrInt64(nowUnix + 1), // ceil(4 * 0.25) = 1
+			wantPredDisplay: "2026-01-15",
+		},
+		{
+			name:            "extreme_slow_pace_year_gt_9999_overflow",
+			timestamps:      []int64{1, 1 + 100_000_000_000}, // ~3,170 years/star
+			totalMaxStars:   500,
+			remainingStars:  10,
+			now:             fixedNow,
+			wantPaceSec:     ptrInt64(100_000_000_000),
+			wantPaceDisplay: "1157407d 9h/star",
+			wantPredUnix:    nil,
+			wantPredDisplay: "—",
+		},
+		{
+			name:            "max_int64_span_degrades_gracefully",
+			timestamps:      []int64{1, math.MaxInt64},
+			totalMaxStars:   500,
+			remainingStars:  10,
+			now:             fixedNow,
+			wantPaceSec:     nil,
+			wantPaceDisplay: "—",
+			wantPredUnix:    nil,
+			wantPredDisplay: "—",
+		},
+	}
+
+	// Fix full_window_m25_ignores_older_completions input so ts[4] starts the 3600s cadence.
+	// M=25 => startIdx = 25 - 1 - 20 = 4, endIdx = 24. ts[4..24] has 21 elements (20 intervals of 3600s).
+	for i := range tests {
+		if tests[i].name == "full_window_m25_ignores_older_completions" {
+			ts := []int64{1000, 101000, 201000, 301000}
+			ts = append(ts, seq(500000, 3600, 21)...)
+			tests[i].timestamps = ts
+		}
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := append([]int64(nil), tc.timestamps...)
+			gotSec, gotPaceDisp, gotPredUnix, gotPredDisp := computePaceAndPrediction(tc.timestamps, tc.totalMaxStars, tc.remainingStars, tc.now)
+			assertInt64PtrEqual(t, "PaceSeconds", gotSec, tc.wantPaceSec)
+			if gotPaceDisp != tc.wantPaceDisplay {
+				t.Fatalf("PaceDisplay = %q, want %q", gotPaceDisp, tc.wantPaceDisplay)
+			}
+			assertInt64PtrEqual(t, "PredictedCompletionUnix", gotPredUnix, tc.wantPredUnix)
+			if gotPredDisp != tc.wantPredDisplay {
+				t.Fatalf("PredictedCompletionDisplay = %q, want %q", gotPredDisp, tc.wantPredDisplay)
+			}
+			// Input slice must not be mutated.
+			for i := range orig {
+				if tc.timestamps[i] != orig[i] {
+					t.Fatalf("input slice mutated at index %d: got %d, want %d", i, tc.timestamps[i], orig[i])
+				}
+			}
+		})
+	}
+}
+
+func TestBuilder_BuildSummary_PaceAndPrediction(t *testing.T) {
+	fixedNow := time.Date(2026, time.January, 15, 20, 0, 0, 0, time.UTC) // 2026-01-15 12:00:00 PST
+	nowUnix := fixedNow.Unix()
+
+	var totalMaxStars int32
+	for y := puzzle.FirstAoCYear; y <= puzzle.LatestEligibleYear(fixedNow); y++ {
+		totalMaxStars += puzzle.MaxStarsInYear(y)
+	}
+
+	t.Run("window_filtering_autoclaim_calendar_smoke_stuck_and_json", func(t *testing.T) {
+		// Build 25 timestamped completions in 2015:
+		// - First 4 (days 1-2) spaced 50000s apart (ignored by 20-interval window)
+		// - Next 20 (days 3-12) spaced 3600s apart starting at 500000
+		// - Plus 2015-25-2 as auto-claimed Part 2 at 500000 + 20*3600 (last of 25!)
+		// - Plus 2016 day 1 (2 stars) as calendar-only (SolvedAtUnix == 0)
+		// - Plus smoke puzzle 0-0-1 with a huge SolvedAtUnix (must be excluded)
+		// - Plus a stuck puzzle 2016-2-1 (remains counted in remainingStars)
+		solutions := map[string]reconciler.SolutionSummary{
+			"0-0-1": {Year: 0, Day: 0, Part: 1, BuildVersion: "v1", SolvedAtUnix: 9_999_999_999},
+		}
+		earlyTS := []int64{1000, 51000, 101000, 151000}
+		idx := 0
+		for day := int32(1); day <= 2; day++ {
+			for part := int32(1); part <= 2; part++ {
+				k := puzzle.KeyString(2015, day, part)
+				solutions[k] = reconciler.SolutionSummary{
+					Year: 2015, Day: day, Part: part, BuildVersion: "v1",
+					SolvedAtUnix: earlyTS[idx],
+				}
+				idx++
+			}
+		}
+		// Unsorted timestamps inserted across days 3..12 (20 parts)
+		stepIdx := 0
+		for day := int32(12); day >= 3; day-- {
+			for part := int32(2); part >= 1; part-- {
+				k := puzzle.KeyString(2015, day, part)
+				offset := int64((int(day)-3)*2 + int(part) - 1)
+				solutions[k] = reconciler.SolutionSummary{
+					Year: 2015, Day: day, Part: part, BuildVersion: "v1",
+					SolvedAtUnix: 500000 + offset*3600,
+				}
+				stepIdx++
+			}
+		}
+		if stepIdx != 20 {
+			t.Fatalf("expected 20 parts for days 3..12, got %d", stepIdx)
+		}
+		// 25th timestamped completion is auto-claimed 2015-25-2 at offset 20 (500000 + 20*3600)
+		solutions["2015-25-2"] = reconciler.SolutionSummary{
+			Year: 2015, Day: 25, Part: 2, BuildVersion: "auto-claim",
+			SolvedAtUnix: 500000 + 20*3600,
+		}
+
+		b := NewBuilder(Config{
+			Vault: stubVaultProvider{
+				snap: vault.DashboardSnapshot{
+					Calendars: map[int32]vault.YearCalendarSnapshot{
+						2016: {
+							Year:     2016,
+							DayStars: map[int32]int32{1: 2}, // 2 calendar-only stars
+						},
+					},
+					StuckEntries: []*pb.StuckEntry{
+						{
+							Puzzle:  &pb.PuzzleKey{Year: 2016, Day: 2, Part: 1},
+							IssueId: 42,
+							Reason:  "stuck",
+						},
+					},
+				},
+			},
+			Reconciler: stubReconcilerProvider{
+				snap: reconciler.DashboardSnapshot{
+					Solutions: solutions,
+				},
+			},
+			Now: func() time.Time { return fixedNow },
+		})
+
+		summary := b.BuildSummary()
+		// 25 timestamped stars + 2 calendar-only stars = 27 stars earned (0-0-1 excluded)
+		if summary.Overall.StarsEarned != 27 {
+			t.Fatalf("StarsEarned = %d, want 27", summary.Overall.StarsEarned)
+		}
+		remaining := totalMaxStars - 27
+		wantPredUnix := nowUnix + int64(remaining)*3600
+		wantPredDisp := FormatUnixPacificDate(wantPredUnix)
+
+		assertInt64PtrEqual(t, "PaceSeconds", summary.Overall.PaceSeconds, ptrInt64(3600))
+		if summary.Overall.PaceDisplay != "1h 0m/star" {
+			t.Fatalf("PaceDisplay = %q, want %q", summary.Overall.PaceDisplay, "1h 0m/star")
+		}
+		assertInt64PtrEqual(t, "PredictedCompletionUnix", summary.Overall.PredictedCompletionUnix, ptrInt64(wantPredUnix))
+		if summary.Overall.PredictedCompletionDisplay != wantPredDisp {
+			t.Fatalf("PredictedCompletionDisplay = %q, want %q", summary.Overall.PredictedCompletionDisplay, wantPredDisp)
+		}
+
+		// Verify JSON serialization keys on GET /api/summary DTO.
+		raw, err := json.Marshal(summary)
+		if err != nil {
+			t.Fatalf("json.Marshal(summary) failed: %v", err)
+		}
+		var decoded struct {
+			Overall map[string]any `json:"overall"`
+		}
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("json.Unmarshal failed: %v", err)
+		}
+		for _, key := range []string{"pace_seconds", "pace_display", "predicted_completion_unix", "predicted_completion_display"} {
+			if _, ok := decoded.Overall[key]; !ok {
+				t.Fatalf("missing JSON key %q in overall: %s", key, string(raw))
+			}
+		}
+	})
+
+	t.Run("complete_states_and_december_rollover", func(t *testing.T) {
+		// Earn every eligible star through 2025.
+		beforeRollover := nyTime(2026, time.December, 1, 23, 59) // LatestEligibleYear == 2025
+		afterRollover := nyTime(2026, time.December, 2, 0, 0)    // LatestEligibleYear == 2026
+
+		calendars := make(map[int32]vault.YearCalendarSnapshot)
+		for y := puzzle.FirstAoCYear; y <= 2025; y++ {
+			ds := make(map[int32]int32)
+			for d := int32(1); d <= puzzle.DaysInYear(y); d++ {
+				ds[d] = 2
+			}
+			calendars[y] = vault.YearCalendarSnapshot{Year: y, DayStars: ds}
+		}
+
+		// Case A: All stars complete via calendar only (M < 2 -> pace "—", prediction "Complete").
+		bNoTS := NewBuilder(Config{
+			Vault: stubVaultProvider{snap: vault.DashboardSnapshot{Calendars: calendars}},
+			Now:   func() time.Time { return beforeRollover },
+		})
+		sNoTS := bNoTS.BuildSummary()
+		assertInt64PtrEqual(t, "PaceSeconds(M<2)", sNoTS.Overall.PaceSeconds, nil)
+		if sNoTS.Overall.PaceDisplay != "—" {
+			t.Fatalf("PaceDisplay(M<2) = %q, want %q", sNoTS.Overall.PaceDisplay, "—")
+		}
+		assertInt64PtrEqual(t, "PredictedCompletionUnix(complete)", sNoTS.Overall.PredictedCompletionUnix, nil)
+		if sNoTS.Overall.PredictedCompletionDisplay != "Complete" {
+			t.Fatalf("PredictedCompletionDisplay(complete) = %q, want %q", sNoTS.Overall.PredictedCompletionDisplay, "Complete")
+		}
+
+		// Case B: All stars complete with M >= 2 -> Complete + valid pace, then Dec rollover brings back projection.
+		nowState := beforeRollover
+		bWithTS := NewBuilder(Config{
+			Vault: stubVaultProvider{snap: vault.DashboardSnapshot{Calendars: calendars}},
+			Reconciler: stubReconcilerProvider{
+				snap: reconciler.DashboardSnapshot{
+					Solutions: map[string]reconciler.SolutionSummary{
+						"2025-12-1": {Year: 2025, Day: 12, Part: 1, BuildVersion: "v1", SolvedAtUnix: 1765500000},
+						"2025-12-2": {Year: 2025, Day: 12, Part: 2, BuildVersion: "auto-claimed", SolvedAtUnix: 1765503600},
+					},
+				},
+			},
+			Now: func() time.Time { return nowState },
+		})
+
+		sBefore := bWithTS.BuildSummary()
+		assertInt64PtrEqual(t, "PaceSeconds(complete,M>=2)", sBefore.Overall.PaceSeconds, ptrInt64(3600))
+		if sBefore.Overall.PaceDisplay != "1h 0m/star" {
+			t.Fatalf("PaceDisplay(complete,M>=2) = %q, want %q", sBefore.Overall.PaceDisplay, "1h 0m/star")
+		}
+		assertInt64PtrEqual(t, "PredictedCompletionUnix(before rollover)", sBefore.Overall.PredictedCompletionUnix, nil)
+		if sBefore.Overall.PredictedCompletionDisplay != "Complete" {
+			t.Fatalf("PredictedCompletionDisplay(before rollover) = %q, want %q", sBefore.Overall.PredictedCompletionDisplay, "Complete")
+		}
+
+		// Rollover into 2026: 24 new stars become eligible (unreleased days also count toward remainingStars).
+		nowState = afterRollover
+		sAfter := bWithTS.BuildSummary()
+		wantRemaining := puzzle.MaxStarsInYear(2026) // 24
+		wantAfterUnix := afterRollover.Unix() + int64(wantRemaining)*3600
+		assertInt64PtrEqual(t, "PredictedCompletionUnix(after rollover)", sAfter.Overall.PredictedCompletionUnix, ptrInt64(wantAfterUnix))
+		if sAfter.Overall.PredictedCompletionDisplay != FormatUnixPacificDate(wantAfterUnix) {
+			t.Fatalf("PredictedCompletionDisplay(after rollover) = %q, want %q", sAfter.Overall.PredictedCompletionDisplay, FormatUnixPacificDate(wantAfterUnix))
+		}
+	})
 }
