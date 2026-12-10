@@ -16,8 +16,11 @@ const (
 	day20DoorW
 )
 
+const day20Part2MinDoors = 1000
+
 func init() {
 	registry.Register(2018, 20, 1, solveDay20Part1)
+	registry.Register(2018, 20, 2, solveDay20Part2)
 }
 
 type day20Point struct {
@@ -193,4 +196,32 @@ func solveDay20Part1(ctx context.Context, input string) (string, error) {
 		}
 	}
 	return strconv.Itoa(maxDist), nil
+}
+
+func countDay20RoomsAtLeast(ctx context.Context, input string, minDoors int) (int, error) {
+	doors, err := buildDay20Doors(ctx, input)
+	if err != nil {
+		return 0, err
+	}
+
+	dist, err := day20RoomDistances(ctx, doors)
+	if err != nil {
+		return 0, err
+	}
+
+	count := 0
+	for _, d := range dist {
+		if d >= minDoors {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func solveDay20Part2(ctx context.Context, input string) (string, error) {
+	count, err := countDay20RoomsAtLeast(ctx, input, day20Part2MinDoors)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Itoa(count), nil
 }

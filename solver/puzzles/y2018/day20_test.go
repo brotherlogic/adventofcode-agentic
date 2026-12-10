@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
@@ -150,6 +151,166 @@ func TestDay20Part1ContextCanceled(t *testing.T) {
 	cancel()
 
 	_, err := solveDay20Part1(ctx, "^WNE$")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestDay20Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2018, Day: 20, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2018, 20, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay20CountRoomsAtLeast(t *testing.T) {
+	cases := []struct {
+		name     string
+		input    string
+		minDoors int
+		want     int
+	}{
+		{name: "example1 min0", input: "^WNE$", minDoors: 0, want: 4},
+		{name: "example1 min1", input: "^WNE$", minDoors: 1, want: 3},
+		{name: "example1 min2", input: "^WNE$", minDoors: 2, want: 2},
+		{name: "example1 min3", input: "^WNE$", minDoors: 3, want: 1},
+		{name: "example1 min4", input: "^WNE$", minDoors: 4, want: 0},
+		{name: "example2 min0", input: "^ENWWW(NEEE|SSE(EE|N))$", minDoors: 0, want: 16},
+		{name: "example2 min6", input: "^ENWWW(NEEE|SSE(EE|N))$", minDoors: 6, want: 10},
+		{name: "example2 min8", input: "^ENWWW(NEEE|SSE(EE|N))$", minDoors: 8, want: 6},
+		{name: "example2 min9", input: "^ENWWW(NEEE|SSE(EE|N))$", minDoors: 9, want: 4},
+		{name: "example2 min10", input: "^ENWWW(NEEE|SSE(EE|N))$", minDoors: 10, want: 1},
+		{name: "example2 min11", input: "^ENWWW(NEEE|SSE(EE|N))$", minDoors: 11, want: 0},
+		{name: "empty route min0", input: "^$", minDoors: 0, want: 1},
+		{name: "empty route min1", input: "^$", minDoors: 1, want: 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := countDay20RoomsAtLeast(context.Background(), tc.input, tc.minDoors)
+			if err != nil {
+				t.Fatalf("unexpected error for %q (minDoors=%d): %v", tc.input, tc.minDoors, err)
+			}
+			if got != tc.want {
+				t.Fatalf("countDay20RoomsAtLeast(%q, %d) = %d, want %d", tc.input, tc.minDoors, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay20Part2(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "example1",
+			input: "^WNE$",
+			want:  "0",
+		},
+		{
+			name:  "example2",
+			input: "^ENWWW(NEEE|SSE(EE|N))$",
+			want:  "0",
+		},
+		{
+			name:  "example3",
+			input: "^ENNWSWW(NEWS|)SSSEEN(WNSE|)EE(SWEN|)NNN$",
+			want:  "0",
+		},
+		{
+			name:  "example4",
+			input: "^ESSWWN(E|NNENN(EESS(WNSE|)SSS|WWWSSSSE(SW|NNNE)))$",
+			want:  "0",
+		},
+		{
+			name:  "example5",
+			input: "^WSSEESWWWNW(S|NENNEEEENN(ESSSSW(NWSW|SSEN)|WSWWN(E|WWS(E|SS))))$",
+			want:  "0",
+		},
+		{
+			name:  "below threshold 999",
+			input: "^" + strings.Repeat("E", 999) + "$",
+			want:  "0",
+		},
+		{
+			name:  "exact threshold 1000",
+			input: "^" + strings.Repeat("E", 1000) + "$",
+			want:  "1",
+		},
+		{
+			name:  "linear 1005",
+			input: "^" + strings.Repeat("E", 1005) + "$",
+			want:  "6",
+		},
+		{
+			name:  "branching at 999",
+			input: "^" + strings.Repeat("E", 999) + "(N|E|S)$",
+			want:  "3",
+		},
+		{
+			name:  "shortcut cycle under threshold",
+			input: "^(E|" + strings.Repeat("N", 500) + "E" + strings.Repeat("S", 500) + ")$",
+			want:  "0",
+		},
+		{
+			name:  "shortcut cycle crossing threshold",
+			input: "^(E|" + strings.Repeat("N", 1000) + "E" + strings.Repeat("S", 1000) + ")$",
+			want:  "3",
+		},
+		{
+			name:  "surrounding whitespace and CRLF",
+			input: "  \r\n^" + strings.Repeat("E", 1000) + "$\r\n  ",
+			want:  "1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay20Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("solveDay20Part2() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay20Part2InvalidInputs(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "missing start anchor", input: "WNE$"},
+		{name: "missing end anchor", input: "^WNE"},
+		{name: "unclosed paren", input: "^N(E|W$"},
+		{name: "invalid direction char", input: "^WNX$"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay20Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for invalid input %q, got nil", tc.input)
+			}
+		})
+	}
+}
+
+func TestDay20Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay20Part2(ctx, "^WNE$")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
