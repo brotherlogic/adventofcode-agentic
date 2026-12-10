@@ -15,10 +15,12 @@ const (
 	day18Lumberyard byte = '#'
 
 	day18Part1Minutes = 10
+	day18Part2Minutes = 1000000000
 )
 
 func init() {
 	registry.Register(2018, 18, 1, solveDay18Part1)
+	registry.Register(2018, 18, 2, solveDay18Part2)
 }
 
 type day18Grid struct {
@@ -146,12 +148,30 @@ func simulateDay18(ctx context.Context, g day18Grid, minutes int) (day18Grid, er
 	copy(cur, g.cells)
 	next := make([]byte, len(g.cells))
 
-	for m := 0; m < minutes; m++ {
+	seen := map[string]int{
+		string(cur): 0,
+	}
+
+	for m := 1; m <= minutes; m++ {
 		if err := ctx.Err(); err != nil {
 			return day18Grid{}, err
 		}
 		stepDay18(cur, next, g.width, g.height)
 		cur, next = next, cur
+
+		if prev, ok := seen[string(cur)]; ok {
+			cycleLen := m - prev
+			rem := (minutes - m) % cycleLen
+			for r := 0; r < rem; r++ {
+				if err := ctx.Err(); err != nil {
+					return day18Grid{}, err
+				}
+				stepDay18(cur, next, g.width, g.height)
+				cur, next = next, cur
+			}
+			break
+		}
+		seen[string(cur)] = m
 	}
 
 	return day18Grid{
@@ -173,7 +193,7 @@ func day18ResourceValue(g day18Grid) (trees, lumberyards, value int) {
 	return trees, lumberyards, trees * lumberyards
 }
 
-func solveDay18Part1(ctx context.Context, input string) (string, error) {
+func solveDay18(ctx context.Context, input string, minutes int) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -181,10 +201,18 @@ func solveDay18Part1(ctx context.Context, input string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	after, err := simulateDay18(ctx, grid, day18Part1Minutes)
+	after, err := simulateDay18(ctx, grid, minutes)
 	if err != nil {
 		return "", err
 	}
 	_, _, value := day18ResourceValue(after)
 	return strconv.Itoa(value), nil
+}
+
+func solveDay18Part1(ctx context.Context, input string) (string, error) {
+	return solveDay18(ctx, input, day18Part1Minutes)
+}
+
+func solveDay18Part2(ctx context.Context, input string) (string, error) {
+	return solveDay18(ctx, input, day18Part2Minutes)
 }
