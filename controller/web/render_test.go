@@ -54,6 +54,7 @@ func TestNewRendererAndEmbeddedCSS(t *testing.T) {
 		"--tier-medium: #f1c40f",
 		"--tier-slow: #e74c3c",
 		"ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+		"grid-template-columns: repeat(auto-fit, minmax(150px, 1fr))",
 		"@media (max-width: 768px)",
 		"overflow-wrap: anywhere",
 	}
@@ -644,6 +645,119 @@ func TestRenderOverviewAndYear_SummerPDT(t *testing.T) {
 	if strings.Contains(yrHTML, "UTC") {
 		t.Errorf("summer year HTML must not contain visible UTC")
 	}
+}
+
+func TestRenderOverview_PredictedCompletionAndPace(t *testing.T) {
+	r := DefaultRenderer()
+
+	t.Run("projected_date_and_pace", func(t *testing.T) {
+		summary := SummaryView{
+			Overall: OverallSummaryView{
+				StarsEarned:                142,
+				MaxStars:                   524,
+				CompletionPct:              27.1,
+				TotalRuntimeUs:             testInt64Ptr(12400),
+				TotalRuntimeDisplay:        "12.4ms",
+				CountedSolutions:           70,
+				PaceSeconds:                testInt64Ptr(8100),
+				PaceDisplay:                "2h 15m/star",
+				PredictedCompletionUnix:    testInt64Ptr(1807800000),
+				PredictedCompletionDisplay: "2027-04-15",
+			},
+		}
+
+		raw, err := r.RenderOverview(summary)
+		if err != nil {
+			t.Fatalf("RenderOverview() error: %v", err)
+		}
+		html := string(raw)
+		assertSafeRenderedHTML(t, html)
+
+		for _, want := range []string{
+			"Predicted Completion",
+			"Avg Pace (Last 20)",
+			`<time datetime="2027-04-15">2027-04-15</time>`,
+			"2h 15m/star",
+		} {
+			if !strings.Contains(html, want) {
+				t.Errorf("overview HTML missing %q", want)
+			}
+		}
+
+		idxCompletion := strings.Index(html, "Completion")
+		idxPredicted := strings.Index(html, "Predicted Completion")
+		idxPace := strings.Index(html, "Avg Pace (Last 20)")
+		idxRuntime := strings.Index(html, "Aggregate Runtime")
+		if idxCompletion < 0 || idxPredicted <= idxCompletion || idxPace <= idxPredicted || idxRuntime <= idxPace {
+			t.Errorf("unexpected stat-block ordering: completion=%d predicted=%d pace=%d runtime=%d",
+				idxCompletion, idxPredicted, idxPace, idxRuntime)
+		}
+		if strings.Contains(html, "UTC") {
+			t.Errorf("overview HTML must not contain visible UTC")
+		}
+	})
+
+	t.Run("complete_state", func(t *testing.T) {
+		summary := SummaryView{
+			Overall: OverallSummaryView{
+				StarsEarned:                524,
+				MaxStars:                   524,
+				CompletionPct:              100.0,
+				TotalRuntimeDisplay:        "1.23s",
+				PaceSeconds:                testInt64Ptr(2700),
+				PaceDisplay:                "45m/star",
+				PredictedCompletionUnix:    nil,
+				PredictedCompletionDisplay: "Complete",
+			},
+		}
+
+		raw, err := r.RenderOverview(summary)
+		if err != nil {
+			t.Fatalf("RenderOverview() complete error: %v", err)
+		}
+		html := string(raw)
+		assertSafeRenderedHTML(t, html)
+
+		if !strings.Contains(html, `<span class="stat-value mono star-gold">Complete</span>`) {
+			t.Errorf("complete overview HTML missing gold Complete span")
+		}
+		if !strings.Contains(html, "45m/star") {
+			t.Errorf("complete overview HTML missing 45m/star pace")
+		}
+		if strings.Contains(html, "<time datetime=\"Complete\"") {
+			t.Errorf("complete overview HTML must not wrap Complete in <time>")
+		}
+		if strings.Contains(html, "UTC") {
+			t.Errorf("complete overview HTML must not contain visible UTC")
+		}
+	})
+
+	t.Run("zero_value_fallback", func(t *testing.T) {
+		raw, err := r.RenderOverview(SummaryView{})
+		if err != nil {
+			t.Fatalf("RenderOverview(zero) error: %v", err)
+		}
+		html := string(raw)
+		assertSafeRenderedHTML(t, html)
+
+		for _, label := range []string{"Predicted Completion", "Avg Pace (Last 20)"} {
+			idx := strings.Index(html, label)
+			if idx < 0 {
+				t.Fatalf("zero-value overview HTML missing label %q", label)
+			}
+			blockEnd := strings.Index(html[idx:], "</div>")
+			if blockEnd < 0 {
+				t.Fatalf("missing closing div after %q", label)
+			}
+			block := html[idx : idx+blockEnd]
+			if !strings.Contains(block, `<span class="stat-value mono">—</span>`) {
+				t.Errorf("%s stat block did not render fallback em-dash: %s", label, block)
+			}
+		}
+		if strings.Contains(html, "UTC") {
+			t.Errorf("zero-value overview HTML must not contain visible UTC")
+		}
+	})
 }
 
 func TestRenderer_ConcurrentRenderRace(t *testing.T) {
