@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/bits"
 	"slices"
 	"strings"
 	"testing"
@@ -413,15 +414,9 @@ func TestDay16Part2DeductionAndExecution(t *testing.T) {
 	t.Run("cascading_elimination_with_hidden_and_naked_singles", func(t *testing.T) {
 		// Keep a minimal subset of samples that forces multi-round elimination
 		// where not every opcode number starts with a single candidate.
-		// Build minimal prefix per opcode by greedily trimming redundant samples
-		// while preserving uniqueness.
-		allSamples := parsedSamples.samples
-		kept := make([]day16Sample, 0, len(allSamples))
-		// First collect one sample per opcode number that has >1 matches when possible,
-		// then verify cascading resolution works on a hand-crafted ambiguous-start subset.
-		_ = kept
 		// Specifically prune samples from the full set as long as deduceDay16OpcodeMap still succeeds,
 		// ensuring minimal/cascading constraints rather than over-determined singletons.
+		allSamples := parsedSamples.samples
 		minimal := append([]day16Sample(nil), allSamples...)
 		for i := len(minimal) - 1; i >= 0; i-- {
 			candidate := append([]day16Sample(nil), minimal[:i]...)
@@ -429,6 +424,30 @@ func TestDay16Part2DeductionAndExecution(t *testing.T) {
 			if m, err := deduceDay16OpcodeMap(candidate); err == nil && m == perm {
 				minimal = candidate
 			}
+		}
+
+		var possible [16]uint16
+		for i := range possible {
+			possible[i] = (1 << 16) - 1
+		}
+		for _, s := range minimal {
+			var mask uint16
+			for opIdx, op := range day16Ops {
+				if out, ok := op.fn(s.before, s.inst[1], s.inst[2], s.inst[3]); ok && out == s.after {
+					mask |= 1 << uint(opIdx)
+				}
+			}
+			possible[s.inst[0]] &= mask
+		}
+		hasAmbiguous := false
+		for num := 0; num < 16; num++ {
+			if bits.OnesCount16(possible[num]) > 1 {
+				hasAmbiguous = true
+				break
+			}
+		}
+		if !hasAmbiguous {
+			t.Fatalf("expected minimal sample set to require multi-round cascading elimination, but all opcodes started as singletons")
 		}
 
 		var minText strings.Builder
@@ -442,6 +461,36 @@ func TestDay16Part2DeductionAndExecution(t *testing.T) {
 		got, err := fn(context.Background(), minText.String())
 		if err != nil {
 			t.Fatalf("unexpected error on minimal cascading samples: %v", err)
+		}
+		if got != "16" {
+			t.Fatalf("got %q, want %q", got, "16")
+		}
+	})
+
+	t.Run("deduce_sixteenth_opcode_when_absent_from_samples", func(t *testing.T) {
+		var absentSamples []day16Sample
+		var absentBuilder strings.Builder
+		for _, s := range parsedSamples.samples {
+			if s.inst[0] == 0 {
+				continue
+			}
+			absentSamples = append(absentSamples, s)
+			absentBuilder.WriteString(formatDay16Sample(s.before, s.inst[0], s.inst[1], s.inst[2], s.inst[3], s.after))
+			absentBuilder.WriteByte('\n')
+		}
+
+		deducedAbsent, err := deduceDay16OpcodeMap(absentSamples)
+		if err != nil {
+			t.Fatalf("deduceDay16OpcodeMap with opcode 0 absent failed: %v", err)
+		}
+		if deducedAbsent != perm {
+			t.Fatalf("deduced mapping = %v, want %v", deducedAbsent, perm)
+		}
+
+		absentText := absentBuilder.String() + "\n\n" + program
+		got, err := fn(context.Background(), absentText)
+		if err != nil {
+			t.Fatalf("unexpected error with opcode 0 absent from samples: %v", err)
 		}
 		if got != "16" {
 			t.Fatalf("got %q, want %q", got, "16")
