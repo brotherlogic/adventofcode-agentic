@@ -544,3 +544,191 @@ Tile 4:
 		})
 	}
 }
+
+func TestDay20Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2020, Day: 20, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 20, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestSolveDay20Part2Sample(t *testing.T) {
+	got, err := solveDay20Part2(context.Background(), day20SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "273" {
+		t.Fatalf("got %q, want %q", got, "273")
+	}
+}
+
+func TestSolveDay20Part2CRLFAndExtraBlankLines(t *testing.T) {
+	normalized := strings.ReplaceAll(day20SampleInput, "\n\n", "\n\n\n")
+	crlfInput := "\r\n\r\n" + strings.ReplaceAll(normalized, "\n", "\r\n") + "\r\n"
+
+	got, err := solveDay20Part2(context.Background(), crlfInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "273" {
+		t.Fatalf("got %q, want %q", got, "273")
+	}
+}
+
+func TestSolveDay20Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay20Part2(ctx, day20SampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err %v, want context.Canceled", err)
+	}
+}
+
+func TestCountDay20WaterRoughnessOrientationsAndOverlap(t *testing.T) {
+	makeBlankGrid := func(size int) [][]byte {
+		g := make([][]byte, size)
+		for r := range g {
+			g[r] = make([]byte, size)
+			for c := range g[r] {
+				g[r][c] = '.'
+			}
+		}
+		return g
+	}
+	placeMonster := func(g [][]byte, top, left int) {
+		for _, off := range day20SeaMonsterOffsets {
+			g[top+off[0]][left+off[1]] = '#'
+		}
+	}
+	toStrings := func(g [][]byte) []string {
+		out := make([]string, len(g))
+		for i, row := range g {
+			out[i] = string(row)
+		}
+		return out
+	}
+
+	// 1. Single monster + 3 extra '#' tested across all 8 dihedral orientations.
+	g1 := makeBlankGrid(20)
+	placeMonster(g1, 0, 0)
+	g1[19][0] = '#'
+	g1[19][1] = '#'
+	g1[19][2] = '#'
+
+	base := toStrings(g1)
+	orientations := make([][]string, 0, 8)
+	cur := base
+	for rot := 0; rot < 4; rot++ {
+		orientations = append(orientations, cur)
+		cur = rotateDay20CW(cur)
+	}
+	cur = flipDay20Horizontal(base)
+	for rot := 0; rot < 4; rot++ {
+		orientations = append(orientations, cur)
+		cur = rotateDay20CW(cur)
+	}
+	for idx, img := range orientations {
+		if got := countDay20WaterRoughness(img); got != 3 {
+			t.Fatalf("orientation %d: got %d, want 3", idx, got)
+		}
+	}
+
+	// 2. Overlapping sea monsters sharing cell (1, 18) plus 2 extra '#'.
+	g2 := makeBlankGrid(20)
+	placeMonster(g2, 0, 0)
+	placeMonster(g2, 1, 0)
+	g2[19][0] = '#'
+	g2[19][1] = '#'
+	if got := countDay20WaterRoughness(toStrings(g2)); got != 2 {
+		t.Fatalf("overlapping monsters: got %d, want 2", got)
+	}
+
+	// 3. Grids with zero sea monsters (including smaller than 3x20).
+	small := []string{"##", "#."}
+	if got := countDay20WaterRoughness(small); got != 3 {
+		t.Fatalf("small grid: got %d, want 3", got)
+	}
+	noMonster := []string{
+		".....",
+		".###.",
+		"..#..",
+		".....",
+		"#...#",
+	}
+	if got := countDay20WaterRoughness(noMonster); got != 6 {
+		t.Fatalf("noMonster grid: got %d, want 6", got)
+	}
+}
+
+func TestSolveDay20Part2InvalidInputs(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty",
+			input: "",
+		},
+		{
+			name: "2x2 tiles have zero inner pixels",
+			input: `Tile 1:
+#.
+.#
+
+Tile 2:
+.#
+#.
+
+Tile 3:
+.#
+#.
+
+Tile 4:
+#.
+.#
+`,
+		},
+		{
+			name: "unsolvable tile set",
+			input: `Tile 1:
+####
+####
+####
+####
+
+Tile 2:
+....
+....
+....
+....
+
+Tile 3:
+####
+####
+####
+####
+
+Tile 4:
+....
+....
+....
+....
+`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay20Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
