@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2020, 19, 1, solveDay19Part1)
+	registry.Register(2020, 19, 2, solveDay19Part2)
 }
 
 type day19Rule struct {
@@ -20,8 +21,9 @@ type day19Rule struct {
 }
 
 type day19Grammar struct {
-	rules []day19Rule
-	rule0 int
+	rules   []day19Rule
+	rule0   int
+	idToIdx map[int]int
 }
 
 type day19RawRule struct {
@@ -152,15 +154,12 @@ func parseDay19Input(input string) (day19Grammar, []string, error) {
 		rules[idx] = day19Rule{alts: alts}
 	}
 
-	if err := checkDay19Acyclic(rules, rule0); err != nil {
-		return day19Grammar{}, nil, err
-	}
-
-	return day19Grammar{rules: rules, rule0: rule0}, messages, nil
+	return day19Grammar{rules: rules, rule0: rule0, idToIdx: idToIdx}, messages, nil
 }
 
-// checkDay19Acyclic verifies via 3-color DFS that the rule graph has no cycles.
-func checkDay19Acyclic(rules []day19Rule, rule0 int) error {
+// checkDay19Acyclic verifies via 3-color DFS that the rule graph has no cycles,
+// optionally allowing direct self-recursion on allowSelfA and allowSelfB.
+func checkDay19Acyclic(rules []day19Rule, rule0, allowSelfA, allowSelfB int) error {
 	state := make([]uint8, len(rules))
 	var visit func(idx int) error
 	visit = func(idx int) error {
@@ -173,6 +172,9 @@ func checkDay19Acyclic(rules []day19Rule, rule0 int) error {
 		state[idx] = 1
 		for _, seq := range rules[idx].alts {
 			for _, subIdx := range seq {
+				if subIdx == idx && (idx == allowSelfA || idx == allowSelfB) {
+					continue
+				}
 				if err := visit(subIdx); err != nil {
 					return err
 				}
@@ -281,16 +283,7 @@ func (g day19Grammar) matches(msg string) bool {
 	return slices.Contains(m.match(g.rule0, 0), len(msg))
 }
 
-func solveDay19Part1(ctx context.Context, input string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-
-	grammar, messages, err := parseDay19Input(input)
-	if err != nil {
-		return "", err
-	}
-
+func countDay19Matches(ctx context.Context, grammar day19Grammar, messages []string) (string, error) {
 	count := 0
 	for i, msg := range messages {
 		if i&63 == 0 {
@@ -304,4 +297,49 @@ func solveDay19Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(count), nil
+}
+
+func solveDay19Part1(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	grammar, messages, err := parseDay19Input(input)
+	if err != nil {
+		return "", err
+	}
+
+	if err := checkDay19Acyclic(grammar.rules, grammar.rule0, -1, -1); err != nil {
+		return "", err
+	}
+
+	return countDay19Matches(ctx, grammar, messages)
+}
+
+func solveDay19Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	grammar, messages, err := parseDay19Input(input)
+	if err != nil {
+		return "", err
+	}
+
+	idx8, ok8 := grammar.idToIdx[8]
+	idx11, ok11 := grammar.idToIdx[11]
+	idx42, ok42 := grammar.idToIdx[42]
+	idx31, ok31 := grammar.idToIdx[31]
+	if !ok8 || !ok11 || !ok42 || !ok31 {
+		return "", fmt.Errorf("y2020 day19: part 2 requires rules 8, 11, 42, and 31")
+	}
+
+	grammar.rules[idx8] = day19Rule{alts: [][]int{{idx42}, {idx42, idx8}}}
+	grammar.rules[idx11] = day19Rule{alts: [][]int{{idx42, idx31}, {idx42, idx11, idx31}}}
+
+	if err := checkDay19Acyclic(grammar.rules, grammar.rule0, idx8, idx11); err != nil {
+		return "", err
+	}
+
+	return countDay19Matches(ctx, grammar, messages)
 }
