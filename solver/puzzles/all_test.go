@@ -4415,3 +4415,75 @@ func TestAllRegisters2019Day17Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "76")
 	}
 }
+
+func TestAllRegisters2019Day17Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 17, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2019, 17, 2)")
+	}
+
+	view := strings.Join([]string{
+		"^##",
+		"..#",
+		"..#",
+	}, "\n") + "\n\n"
+
+	prompt := "Main:\n"
+	loopAddr := 4 + 2*len(view) + 3 + 2*len(prompt)
+	onNLAddr := loopAddr + 2 + 4 + 3 + 4 + 4 + 4 + 3 + 3
+	haltAddr := onNLAddr + 4 + 4 + 4 + 3 + 4 + 3 + 2
+	dataStart := haltAddr + 1
+
+	zeroAddr := int64(dataStart)
+	oneAddr := int64(dataStart + 1)
+	modeAddr := int64(dataStart + 2)
+	chAddr := int64(dataStart + 3)
+	isNLAddr := int64(dataStart + 4)
+	prevChAddr := int64(dataStart + 5)
+	lineLenAddr := int64(dataStart + 6)
+	tooLongAddr := int64(dataStart + 7)
+	nlCountAddr := int64(dataStart + 8)
+	doneAddr := int64(dataStart + 9)
+	feedOKAddr := int64(dataStart + 10)
+
+	nums := []int64{1, zeroAddr, oneAddr, modeAddr}
+	for i := 0; i < len(view); i++ {
+		nums = append(nums, 104, int64(view[i]))
+	}
+	nums = append(nums, 1005, modeAddr, int64(haltAddr))
+	for i := 0; i < len(prompt); i++ {
+		nums = append(nums, 104, int64(prompt[i]))
+	}
+	nums = append(nums,
+		3, chAddr,
+		1008, chAddr, 10, isNLAddr,
+		1005, isNLAddr, int64(onNLAddr),
+		1001, chAddr, 0, prevChAddr,
+		1001, lineLenAddr, 1, lineLenAddr,
+		107, 20, lineLenAddr, tooLongAddr,
+		1005, tooLongAddr, int64(haltAddr),
+		1105, 1, int64(loopAddr),
+		1001, nlCountAddr, 1, nlCountAddr,
+		1101, 0, 0, lineLenAddr,
+		1008, nlCountAddr, 5, doneAddr,
+		1006, doneAddr, int64(loopAddr),
+		1008, prevChAddr, 110, feedOKAddr,
+		1006, feedOKAddr, int64(haltAddr),
+		104, 543210,
+		99,
+		0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	)
+
+	parts := make([]string, len(nums))
+	for i, n := range nums {
+		parts[i] = fmt.Sprintf("%d", n)
+	}
+
+	got, err := fn(context.Background(), strings.Join(parts, ","))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "543210" {
+		t.Fatalf("got %q, want %q", got, "543210")
+	}
+}
