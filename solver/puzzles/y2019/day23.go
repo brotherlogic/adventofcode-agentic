@@ -9,12 +9,14 @@ import (
 )
 
 const (
-	day23NumComputers       = 50
-	day23NATAddr      int64 = 255
+	day23NumComputers         = 50
+	day23NATAddr        int64 = 255
+	day23IdleEmptyReads       = 3
 )
 
 func init() {
 	registry.Register(2019, 23, 1, solveDay23Part1)
+	registry.Register(2019, 23, 2, solveDay23Part2)
 }
 
 type day23Packet struct {
@@ -25,13 +27,14 @@ type day23Packet struct {
 
 // day23NIC wraps an Intcode VM with non-blocking FIFO packet queues.
 type day23NIC struct {
-	addr    int64
-	vm      *day09IntcodeVM
-	halted  bool
-	inQueue []int64
-	inHead  int
-	outBuf  [3]int64
-	outLen  int
+	addr                  int64
+	vm                    *day09IntcodeVM
+	halted                bool
+	inQueue               []int64
+	inHead                int
+	outBuf                [3]int64
+	outLen                int
+	consecutiveEmptyReads int
 }
 
 func newDay23NIC(program []int64, addr int64) (*day23NIC, error) {
@@ -48,11 +51,12 @@ func newDay23NIC(program []int64, addr int64) (*day23NIC, error) {
 
 func (n *day23NIC) enqueuePacket(x, y int64) {
 	n.inQueue = append(n.inQueue, x, y)
+	n.consecutiveEmptyReads = 0
 }
 
-func (n *day23NIC) popInput() int64 {
+func (n *day23NIC) popInput() (int64, bool) {
 	if n.inHead >= len(n.inQueue) {
-		return -1
+		return -1, false
 	}
 	val := n.inQueue[n.inHead]
 	n.inHead++
@@ -64,7 +68,11 @@ func (n *day23NIC) popInput() int64 {
 		n.inQueue = n.inQueue[:remaining]
 		n.inHead = 0
 	}
-	return val
+	return val, true
+}
+
+func (n *day23NIC) isIdle() bool {
+	return n.inHead >= len(n.inQueue) && n.outLen == 0 && n.consecutiveEmptyReads >= day23IdleEmptyReads
 }
 
 // step executes a single Intcode instruction on the NIC.
@@ -168,7 +176,13 @@ func (n *day23NIC) step() (day23Packet, bool, error) {
 		if err != nil {
 			return day23Packet{}, false, fmt.Errorf("y2019 day23: nic %d: %w", n.addr, err)
 		}
-		if err := vm.writeMem(dst, n.popInput()); err != nil {
+		val, ok := n.popInput()
+		if ok {
+			n.consecutiveEmptyReads = 0
+		} else if n.consecutiveEmptyReads < day23IdleEmptyReads {
+			n.consecutiveEmptyReads++
+		}
+		if err := vm.writeMem(dst, val); err != nil {
 			return day23Packet{}, false, fmt.Errorf("y2019 day23: nic %d: %w", n.addr, err)
 		}
 		vm.ip += 2
@@ -183,6 +197,7 @@ func (n *day23NIC) step() (day23Packet, bool, error) {
 			return day23Packet{}, false, fmt.Errorf("y2019 day23: nic %d: %w", n.addr, err)
 		}
 		vm.ip += 2
+		n.consecutiveEmptyReads = 0
 		n.outBuf[n.outLen] = v1
 		n.outLen++
 		if n.outLen == 3 {
@@ -213,24 +228,32 @@ func (n *day23NIC) step() (day23Packet, bool, error) {
 	return day23Packet{}, false, nil
 }
 
-func solveDay23Part1Network(ctx context.Context, program []int64, numComputers int, targetAddr int64) (int64, error) {
+func initDay23NICs(ctx context.Context, program []int64, numComputers int) ([]*day23NIC, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if numComputers <= 0 {
-		return 0, fmt.Errorf("y2019 day23: invalid computer count %d", numComputers)
+		return nil, fmt.Errorf("y2019 day23: invalid computer count %d", numComputers)
 	}
 	if len(program) == 0 {
-		return 0, fmt.Errorf("y2019 day23: empty program")
+		return nil, fmt.Errorf("y2019 day23: empty program")
 	}
 
 	nics := make([]*day23NIC, numComputers)
 	for i := 0; i < numComputers; i++ {
 		nic, err := newDay23NIC(program, int64(i))
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		nics[i] = nic
+	}
+	return nics, nil
+}
+
+func solveDay23Part1Network(ctx context.Context, program []int64, numComputers int, targetAddr int64) (int64, error) {
+	nics, err := initDay23NICs(ctx, program, numComputers)
+	if err != nil {
+		return 0, err
 	}
 
 	active := numComputers
@@ -271,6 +294,90 @@ func solveDay23Part1Network(ctx context.Context, program []int64, numComputers i
 	return 0, fmt.Errorf("y2019 day23: all %d computers halted before any packet reached address %d", numComputers, targetAddr)
 }
 
+func solveDay23Part2Network(ctx context.Context, program []int64, numComputers int, natAddr int64) (int64, error) {
+	nics, err := initDay23NICs(ctx, program, numComputers)
+	if err != nil {
+		return 0, err
+	}
+
+	active := numComputers
+	var natX, natY int64
+	natHasPacket := false
+	var lastDeliveredY int64
+	hasLastDelivered := false
+
+	for round := 0; active > 0; round++ {
+		if round&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+
+		for _, nic := range nics {
+			if nic.halted {
+				continue
+			}
+
+			pkt, hasPkt, err := nic.step()
+			if err != nil {
+				return 0, err
+			}
+			if nic.halted {
+				active--
+				continue
+			}
+			if !hasPkt {
+				continue
+			}
+
+			if pkt.dest == natAddr {
+				natX = pkt.x
+				natY = pkt.y
+				natHasPacket = true
+				continue
+			}
+			if pkt.dest < 0 || pkt.dest >= int64(numComputers) {
+				return 0, fmt.Errorf("y2019 day23: nic %d sent packet to out-of-range address %d", nic.addr, pkt.dest)
+			}
+			nics[pkt.dest].enqueuePacket(pkt.x, pkt.y)
+		}
+
+		if active == 0 {
+			break
+		}
+
+		allIdle := true
+		for _, nic := range nics {
+			if !nic.halted && !nic.isIdle() {
+				allIdle = false
+				break
+			}
+		}
+		if !allIdle {
+			continue
+		}
+
+		if !natHasPacket {
+			return 0, fmt.Errorf("y2019 day23: network became idle before NAT received any packet")
+		}
+		if nics[0].halted {
+			return 0, fmt.Errorf("y2019 day23: computer 0 halted before NAT could deliver packet")
+		}
+		if hasLastDelivered && natY == lastDeliveredY {
+			return natY, nil
+		}
+
+		lastDeliveredY = natY
+		hasLastDelivered = true
+		for _, nic := range nics {
+			nic.consecutiveEmptyReads = 0
+		}
+		nics[0].enqueuePacket(natX, natY)
+	}
+
+	return 0, fmt.Errorf("y2019 day23: all %d computers halted before NAT delivered duplicate Y", numComputers)
+}
+
 func solveDay23Part1(ctx context.Context, input string) (string, error) {
 	program, err := parseDay05Program(ctx, input)
 	if err != nil {
@@ -278,6 +385,20 @@ func solveDay23Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	y, err := solveDay23Part1Network(ctx, program, day23NumComputers, day23NATAddr)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(y, 10), nil
+}
+
+func solveDay23Part2(ctx context.Context, input string) (string, error) {
+	program, err := parseDay05Program(ctx, input)
+	if err != nil {
+		return "", fmt.Errorf("y2019 day23: %w", err)
+	}
+
+	y, err := solveDay23Part2Network(ctx, program, day23NumComputers, day23NATAddr)
 	if err != nil {
 		return "", err
 	}
