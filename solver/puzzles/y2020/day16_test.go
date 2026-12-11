@@ -372,3 +372,297 @@ nearby tickets:
 		t.Fatalf("got err=%v, want context.Canceled", err)
 	}
 }
+
+func TestDay16Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2020, Day: 16, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 16, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay16FieldOrderSpecSample(t *testing.T) {
+	input := `class: 0-1 or 4-19
+row: 0-5 or 8-19
+seat: 0-13 or 16-19
+
+your ticket:
+11,12,13
+
+nearby tickets:
+3,9,18
+15,1,5
+5,14,9
+`
+	notes, err := parseDay16Input(input)
+	if err != nil {
+		t.Fatalf("parseDay16Input failed: %v", err)
+	}
+
+	positions, err := determineDay16FieldPositions(context.Background(), notes)
+	if err != nil {
+		t.Fatalf("determineDay16FieldPositions failed: %v", err)
+	}
+
+	got := make(map[string]int, len(notes.rules))
+	for i, rule := range notes.rules {
+		got[rule.name] = notes.yourTicket[positions[i]]
+	}
+
+	want := map[string]int{
+		"row":   11,
+		"class": 12,
+		"seat":  13,
+	}
+	for field, wantVal := range want {
+		if got[field] != wantVal {
+			t.Fatalf("field %q: got %d, want %d (all=%v)", field, got[field], wantVal, got)
+		}
+	}
+}
+
+func TestDay16Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2020, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 16, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name: "adapted_spec_sample",
+			input: `departure class: 0-1 or 4-19
+departure row: 0-5 or 8-19
+seat: 0-13 or 16-19
+
+your ticket:
+11,12,13
+
+nearby tickets:
+3,9,18
+15,1,5
+5,14,9
+`,
+			want: "132",
+		},
+		{
+			name: "discards_invalid_nearby_tickets_including_zero",
+			input: `departure class: 1-2 or 4-19
+departure row: 1-5 or 8-19
+seat: 1-13 or 16-19
+
+your ticket:
+11,12,13
+
+nearby tickets:
+0,12,13
+3,9,18
+15,1,5
+5,14,9
+99,1,2
+`,
+			want: "132",
+		},
+		{
+			name: "six_departure_fields_large_product",
+			input: `departure location: 1000-1000
+departure station: 2000-2000
+departure platform: 3000-3000
+departure track: 4000-4000
+departure date: 5000-5000
+departure time: 6000-6000
+arrival location: 1-10
+
+your ticket:
+6000,5000,4000,3000,2000,1000,5
+
+nearby tickets:
+6000,5000,4000,3000,2000,1000,7
+`,
+			want: "720000000000000000000",
+		},
+		{
+			name: "departure_word_boundary",
+			input: `departure: 5-7 or 40-44
+departures: 1-3 or 6-11
+departure gate: 13-40 or 45-50
+
+your ticket:
+7,1,14
+
+nearby tickets:
+7,3,47
+`,
+			want: "98",
+		},
+		{
+			name: "crlf_and_extra_whitespace",
+			input: "\r\n  departure class: 0-1 or 4-19  \r\n" +
+				"  departure row: 0-5 or 8-19  \r\n" +
+				"  seat: 0-13 or 16-19  \r\n\r\n" +
+				"  your ticket:  \r\n" +
+				"  11, 12, 13  \r\n\r\n" +
+				"  nearby tickets:  \r\n" +
+				"  3, 9, 18  \r\n" +
+				"  15, 1, 5  \r\n" +
+				"  5, 14, 9  \r\n\r\n",
+			want: "132",
+		},
+		{
+			name: "non_triangular_backtracking_resolution",
+			input: `departure alpha: 1-2 or 5-6
+departure beta: 1-2 or 5-6
+gamma: 10-11
+
+your ticket:
+2,5,10
+
+nearby tickets:
+1,6,11
+5,2,10
+`,
+			want: "10",
+		},
+		{
+			name: "valid_zero_value_on_departure_field",
+			input: `departure zone: 0-1
+arrival zone: 5-6
+
+your ticket:
+0,5
+
+nearby tickets:
+1,6
+`,
+			want: "0",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay16Part2InvalidInputs(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2020, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 16, 2) to be registered")
+	}
+
+	invalid := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty",
+			input: "",
+		},
+		{
+			name: "your_ticket_length_mismatch",
+			input: `departure a: 1-3
+b: 4-6
+
+your ticket:
+1
+
+nearby tickets:
+1,4
+`,
+		},
+		{
+			name: "nearby_ticket_length_mismatch",
+			input: `departure a: 1-3
+b: 4-6
+
+your ticket:
+1,4
+
+nearby tickets:
+1
+`,
+		},
+		{
+			name: "your_ticket_invalid_value",
+			input: `departure a: 1-3
+b: 4-6
+
+your ticket:
+1,99
+
+nearby tickets:
+2,5
+`,
+		},
+		{
+			name: "no_valid_assignment",
+			input: `departure a: 1-2
+b: 1-2
+c: 5-6
+
+your ticket:
+1,5,6
+
+nearby tickets:
+2,5,6
+`,
+		},
+		{
+			name: "no_departure_fields",
+			input: `class: 1-3
+row: 4-6
+
+your ticket:
+2,5
+
+nearby tickets:
+1,4
+`,
+		},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got %q", tc.name, got)
+			}
+		})
+	}
+}
+
+func TestDay16Part2CanceledContext(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2020, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 16, 2) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := fn(ctx, `departure class: 1-3 or 5-7
+
+your ticket:
+1
+
+nearby tickets:
+1
+`)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err=%v, want context.Canceled", err)
+	}
+}
