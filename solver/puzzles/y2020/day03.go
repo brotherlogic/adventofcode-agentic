@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2020, 3, 1, solveDay03Part1)
+	registry.Register(2020, 3, 2, solveDay03Part2)
 }
 
 func parseDay03Grid(ctx context.Context, input string) ([]string, error) {
@@ -103,4 +104,34 @@ func solveDay03Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(trees), nil
+}
+
+func solveDay03Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	grid, err := parseDay03Grid(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	slopes := [][2]int{
+		{1, 1},
+		{3, 1},
+		{5, 1},
+		{7, 1},
+		{1, 2},
+	}
+
+	product := int64(1)
+	for _, slope := range slopes {
+		trees, err := countDay03Trees(ctx, grid, slope[0], slope[1])
+		if err != nil {
+			return "", err
+		}
+		product *= int64(trees)
+	}
+
+	return strconv.FormatInt(product, 10), nil
 }
