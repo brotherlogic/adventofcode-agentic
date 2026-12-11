@@ -3,6 +3,7 @@ package y2019
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
@@ -10,11 +11,15 @@ import (
 
 const (
 	day16Part1Phases  = 100
+	day16Part2Phases  = 100
+	day16Part2Repeat  = 10000
 	day16OutputDigits = 8
+	day16OffsetDigits = 7
 )
 
 func init() {
 	registry.Register(2019, 16, 1, solveDay16Part1)
+	registry.Register(2019, 16, 2, solveDay16Part2)
 }
 
 func parseDay16Digits(input string) ([]int, error) {
@@ -116,4 +121,101 @@ func solveDay16Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 	return formatDay16Digits(out[:day16OutputDigits]), nil
+}
+
+func parseDay16Offset(digits []int) (int, error) {
+	if len(digits) < day16OffsetDigits {
+		return 0, fmt.Errorf("y2019 day16: expected at least %d digits for offset, got %d", day16OffsetDigits, len(digits))
+	}
+	offset := 0
+	for i := 0; i < day16OffsetDigits; i++ {
+		offset = offset*10 + digits[i]
+	}
+	return offset, nil
+}
+
+func runDay16RepeatedFFT(ctx context.Context, digits []int, repeat, phases, offset, outLen int) ([]int, error) {
+	if len(digits) == 0 {
+		return nil, fmt.Errorf("y2019 day16: empty input")
+	}
+	if repeat < 1 {
+		return nil, fmt.Errorf("y2019 day16: invalid repeat count %d", repeat)
+	}
+	if phases < 0 {
+		return nil, fmt.Errorf("y2019 day16: negative phases %d", phases)
+	}
+	if offset < 0 || outLen < 0 {
+		return nil, fmt.Errorf("y2019 day16: negative offset (%d) or output length (%d)", offset, outLen)
+	}
+	if len(digits) > math.MaxInt/repeat {
+		return nil, fmt.Errorf("y2019 day16: repeated signal length overflows int")
+	}
+	totalLen := len(digits) * repeat
+	if offset > totalLen || outLen > totalLen-offset {
+		return nil, fmt.Errorf("y2019 day16: offset %d + output %d exceeds signal length %d", offset, outLen, totalLen)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	// For indices in the second half of the signal, the FFT pattern has 0s before
+	// index i and +1s from i through totalLen-1, so each phase is a suffix sum mod 10.
+	if offset >= totalLen/2 {
+		tailLen := totalLen - offset
+		tail := make([]byte, tailLen)
+		baseLen := len(digits)
+		for t := 0; t < tailLen; t++ {
+			tail[t] = byte(digits[(offset+t)%baseLen])
+		}
+
+		for phase := 0; phase < phases; phase++ {
+			if ctx != nil {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			var sum byte
+			for j := tailLen - 1; j >= 0; j-- {
+				sum += tail[j]
+				if sum >= 10 {
+					sum -= 10
+				}
+				tail[j] = sum
+			}
+		}
+
+		res := make([]int, outLen)
+		for i := 0; i < outLen; i++ {
+			res[i] = int(tail[i])
+		}
+		return res, nil
+	}
+
+	expanded := make([]int, totalLen)
+	for r := 0; r < repeat; r++ {
+		copy(expanded[r*len(digits):], digits)
+	}
+	out, err := runDay16FFT(ctx, expanded, phases)
+	if err != nil {
+		return nil, err
+	}
+	return out[offset : offset+outLen], nil
+}
+
+func solveDay16Part2(ctx context.Context, input string) (string, error) {
+	digits, err := parseDay16Digits(input)
+	if err != nil {
+		return "", err
+	}
+	offset, err := parseDay16Offset(digits)
+	if err != nil {
+		return "", err
+	}
+	out, err := runDay16RepeatedFFT(ctx, digits, day16Part2Repeat, day16Part2Phases, offset, day16OutputDigits)
+	if err != nil {
+		return "", err
+	}
+	return formatDay16Digits(out), nil
 }

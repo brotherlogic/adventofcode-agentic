@@ -154,3 +154,120 @@ func TestSolveDay16Part1Errors(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestRunDay16RepeatedMatchesFullFFT(t *testing.T) {
+	tests := []struct {
+		name   string
+		raw    string
+		repeat int
+		offset int
+		outLen int
+	}{
+		{name: "even_below_half", raw: "12345", repeat: 4, offset: 4, outLen: 6},
+		{name: "even_at_half", raw: "12345", repeat: 4, offset: 10, outLen: 8},
+		{name: "even_above_half", raw: "12345", repeat: 4, offset: 12, outLen: 8},
+		{name: "odd_below_half", raw: "9876543", repeat: 3, offset: 5, outLen: 8},
+		{name: "odd_at_half", raw: "9876543", repeat: 3, offset: 10, outLen: 8},
+		{name: "odd_above_half", raw: "9876543", repeat: 3, offset: 13, outLen: 8},
+	}
+
+	for _, tc := range tests {
+		digits, err := parseDay16Digits(tc.raw)
+		if err != nil {
+			t.Fatalf("%s: parse failed: %v", tc.name, err)
+		}
+
+		expanded := make([]int, len(digits)*tc.repeat)
+		for r := 0; r < tc.repeat; r++ {
+			copy(expanded[r*len(digits):], digits)
+		}
+
+		for _, phases := range []int{0, 1, 4, 10} {
+			fullOut, err := runDay16FFT(context.Background(), expanded, phases)
+			if err != nil {
+				t.Fatalf("%s phases=%d: full FFT error: %v", tc.name, phases, err)
+			}
+			want := formatDay16Digits(fullOut[tc.offset : tc.offset+tc.outLen])
+
+			gotDigits, err := runDay16RepeatedFFT(context.Background(), digits, tc.repeat, phases, tc.offset, tc.outLen)
+			if err != nil {
+				t.Fatalf("%s phases=%d: repeated FFT error: %v", tc.name, phases, err)
+			}
+			got := formatDay16Digits(gotDigits)
+			if got != want {
+				t.Fatalf("%s phases=%d: got %q, want %q", tc.name, phases, got, want)
+			}
+		}
+	}
+}
+
+func TestSolveDay16Part2Examples(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "example1",
+			input: "03036732577212944063491565474664",
+			want:  "84462026",
+		},
+		{
+			name:  "example2",
+			input: "02935109699940807407585447034323",
+			want:  "78725270",
+		},
+		{
+			name:  "example3",
+			input: "03081770884921959731165446850517",
+			want:  "53553731",
+		},
+		{
+			name:  "whitespace_and_crlf",
+			input: "\r\n  03036732577212944063491565474664 \t\r\n",
+			want:  "84462026",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay16Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSolveDay16Part2Errors(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: " \t\r\n "},
+		{name: "non_digit", input: "0303673a577212944063491565474664"},
+		{name: "too_short_for_offset", input: "123456"},
+		{name: "internal_newline", input: strings.Join([]string{"0303673", "2577212"}, "\n")},
+		{name: "offset_beyond_total", input: "9999999"},
+		{name: "offset_equal_total", input: "0070000"},
+		{name: "offset_too_close_to_end", input: "0069993"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay16Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got nil", tc.input)
+			}
+		})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := solveDay16Part2(ctx, "03036732577212944063491565474664"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
