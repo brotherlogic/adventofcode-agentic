@@ -4852,3 +4852,22 @@ func TestAllRegisters2019Day23Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "20")
 	}
 }
+
+func TestAllRegisters2019Day23Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 23, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2019, 23, 2)")
+	}
+
+	// Computer 0 sends (255, 42, 777) and polls input while all others halt;
+	// NAT delivers 777 twice in a row on consecutive idle rounds.
+	prog := "3,100,1005,100,16,104,255,104,42,104,777,3,101,1105,1,11,99"
+
+	got, err := fn(context.Background(), prog)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "777" {
+		t.Fatalf("got %q, want %q", got, "777")
+	}
+}

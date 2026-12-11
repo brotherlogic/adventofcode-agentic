@@ -293,9 +293,204 @@ func TestDay23Part1Errors(t *testing.T) {
 	})
 }
 
+func TestDay23Part2NATOverwriteAndRepeat(t *testing.T) {
+	// Computer 0 sends two packets to 255; NAT must overwrite (10, 111) with (20, 222).
+	// Computer 0 then continuously polls input (ignoring delivered packets), while all
+	// other computers halt. NAT delivers (20, 222) twice in a row on consecutive idles.
+	prog := []int64{
+		3, 100, // 0..1: read addr
+		1005, 100, 22, // 2..4: non-zero addr -> halt at 22
+		104, 255, 104, 10, 104, 111, // 5..10: send (255, 10, 111)
+		104, 255, 104, 20, 104, 222, // 11..16: send (255, 20, 222)
+		3, 101, // 17..18: poll input
+		1105, 1, 17, // 19..21: loop polling
+		99, // 22: halt
+	}
+
+	got, err := solveDay23Part2(context.Background(), formatDay23Program(prog))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "222" {
+		t.Fatalf("got %q, want %q", got, "222")
+	}
+}
+
+func TestDay23Part2MultiComputerCascadeAndNonConsecutiveY(t *testing.T) {
+	// All 50 computers remain running; computers 2..49 continuously poll -1.
+	// Computer 0 sends (255, 1, 999) then (255, 1, 100), then loops forwarding any
+	// received (X, Y) packet to computer 1.
+	// Computer 1 responds to X=1 -> (255, 2, 200), X=2 -> (255, 3, 100) [non-consecutive],
+	// X=3 -> (255, 4, 300), X=4 -> (255, 5, 300) [consecutive Y=300 repeat].
+	prog := []int64{
+		// 0..24: dispatch by boot address
+		3, 200, // 0..1
+		1008, 200, 0, 201, // 2..5
+		1005, 201, 25, // 6..8: computer 0
+		1008, 200, 1, 201, // 9..12
+		1005, 201, 60, // 13..15: computer 1
+		3, 202, // 16..17: computers 2..49 poll -1
+		1105, 1, 16, // 18..20
+		0, 0, 0, 0, // 21..24: padding
+
+		// 25..59: computer 0
+		104, 255, 104, 1, 104, 999, // 25..30
+		104, 255, 104, 1, 104, 100, // 31..36
+		3, 210, // 37..38: poll X
+		1008, 210, -1, 201, // 39..42
+		1005, 201, 37, // 43..45
+		3, 211, // 46..47: read Y
+		104, 1, 4, 210, 4, 211, // 48..53: forward (1, X, Y)
+		1105, 1, 37, // 54..56: loop
+		0, 0, 0, // 57..59: padding
+
+		// 60..138: computer 1
+		3, 210, // 60..61: poll X
+		1008, 210, -1, 201, // 62..65
+		1005, 201, 60, // 66..68
+		3, 211, // 69..70: read Y
+		1008, 210, 1, 201, // 71..74
+		1005, 201, 100, // 75..77
+		1008, 210, 2, 201, // 78..81
+		1005, 201, 110, // 82..84
+		1008, 210, 3, 201, // 85..88
+		1005, 201, 120, // 89..91
+		1008, 210, 4, 201, // 92..95
+		1005, 201, 130, // 96..98
+		99,                                              // 99: unexpected X
+		104, 255, 104, 2, 104, 200, 1105, 1, 60, 0,      // 100..109
+		104, 255, 104, 3, 104, 100, 1105, 1, 60, 0,      // 110..119
+		104, 255, 104, 4, 104, 300, 1105, 1, 60, 0,      // 120..129
+		104, 255, 104, 5, 104, 300, 1105, 1, 60,         // 130..138
+	}
+
+	got, err := solveDay23Part2(context.Background(), formatDay23Program(prog))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "300" {
+		t.Fatalf("got %q, want %q", got, "300")
+	}
+}
+
+func TestDay23Part2ZeroAndNegativeY(t *testing.T) {
+	cases := []struct {
+		name  string
+		wantY int64
+		want  string
+	}{
+		{name: "zero Y", wantY: 0, want: "0"},
+		{name: "large negative Y", wantY: -9876543210123, want: "-9876543210123"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prog := []int64{
+				3, 100,
+				1005, 100, 16,
+				104, 255, 104, 7, 104, tc.wantY,
+				3, 101,
+				1105, 1, 11,
+				99,
+			}
+
+			got, err := solveDay23Part2(context.Background(), formatDay23Program(prog))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay23Part2Errors(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty input",
+			input: "   \n",
+		},
+		{
+			name:  "invalid token",
+			input: "104,abc,99",
+		},
+		{
+			name:  "all computers halt",
+			input: "3,10,99",
+		},
+		{
+			name:  "network idles before NAT receives any packet",
+			input: "3,10,1105,1,0",
+		},
+		{
+			name:  "computer 0 halts before NAT delivery while others idle",
+			input: "3,100,1005,100,12,104,255,104,1,104,2,99,3,101,1105,1,12",
+		},
+		{
+			name:  "invalid negative destination address",
+			input: "3,10,104,-1,104,0,104,0,99",
+		},
+		{
+			name:  "invalid out-of-range destination address",
+			input: "3,10,104,50,104,0,104,0,99",
+		},
+		{
+			name:  "unknown opcode",
+			input: "3,10,77,99",
+		},
+		{
+			name:  "negative instruction",
+			input: "-5,99",
+		},
+		{
+			name:  "negative jump target",
+			input: "1105,1,-3,99",
+		},
+		{
+			name:  "unexpected mode digits",
+			input: "10099",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay23Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+
+	t.Run("pre-cancelled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := solveDay23Part2(ctx, "3,10,104,255,104,1,104,2,3,11,1105,1,8"); err == nil {
+			t.Fatal("expected error for cancelled context")
+		}
+	})
+
+	t.Run("cancelled context on non-idle infinite computation loop", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			cancel()
+		}()
+		if _, err := solveDay23Part2(ctx, "1105,1,0"); err == nil {
+			t.Fatal("expected error when context is cancelled during infinite loop")
+		}
+	})
+}
+
 func TestDay23RegisteredInDefaultRegistry(t *testing.T) {
-	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 23, Part: 1})
-	if !ok || fn == nil {
+	fn1, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 23, Part: 1})
+	if !ok || fn1 == nil {
 		t.Fatalf("expected (2019, 23, 1) to be registered")
+	}
+	fn2, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 23, Part: 2})
+	if !ok || fn2 == nil {
+		t.Fatalf("expected (2019, 23, 2) to be registered")
 	}
 }
