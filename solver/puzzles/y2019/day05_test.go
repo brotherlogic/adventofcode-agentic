@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
@@ -262,4 +263,345 @@ func TestDay05Part1CanceledContext(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got err=%v, want context.Canceled", err)
 	}
+}
+
+func TestDay05Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2019, Day: 5, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2019, 5, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay05Part2RunIntcodeExamples(t *testing.T) {
+	largerProgram := []int64{
+		3, 21, 1008, 21, 8, 20, 1005, 20, 22, 107, 8, 21, 20, 1006, 20, 31,
+		1106, 0, 36, 98, 0, 0, 1002, 21, 125, 20, 4, 20, 1105, 1, 46, 104,
+		999, 1105, 1, 46, 1101, 1000, 1, 20, 4, 20, 1105, 1, 46, 98, 99,
+	}
+
+	tests := []struct {
+		name        string
+		program     []int64
+		inputs      []int64
+		wantOutputs []int64
+	}{
+		{
+			name:        "eq_pos_below_8",
+			program:     []int64{3, 9, 8, 9, 10, 9, 4, 9, 99, -1, 8},
+			inputs:      []int64{7},
+			wantOutputs: []int64{0},
+		},
+		{
+			name:        "eq_pos_equal_8",
+			program:     []int64{3, 9, 8, 9, 10, 9, 4, 9, 99, -1, 8},
+			inputs:      []int64{8},
+			wantOutputs: []int64{1},
+		},
+		{
+			name:        "eq_pos_above_8",
+			program:     []int64{3, 9, 8, 9, 10, 9, 4, 9, 99, -1, 8},
+			inputs:      []int64{9},
+			wantOutputs: []int64{0},
+		},
+		{
+			name:        "lt_pos_below_8",
+			program:     []int64{3, 9, 7, 9, 10, 9, 4, 9, 99, -1, 8},
+			inputs:      []int64{7},
+			wantOutputs: []int64{1},
+		},
+		{
+			name:        "lt_pos_equal_8",
+			program:     []int64{3, 9, 7, 9, 10, 9, 4, 9, 99, -1, 8},
+			inputs:      []int64{8},
+			wantOutputs: []int64{0},
+		},
+		{
+			name:        "lt_pos_above_8",
+			program:     []int64{3, 9, 7, 9, 10, 9, 4, 9, 99, -1, 8},
+			inputs:      []int64{9},
+			wantOutputs: []int64{0},
+		},
+		{
+			name:        "eq_imm_below_8",
+			program:     []int64{3, 3, 1108, -1, 8, 3, 4, 3, 99},
+			inputs:      []int64{7},
+			wantOutputs: []int64{0},
+		},
+		{
+			name:        "eq_imm_equal_8",
+			program:     []int64{3, 3, 1108, -1, 8, 3, 4, 3, 99},
+			inputs:      []int64{8},
+			wantOutputs: []int64{1},
+		},
+		{
+			name:        "eq_imm_above_8",
+			program:     []int64{3, 3, 1108, -1, 8, 3, 4, 3, 99},
+			inputs:      []int64{9},
+			wantOutputs: []int64{0},
+		},
+		{
+			name:        "lt_imm_below_8",
+			program:     []int64{3, 3, 1107, -1, 8, 3, 4, 3, 99},
+			inputs:      []int64{7},
+			wantOutputs: []int64{1},
+		},
+		{
+			name:        "lt_imm_equal_8",
+			program:     []int64{3, 3, 1107, -1, 8, 3, 4, 3, 99},
+			inputs:      []int64{8},
+			wantOutputs: []int64{0},
+		},
+		{
+			name:        "lt_imm_above_8",
+			program:     []int64{3, 3, 1107, -1, 8, 3, 4, 3, 99},
+			inputs:      []int64{9},
+			wantOutputs: []int64{0},
+		},
+		{
+			name:        "jump_pos_zero",
+			program:     []int64{3, 12, 6, 12, 15, 1, 13, 14, 13, 4, 13, 99, -1, 0, 1, 9},
+			inputs:      []int64{0},
+			wantOutputs: []int64{0},
+		},
+		{
+			name:        "jump_pos_nonzero_pos",
+			program:     []int64{3, 12, 6, 12, 15, 1, 13, 14, 13, 4, 13, 99, -1, 0, 1, 9},
+			inputs:      []int64{5},
+			wantOutputs: []int64{1},
+		},
+		{
+			name:        "jump_pos_nonzero_neg",
+			program:     []int64{3, 12, 6, 12, 15, 1, 13, 14, 13, 4, 13, 99, -1, 0, 1, 9},
+			inputs:      []int64{-3},
+			wantOutputs: []int64{1},
+		},
+		{
+			name:        "jump_imm_zero",
+			program:     []int64{3, 3, 1105, -1, 9, 1101, 0, 0, 12, 4, 12, 99, 1},
+			inputs:      []int64{0},
+			wantOutputs: []int64{0},
+		},
+		{
+			name:        "jump_imm_nonzero_pos",
+			program:     []int64{3, 3, 1105, -1, 9, 1101, 0, 0, 12, 4, 12, 99, 1},
+			inputs:      []int64{5},
+			wantOutputs: []int64{1},
+		},
+		{
+			name:        "jump_imm_nonzero_neg",
+			program:     []int64{3, 3, 1105, -1, 9, 1101, 0, 0, 12, 4, 12, 99, 1},
+			inputs:      []int64{-3},
+			wantOutputs: []int64{1},
+		},
+		{
+			name:        "larger_input_5",
+			program:     largerProgram,
+			inputs:      []int64{5},
+			wantOutputs: []int64{999},
+		},
+		{
+			name:        "larger_input_7",
+			program:     largerProgram,
+			inputs:      []int64{7},
+			wantOutputs: []int64{999},
+		},
+		{
+			name:        "larger_input_8",
+			program:     largerProgram,
+			inputs:      []int64{8},
+			wantOutputs: []int64{1000},
+		},
+		{
+			name:        "larger_input_9",
+			program:     largerProgram,
+			inputs:      []int64{9},
+			wantOutputs: []int64{1001},
+		},
+		{
+			name:        "mixed_modes_105_1005",
+			program:     []int64{105, 0, 7, 1005, 8, 6, 104, 1, 99, 0},
+			inputs:      nil,
+			wantOutputs: []int64{1},
+		},
+		{
+			name:        "mixed_modes_106_1006",
+			program:     []int64{106, 1, 7, 1006, 8, 6, 104, 2, 99, 0},
+			inputs:      nil,
+			wantOutputs: []int64{2},
+		},
+		{
+			name:        "mixed_modes_107_1007_negative",
+			program:     []int64{107, -5, 15, 13, 1007, 16, -1, 14, 4, 13, 4, 14, 99, 0, 0, -3, -2},
+			inputs:      nil,
+			wantOutputs: []int64{1, 1},
+		},
+		{
+			name:        "mixed_modes_108_1008_negative",
+			program:     []int64{108, -3, 15, 13, 1008, 16, -2, 14, 4, 13, 4, 14, 99, 0, 0, -2, -2},
+			inputs:      nil,
+			wantOutputs: []int64{0, 1},
+		},
+		{
+			name:        "opcode5_taken_via_1005",
+			program:     []int64{1005, 6, 4, 99, 104, 77, 99},
+			inputs:      nil,
+			wantOutputs: []int64{77},
+		},
+		{
+			name:        "opcode6_taken_via_1006",
+			program:     []int64{1006, 7, 4, 99, 104, 88, 99, 0},
+			inputs:      nil,
+			wantOutputs: []int64{88},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := slices.Clone(tc.program)
+			_, gotOutputs, err := runIntcodeDay05(context.Background(), tc.program, tc.inputs)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !slices.Equal(gotOutputs, tc.wantOutputs) {
+				t.Fatalf("outputs got %v, want %v", gotOutputs, tc.wantOutputs)
+			}
+			if !slices.Equal(tc.program, orig) {
+				t.Fatalf("input slice was mutated: got %v, want %v", tc.program, orig)
+			}
+		})
+	}
+}
+
+func TestDay05Part2Solver(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 5, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2019, 5, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "echo_5",
+			input: "3,0,4,0,99",
+			want:  "5",
+		},
+		{
+			name: "larger_example_whitespace_crlf",
+			input: "  3,21,1008,21,8,20,1005,20,22,107,8,21,20,1006,20,31,\r\n" +
+				"1106,0,36,98,0,0,1002,21,125,20,4,20,1105,1,46,104,\r\n" +
+				"999,1105,1,46,1101,1000,1,20,4,20,1105,1,46,98,99 \r\n",
+			want: "999",
+		},
+		{
+			name:  "lt_pos_8",
+			input: "3,9,7,9,10,9,4,9,99,-1,8",
+			want:  "1",
+		},
+		{
+			name:  "eq_imm_8",
+			input: "3,3,1108,-1,8,3,4,3,99",
+			want:  "0",
+		},
+		{
+			name:  "jump_pos_nonzero",
+			input: "3,12,6,12,15,1,13,14,13,4,13,99,-1,0,1,9",
+			want:  "1",
+		},
+		{
+			name:  "eq_imm_5",
+			input: "3,3,1108,-1,5,3,4,3,99",
+			want:  "1",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay05Part2InvalidInputs(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 5, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2019, 5, 2) to be registered")
+	}
+
+	invalid := []struct {
+		name  string
+		input string
+	}{
+		{name: "truncated_opcode_5", input: "5,1"},
+		{name: "truncated_opcode_6", input: "6,0"},
+		{name: "truncated_opcode_7", input: "7,1,2"},
+		{name: "truncated_opcode_8", input: "8,1,2"},
+		{name: "invalid_mode_205", input: "205,1,0,99"},
+		{name: "invalid_mode_2006", input: "2006,0,0,99"},
+		{name: "invalid_mode_207", input: "207,1,2,3,99"},
+		{name: "invalid_mode_2008", input: "2008,1,2,3,99"},
+		{name: "extra_high_mode_10005", input: "10005,1,0,99"},
+		{name: "extra_high_mode_10006", input: "10006,0,0,99"},
+		{name: "extra_high_mode_100007", input: "100007,1,2,3,99"},
+		{name: "extra_high_mode_100008", input: "100008,1,2,3,99"},
+		{name: "write_in_immediate_mode_7", input: "10007,1,2,3,99"},
+		{name: "write_in_immediate_mode_8", input: "10008,1,2,3,99"},
+		{name: "oob_jump_target_5_negative", input: "1105,1,-1,99"},
+		{name: "oob_jump_target_5_high", input: "1105,1,99,99"},
+		{name: "oob_jump_target_6_negative", input: "1106,0,-1,99"},
+		{name: "oob_jump_target_6_high", input: "1106,0,99,99"},
+		{name: "oob_read_opcode_7", input: "7,99,0,0,99"},
+		{name: "oob_write_opcode_8", input: "1108,1,1,99,99"},
+		{name: "no_outputs", input: "99"},
+		{name: "multiple_outputs", input: "3,7,104,0,104,42,99,0"},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got %q", tc.input, got)
+			}
+		})
+	}
+}
+
+func TestDay05Part2CanceledContext(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 5, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2019, 5, 2) to be registered")
+	}
+
+	t.Run("already_canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := fn(ctx, "3,0,4,0,99")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got err=%v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("infinite_jump_loop_deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+
+		_, err := fn(ctx, "1105,1,0")
+		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			t.Fatalf("got err=%v, want DeadlineExceeded or Canceled", err)
+		}
+	})
 }
