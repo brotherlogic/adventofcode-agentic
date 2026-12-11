@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2020, 12, 1, solveDay12Part1)
+	registry.Register(2020, 12, 2, solveDay12Part2)
 }
 
 type day12Instruction struct {
@@ -128,6 +129,79 @@ func solveDay12Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	dist, err := simulateDay12Part1(ctx, insts)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(dist, 10), nil
+}
+
+func simulateDay12Part2(ctx context.Context, insts []day12Instruction) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	var x, y int64
+	wx, wy := int64(10), int64(1)
+
+	for i, inst := range insts {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+
+		switch inst.action {
+		case 'N':
+			wy += inst.value
+		case 'S':
+			wy -= inst.value
+		case 'E':
+			wx += inst.value
+		case 'W':
+			wx -= inst.value
+		case 'R':
+			steps := int((inst.value / 90) % 4)
+			switch steps {
+			case 1:
+				wx, wy = wy, -wx
+			case 2:
+				wx, wy = -wx, -wy
+			case 3:
+				wx, wy = -wy, wx
+			}
+		case 'L':
+			steps := int((inst.value / 90) % 4)
+			switch steps {
+			case 1:
+				wx, wy = -wy, wx
+			case 2:
+				wx, wy = -wx, -wy
+			case 3:
+				wx, wy = wy, -wx
+			}
+		case 'F':
+			x += wx * inst.value
+			y += wy * inst.value
+		default:
+			return 0, fmt.Errorf("y2020 day12: unknown action %q", inst.action)
+		}
+	}
+
+	return absInt64(x) + absInt64(y), nil
+}
+
+func solveDay12Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	insts, err := parseDay12Instructions(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	dist, err := simulateDay12Part2(ctx, insts)
 	if err != nil {
 		return "", err
 	}
