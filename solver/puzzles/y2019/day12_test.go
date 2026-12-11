@@ -173,3 +173,151 @@ func TestSolveDay12Part1ErrorsAndCancellation(t *testing.T) {
 		t.Fatalf("got err %v, want context.Canceled", err)
 	}
 }
+
+func TestSolveDay12Part2Examples(t *testing.T) {
+	ex1 := `<x=-1, y=0, z=2>
+<x=2, y=-10, z=-7>
+<x=4, y=-8, z=8>
+<x=3, y=5, z=-1>`
+
+	axisTests := []struct {
+		name string
+		pos  []int64
+		want int64
+	}{
+		{name: "example1-x", pos: []int64{-1, 2, 4, 3}, want: 18},
+		{name: "example1-y", pos: []int64{0, -10, -8, 5}, want: 28},
+		{name: "example1-z", pos: []int64{2, -7, 8, -1}, want: 44},
+	}
+	for _, tc := range axisTests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := findDay12AxisPeriod(context.Background(), tc.pos)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %d, want %d", got, tc.want)
+			}
+		})
+	}
+
+	got1, err := solveDay12Part2(context.Background(), ex1)
+	if err != nil {
+		t.Fatalf("example 1 failed: %v", err)
+	}
+	if got1 != "2772" {
+		t.Fatalf("example 1 got %q, want %q", got1, "2772")
+	}
+
+	ex2 := `<x=-8, y=-10, z=0>
+<x=5, y=5, z=10>
+<x=2, y=-7, z=3>
+<x=9, y=-8, z=-3>`
+	got2, err := solveDay12Part2(context.Background(), ex2)
+	if err != nil {
+		t.Fatalf("example 2 failed: %v", err)
+	}
+	if got2 != "4686774924" {
+		t.Fatalf("example 2 got %q, want %q", got2, "4686774924")
+	}
+}
+
+func TestSolveDay12Part2EdgeCasesAndBruteForceCrossCheck(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "period-6-moons",
+			input: "<x=0, y=0, z=0>\n<x=0, y=0, z=0>\n<x=0, y=0, z=0>\n<x=4, y=4, z=4>\n",
+			want:  "6",
+		},
+		{
+			name:  "crlf-and-extra-spaces",
+			input: "  < x = 0 , y = 0 , z = 0 >\r\n<x=0, y=0, z=0>\r\n<x=0, y=0, z=0>\r\n<x=4, y=4, z=4>\r\n  ",
+			want:  "6",
+		},
+		{
+			name:  "identical-moons",
+			input: "<x=1, y=2, z=3>\n<x=1, y=2, z=3>\n",
+			want:  "1",
+		},
+		{
+			name:  "single-moon",
+			input: "<x=5, y=-3, z=2>\n",
+			want:  "1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay12Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// Cross-check Example 1 with direct 3D stepDay12 brute-force simulation.
+	ex1 := `<x=-1, y=0, z=2>
+<x=2, y=-10, z=-7>
+<x=4, y=-8, z=8>
+<x=3, y=5, z=-1>`
+	initMoons, err := parseDay12Moons(ex1)
+	if err != nil {
+		t.Fatalf("parseDay12Moons failed: %v", err)
+	}
+	moons := append([]day12Moon(nil), initMoons...)
+	var bruteSteps int
+	for step := 1; step <= 2772; step++ {
+		stepDay12(moons)
+		if reflect.DeepEqual(moons, initMoons) {
+			bruteSteps = step
+			break
+		}
+	}
+	if bruteSteps != 2772 {
+		t.Fatalf("brute-force first repeat = %d, want 2772", bruteSteps)
+	}
+	got, err := solveDay12Part2(context.Background(), ex1)
+	if err != nil {
+		t.Fatalf("solveDay12Part2 failed: %v", err)
+	}
+	if got != "2772" {
+		t.Fatalf("solveDay12Part2 got %q, want %q", got, "2772")
+	}
+}
+
+func TestSolveDay12Part2ErrorsAndCancellation(t *testing.T) {
+	badInputs := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace", input: "   \n\t\n  "},
+		{name: "missing-brackets", input: "x=1, y=2, z=3"},
+		{name: "wrong-coord-count", input: "<x=1, y=2>"},
+		{name: "wrong-axis-order", input: "<y=1, x=2, z=3>"},
+		{name: "missing-equals", input: "<x1, y=2, z=3>"},
+		{name: "non-integer", input: "<x=1, y=abc, z=3>"},
+	}
+
+	for _, tc := range badInputs {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay12Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got nil", tc.input)
+			}
+		})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := solveDay12Part2(ctx, "<x=0, y=0, z=0>\n<x=4, y=4, z=4>\n")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err %v, want context.Canceled", err)
+	}
+}
