@@ -9,10 +9,14 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
-const day15Part1TargetTurn = 2020
+const (
+	day15Part1TargetTurn = 2020
+	day15Part2TargetTurn = 30000000
+)
 
 func init() {
 	registry.Register(2020, 15, 1, solveDay15Part1)
+	registry.Register(2020, 15, 2, solveDay15Part2)
 }
 
 func parseDay15Input(input string) ([]int, error) {
@@ -58,45 +62,40 @@ func playDay15MemoryGame(ctx context.Context, starting []int, targetTurn int) (i
 	}
 
 	// Spoken numbers after the initial list are strictly < targetTurn, so a dense
-	// slice covers the common case and a small map handles larger starting values.
+	// slice covers all turns without map lookups in the hot loop.
 	lastSeen := make([]int32, targetTurn)
-	var overflow map[int]int
-
-	recordTurn := func(num, turn int) {
-		if num < targetTurn {
-			lastSeen[num] = int32(turn)
-			return
-		}
-		if overflow == nil {
-			overflow = make(map[int]int)
-		}
-		overflow[num] = turn
-	}
-
-	lookupTurn := func(num int) int {
-		if num < targetTurn {
-			return int(lastSeen[num])
-		}
-		if overflow == nil {
-			return 0
-		}
-		return overflow[num]
-	}
 
 	for i := 0; i < len(starting)-1; i++ {
-		recordTurn(starting[i], i+1)
+		if starting[i] < targetTurn {
+			lastSeen[starting[i]] = int32(i + 1)
+		}
 	}
 
 	last := starting[len(starting)-1]
-	for turn := len(starting) + 1; turn <= targetTurn; turn++ {
-		if turn&1023 == 0 {
+	startTurn := len(starting) + 1
+	if last >= targetTurn {
+		// Any starting value >= targetTurn cannot be spoken again after the
+		// starting sequence, so resolve its immediate next turn directly.
+		next := 0
+		for i := len(starting) - 2; i >= 0; i-- {
+			if starting[i] == last {
+				next = len(starting) - (i + 1)
+				break
+			}
+		}
+		last = next
+		startTurn++
+	}
+
+	for turn := startTurn; turn <= targetTurn; turn++ {
+		if turn&65535 == 0 {
 			if err := ctx.Err(); err != nil {
 				return 0, err
 			}
 		}
 
-		prev := lookupTurn(last)
-		recordTurn(last, turn-1)
+		prev := int(lastSeen[last])
+		lastSeen[last] = int32(turn - 1)
 		if prev == 0 {
 			last = 0
 		} else {
@@ -107,7 +106,7 @@ func playDay15MemoryGame(ctx context.Context, starting []int, targetTurn int) (i
 	return last, nil
 }
 
-func solveDay15Part1(ctx context.Context, input string) (string, error) {
+func solveDay15(ctx context.Context, input string, targetTurn int) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -117,10 +116,18 @@ func solveDay15Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	ans, err := playDay15MemoryGame(ctx, starting, day15Part1TargetTurn)
+	ans, err := playDay15MemoryGame(ctx, starting, targetTurn)
 	if err != nil {
 		return "", err
 	}
 
 	return strconv.Itoa(ans), nil
+}
+
+func solveDay15Part1(ctx context.Context, input string) (string, error) {
+	return solveDay15(ctx, input, day15Part1TargetTurn)
+}
+
+func solveDay15Part2(ctx context.Context, input string) (string, error) {
+	return solveDay15(ctx, input, day15Part2TargetTurn)
 }
