@@ -4,12 +4,20 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
+const (
+	day11GlyphHeight = 6
+	day11CellWidth   = 5
+	day11MaxWidth    = 512
+)
+
 func init() {
 	registry.Register(2019, 11, 1, solveDay11Part1)
+	registry.Register(2019, 11, 2, solveDay11Part2)
 }
 
 type day11Point struct {
@@ -246,4 +254,223 @@ func solveDay11Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(paintedCount), nil
+}
+
+var day11TightFont6 = map[string]byte{
+	".##.\n#..#\n#..#\n####\n#..#\n#..#":     'A',
+	"###.\n#..#\n###.\n#..#\n#..#\n###.":     'B',
+	".##.\n#..#\n#...\n#...\n#..#\n.##.":     'C',
+	"###.\n#..#\n#..#\n#..#\n#..#\n###.":     'D',
+	"####\n#...\n###.\n#...\n#...\n####":     'E',
+	"####\n#...\n###.\n#...\n#...\n#...":     'F',
+	".##.\n#..#\n#...\n#.##\n#..#\n.###":     'G',
+	"#..#\n#..#\n####\n#..#\n#..#\n#..#":     'H',
+	"###\n.#.\n.#.\n.#.\n.#.\n###":          'I',
+	"..##\n...#\n...#\n...#\n#..#\n.##.":     'J',
+	"#..#\n#.#.\n##..\n#.#.\n#.#.\n#..#":     'K',
+	"#...\n#...\n#...\n#...\n#...\n####":     'L',
+	".##.\n#..#\n#..#\n#..#\n#..#\n.##.":     'O',
+	"###.\n#..#\n#..#\n###.\n#...\n#...":     'P',
+	"###.\n#..#\n#..#\n###.\n#.#.\n#..#":     'R',
+	".###\n#...\n#...\n.##.\n...#\n###.":     'S',
+	".###\n#...\n.##.\n...#\n...#\n###.":     'S',
+	"#..#\n#..#\n#..#\n#..#\n#..#\n.##.":     'U',
+	"#...#\n#...#\n.#.#.\n..#..\n..#..\n..#..": 'Y',
+	"#.#\n#.#\n.#.\n.#.\n.#.\n.#.":          'Y',
+	"####\n...#\n..#.\n.#..\n#...\n####":     'Z',
+}
+
+var day11Font5x6 = map[string]byte{
+	".##..\n#..#.\n#..#.\n####.\n#..#.\n#..#.": 'A',
+	"###..\n#..#.\n###..\n#..#.\n#..#.\n###..": 'B',
+	".##..\n#..#.\n#....\n#....\n#..#.\n.##..": 'C',
+	"###..\n#..#.\n#..#.\n#..#.\n#..#.\n###..": 'D',
+	"####.\n#....\n###..\n#....\n#....\n####.": 'E',
+	"####.\n#....\n###..\n#....\n#....\n#....": 'F',
+	".##..\n#..#.\n#....\n#.##.\n#..#.\n.###.": 'G',
+	"#..#.\n#..#.\n####.\n#..#.\n#..#.\n#..#.": 'H',
+	".###.\n..#..\n..#..\n..#..\n..#..\n.###.": 'I',
+	"###..\n.#...\n.#...\n.#...\n.#...\n###..": 'I',
+	"..##.\n...#.\n...#.\n...#.\n#..#.\n.##..": 'J',
+	"#..#.\n#.#..\n##...\n#.#..\n#.#..\n#..#.": 'K',
+	"#....\n#....\n#....\n#....\n#....\n####.": 'L',
+	".##..\n#..#.\n#..#.\n#..#.\n#..#.\n.##..": 'O',
+	"###..\n#..#.\n#..#.\n###..\n#....\n#....": 'P',
+	"###..\n#..#.\n#..#.\n###..\n#.#..\n#..#.": 'R',
+	".###.\n#....\n#....\n.##..\n...#.\n###..": 'S',
+	".###.\n#....\n.##..\n...#.\n...#.\n###..": 'S',
+	"#..#.\n#..#.\n#..#.\n#..#.\n#..#.\n.##..": 'U',
+	"#...#\n#...#\n.#.#.\n..#..\n..#..\n..#..": 'Y',
+	"#.#..\n#.#..\n.#...\n.#...\n.#...\n.#...": 'Y',
+	"####.\n...#.\n..#..\n.#...\n#....\n####.": 'Z',
+}
+
+func decodeDay11Tight(grid []bool, colHasLit []bool, width, height int) (string, bool) {
+	var msg strings.Builder
+	var glyphBuf strings.Builder
+
+	for x := 0; x < width; {
+		if !colHasLit[x] {
+			x++
+			continue
+		}
+		colStart := x
+		for x < width && colHasLit[x] {
+			x++
+		}
+		colEnd := x - 1
+		glyphW := colEnd - colStart + 1
+
+		glyphBuf.Reset()
+		glyphBuf.Grow(height * (glyphW + 1))
+		for y := 0; y < height; y++ {
+			if y > 0 {
+				glyphBuf.WriteByte('\n')
+			}
+			rowOffset := y * width
+			for col := colStart; col <= colEnd; col++ {
+				if grid[rowOffset+col] {
+					glyphBuf.WriteByte('#')
+				} else {
+					glyphBuf.WriteByte('.')
+				}
+			}
+		}
+
+		ch, ok := day11TightFont6[glyphBuf.String()]
+		if !ok {
+			return "", false
+		}
+		msg.WriteByte(ch)
+	}
+
+	if msg.Len() == 0 {
+		return "", false
+	}
+	return msg.String(), true
+}
+
+func decodeDay11FixedStride(grid []bool, width, height, leftPad int) (string, bool) {
+	paddedW := ((leftPad + width + day11CellWidth - 1) / day11CellWidth) * day11CellWidth
+	numCells := paddedW / day11CellWidth
+
+	var msg strings.Builder
+	var glyphBuf strings.Builder
+	msg.Grow(numCells)
+
+	for cell := 0; cell < numCells; cell++ {
+		cellStart := cell * day11CellWidth
+		hasLit := false
+		glyphBuf.Reset()
+		glyphBuf.Grow(height * (day11CellWidth + 1))
+
+		for y := 0; y < height; y++ {
+			if y > 0 {
+				glyphBuf.WriteByte('\n')
+			}
+			rowOffset := y * width
+			for dx := 0; dx < day11CellWidth; dx++ {
+				gx := cellStart + dx - leftPad
+				if gx >= 0 && gx < width && grid[rowOffset+gx] {
+					glyphBuf.WriteByte('#')
+					hasLit = true
+				} else {
+					glyphBuf.WriteByte('.')
+				}
+			}
+		}
+
+		if !hasLit {
+			continue
+		}
+		ch, ok := day11Font5x6[glyphBuf.String()]
+		if !ok {
+			return "", false
+		}
+		msg.WriteByte(ch)
+	}
+
+	if msg.Len() == 0 {
+		return "", false
+	}
+	return msg.String(), true
+}
+
+func decodeDay11Panels(panels map[day11Point]int64) (string, error) {
+	hasWhite := false
+	var minX, maxX, minY, maxY int
+	for pt, color := range panels {
+		if color != 1 {
+			continue
+		}
+		if !hasWhite {
+			minX, maxX = pt.x, pt.x
+			minY, maxY = pt.y, pt.y
+			hasWhite = true
+			continue
+		}
+		if pt.x < minX {
+			minX = pt.x
+		}
+		if pt.x > maxX {
+			maxX = pt.x
+		}
+		if pt.y < minY {
+			minY = pt.y
+		}
+		if pt.y > maxY {
+			maxY = pt.y
+		}
+	}
+
+	if !hasWhite {
+		return "", fmt.Errorf("y2019 day11: no white panels painted")
+	}
+
+	width := maxX - minX + 1
+	height := maxY - minY + 1
+	if height != day11GlyphHeight {
+		return "", fmt.Errorf("y2019 day11: unexpected painted height %d (want %d)", height, day11GlyphHeight)
+	}
+	if width <= 0 || width > day11MaxWidth {
+		return "", fmt.Errorf("y2019 day11: painted width %d out of renderable bounds", width)
+	}
+
+	grid := make([]bool, width*height)
+	colHasLit := make([]bool, width)
+	for pt, color := range panels {
+		if color != 1 {
+			continue
+		}
+		gx := pt.x - minX
+		gy := pt.y - minY
+		grid[gy*width+gx] = true
+		colHasLit[gx] = true
+	}
+
+	if decoded, ok := decodeDay11Tight(grid, colHasLit, width, height); ok {
+		return decoded, nil
+	}
+
+	for _, leftPad := range []int{0, 1} {
+		if decoded, ok := decodeDay11FixedStride(grid, width, height, leftPad); ok {
+			return decoded, nil
+		}
+	}
+
+	return "", fmt.Errorf("y2019 day11: unrecognized glyph in painted %dx%d grid", width, height)
+}
+
+func solveDay11Part2(ctx context.Context, input string) (string, error) {
+	program, err := parseDay05Program(ctx, input)
+	if err != nil {
+		return "", fmt.Errorf("y2019 day11: %w", err)
+	}
+
+	panels, _, err := runDay11Robot(ctx, program, 1)
+	if err != nil {
+		return "", err
+	}
+
+	return decodeDay11Panels(panels)
 }
