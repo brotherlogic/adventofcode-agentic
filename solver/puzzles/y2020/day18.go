@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2020, 18, 1, solveDay18Part1)
+	registry.Register(2020, 18, 2, solveDay18Part2)
 }
 
 type day18TokenKind uint8
@@ -66,8 +67,9 @@ func tokenizeDay18(line string) ([]day18Token, error) {
 }
 
 type day18Parser struct {
-	tokens []day18Token
-	pos    int
+	tokens        []day18Token
+	pos           int
+	addPrecedence bool
 }
 
 func (p *day18Parser) peek() (day18Token, bool) {
@@ -78,6 +80,13 @@ func (p *day18Parser) peek() (day18Token, bool) {
 }
 
 func (p *day18Parser) parseExpr() (int64, error) {
+	if p.addPrecedence {
+		return p.parseMul()
+	}
+	return p.parseEqualPrecedence()
+}
+
+func (p *day18Parser) parseEqualPrecedence() (int64, error) {
 	val, err := p.parseAtom()
 	if err != nil {
 		return 0, err
@@ -98,6 +107,50 @@ func (p *day18Parser) parseExpr() (int64, error) {
 		} else {
 			val *= rhs
 		}
+	}
+
+	return val, nil
+}
+
+func (p *day18Parser) parseMul() (int64, error) {
+	val, err := p.parseAdd()
+	if err != nil {
+		return 0, err
+	}
+
+	for {
+		tok, ok := p.peek()
+		if !ok || tok.kind != day18TokMul {
+			break
+		}
+		p.pos++
+		rhs, err := p.parseAdd()
+		if err != nil {
+			return 0, err
+		}
+		val *= rhs
+	}
+
+	return val, nil
+}
+
+func (p *day18Parser) parseAdd() (int64, error) {
+	val, err := p.parseAtom()
+	if err != nil {
+		return 0, err
+	}
+
+	for {
+		tok, ok := p.peek()
+		if !ok || tok.kind != day18TokPlus {
+			break
+		}
+		p.pos++
+		rhs, err := p.parseAtom()
+		if err != nil {
+			return 0, err
+		}
+		val += rhs
 	}
 
 	return val, nil
@@ -130,9 +183,10 @@ func (p *day18Parser) parseAtom() (int64, error) {
 	}
 }
 
-// evalDay18Part1Line evaluates a single arithmetic expression using equal
-// left-to-right precedence for '+' and '*' with parentheses overriding order.
-func evalDay18Part1Line(line string) (int64, error) {
+// evalDay18Line evaluates a single arithmetic expression. When addPrecedence
+// is false, '+' and '*' share equal left-to-right precedence; when true, '+' is
+// evaluated before '*'. Parentheses always override precedence.
+func evalDay18Line(line string, addPrecedence bool) (int64, error) {
 	tokens, err := tokenizeDay18(line)
 	if err != nil {
 		return 0, err
@@ -141,7 +195,7 @@ func evalDay18Part1Line(line string) (int64, error) {
 		return 0, fmt.Errorf("y2020 day18: empty expression")
 	}
 
-	p := day18Parser{tokens: tokens}
+	p := day18Parser{tokens: tokens, addPrecedence: addPrecedence}
 	val, err := p.parseExpr()
 	if err != nil {
 		return 0, err
@@ -152,7 +206,7 @@ func evalDay18Part1Line(line string) (int64, error) {
 	return val, nil
 }
 
-func solveDay18Part1(ctx context.Context, input string) (string, error) {
+func solveDay18(ctx context.Context, input string, addPrecedence bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -173,7 +227,7 @@ func solveDay18Part1(ctx context.Context, input string) (string, error) {
 			continue
 		}
 
-		val, err := evalDay18Part1Line(line)
+		val, err := evalDay18Line(line, addPrecedence)
 		if err != nil {
 			return "", fmt.Errorf("line %d: %w", i+1, err)
 		}
@@ -186,4 +240,12 @@ func solveDay18Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(sum, 10), nil
+}
+
+func solveDay18Part1(ctx context.Context, input string) (string, error) {
+	return solveDay18(ctx, input, false)
+}
+
+func solveDay18Part2(ctx context.Context, input string) (string, error) {
+	return solveDay18(ctx, input, true)
 }
