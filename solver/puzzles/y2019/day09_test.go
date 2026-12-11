@@ -311,3 +311,54 @@ func TestSolveDay09Part1(t *testing.T) {
 		}
 	})
 }
+
+func TestSolveDay09Part2(t *testing.T) {
+	t.Run("synthetic BOOST sensor boost program with input 2", func(t *testing.T) {
+		input := "109,1000,203,0,2108,2,0,1001,1005,1001,14,104,999,99,1101,1125899906842624,2000000,1002,4,1002,99"
+		gotPart2, err := solveDay09Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("unexpected error for part 2: %v", err)
+		}
+		if gotPart2 != "1125899908842624" {
+			t.Fatalf("part 2 got %q, want %q", gotPart2, "1125899908842624")
+		}
+
+		gotPart1, err := solveDay09Part1(context.Background(), input)
+		if err != nil {
+			t.Fatalf("unexpected error for part 1: %v", err)
+		}
+		if gotPart1 != "999" {
+			t.Fatalf("part 1 got %q, want %q", gotPart1, "999")
+		}
+	})
+
+	t.Run("rejects zero outputs", func(t *testing.T) {
+		_, err := solveDay09Part2(context.Background(), "99")
+		if err == nil || !strings.Contains(err.Error(), "no outputs") {
+			t.Fatalf("expected no outputs error, got %v", err)
+		}
+	})
+
+	t.Run("rejects multiple outputs", func(t *testing.T) {
+		_, err := solveDay09Part2(context.Background(), "104,1,104,2,99")
+		if err == nil || !strings.Contains(err.Error(), "expected single output") {
+			t.Fatalf("expected multiple outputs error, got %v", err)
+		}
+	})
+
+	t.Run("cancelled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := solveDay09Part2(ctx, "104,1,99")
+		if err == nil {
+			t.Fatalf("expected error on cancelled context, got nil")
+		}
+	})
+
+	t.Run("registry registration", func(t *testing.T) {
+		fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 9, Part: 2})
+		if !ok || fn == nil {
+			t.Fatalf("expected (2019, 9, 2) to be registered")
+		}
+	})
+}
