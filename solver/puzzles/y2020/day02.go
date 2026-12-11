@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2020, 2, 1, solveDay02Part1)
+	registry.Register(2020, 2, 2, solveDay02Part2)
 }
 
 type day02Entry struct {
@@ -117,6 +118,39 @@ func solveDay02Part1(ctx context.Context, input string) (string, error) {
 			}
 		}
 		if count >= e.first && count <= e.second {
+			valid++
+		}
+	}
+
+	return strconv.Itoa(valid), nil
+}
+
+func solveDay02Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	entries, err := parseDay02Entries(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	valid := 0
+	for i, e := range entries {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		if e.first < 1 || e.second < 1 {
+			return "", fmt.Errorf("y2020 day02: line %d invalid 1-based positions %d-%d", i+1, e.first, e.second)
+		}
+
+		runes := []rune(e.password)
+		pos1 := e.first <= len(runes) && runes[e.first-1] == e.letter
+		pos2 := e.second <= len(runes) && runes[e.second-1] == e.letter
+		if pos1 != pos2 {
 			valid++
 		}
 	}
