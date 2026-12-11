@@ -10,6 +10,7 @@ import (
 
 func init() {
 	registry.Register(2019, 9, 1, solveDay09Part1)
+	registry.Register(2019, 9, 2, solveDay09Part2)
 }
 
 type day09IntcodeVM struct {
@@ -245,13 +246,13 @@ func runIntcodeDay09(ctx context.Context, program []int64, inputs []int64) ([]in
 	}
 }
 
-func solveDay09Part1(ctx context.Context, input string) (string, error) {
+func solveDay09(ctx context.Context, input string, mode int64) (string, error) {
 	program, err := parseDay05Program(ctx, input)
 	if err != nil {
 		return "", fmt.Errorf("y2019 day09: %w", err)
 	}
 
-	outputs, err := runIntcodeDay09(ctx, program, []int64{1})
+	outputs, err := runIntcodeDay09(ctx, program, []int64{mode})
 	if err != nil {
 		return "", err
 	}
@@ -263,4 +264,12 @@ func solveDay09Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(outputs[0], 10), nil
+}
+
+func solveDay09Part1(ctx context.Context, input string) (string, error) {
+	return solveDay09(ctx, input, 1)
+}
+
+func solveDay09Part2(ctx context.Context, input string) (string, error) {
+	return solveDay09(ctx, input, 2)
 }
