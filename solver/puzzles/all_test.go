@@ -2,6 +2,7 @@ package puzzles
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -4381,5 +4382,36 @@ func TestAllRegisters2019Day16Part2(t *testing.T) {
 	}
 	if got != "84462026" {
 		t.Fatalf("got %q, want %q", got, "84462026")
+	}
+}
+
+func TestAllRegisters2019Day17Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 17, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2019, 17, 1)")
+	}
+
+	view := strings.Join([]string{
+		"..#..........",
+		"..#..........",
+		"#######...###",
+		"#.#...#...#.#",
+		"#############",
+		"..#...#...#..",
+		"..#####...^..",
+	}, "\n") + "\n\n"
+
+	var parts []string
+	for i := 0; i < len(view); i++ {
+		parts = append(parts, fmt.Sprintf("104,%d", view[i]))
+	}
+	parts = append(parts, "99")
+
+	got, err := fn(context.Background(), strings.Join(parts, ","))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "76" {
+		t.Fatalf("got %q, want %q", got, "76")
 	}
 }
