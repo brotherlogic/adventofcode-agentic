@@ -179,3 +179,124 @@ func TestDay23Part1CanceledContext(t *testing.T) {
 		t.Fatalf("got err=%v, want context.Canceled", err)
 	}
 }
+
+func TestDay23Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2020, Day: 23, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 23, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay23Part2Example(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2020, Day: 23, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 23, 2) to be registered")
+	}
+
+	got, err := fn(context.Background(), "\r\n  389125467 \r\n")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "149245887792" {
+		t.Fatalf("got %q, want %q", got, "149245887792")
+	}
+}
+
+func TestDay23Part2SmallExtension(t *testing.T) {
+	initial := []int{5, 4, 3, 2, 1}
+
+	tests := []struct {
+		name      string
+		totalCups int
+		moves     int
+		want1     int32
+		want2     int32
+		wantProd  int64
+	}{
+		{
+			name:      "10_cups_1_move",
+			totalCups: 10,
+			moves:     1,
+			want1:     4,
+			want2:     3,
+			wantProd:  12,
+		},
+		{
+			name:      "10_cups_2_moves",
+			totalCups: 10,
+			moves:     2,
+			want1:     6,
+			want2:     7,
+			wantProd:  42,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			next, err := playDay23CupsExtended(context.Background(), initial, tc.totalCups, tc.moves)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			c1 := next[1]
+			c2 := next[c1]
+			if c1 != tc.want1 || c2 != tc.want2 {
+				t.Fatalf("cups after 1 = (%d, %d), want (%d, %d)", c1, c2, tc.want1, tc.want2)
+			}
+			if prod := day23Part2Product(next); prod != tc.wantProd {
+				t.Fatalf("product = %d, want %d", prod, tc.wantProd)
+			}
+		})
+	}
+}
+
+func TestDay23Part2InvalidInputs(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2020, Day: 23, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 23, 2) to be registered")
+	}
+
+	invalid := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: " \t\r\n"},
+		{name: "one_cup", input: "1"},
+		{name: "three_cups", input: "123"},
+		{name: "contains_zero", input: "01234"},
+		{name: "non_digit", input: "389a25467"},
+		{name: "internal_whitespace", input: "389 125467"},
+		{name: "multiple_lines", input: "3891\n25467"},
+		{name: "duplicate_label", input: "389125463"},
+		{name: "missing_cup_one", input: "23456"},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got %q", tc.input, got)
+			}
+		})
+	}
+}
+
+func TestDay23Part2CanceledContext(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2020, Day: 23, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 23, 2) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := fn(ctx, "389125467")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err=%v, want context.Canceled", err)
+	}
+}
