@@ -5259,3 +5259,19 @@ func TestAllRegisters2020Day06Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "11")
 	}
 }
+
+func TestAllRegisters2020Day06Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2020, Day: 6, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2020, 6, 2)")
+	}
+
+	sample := "abc\n\na\nb\nc\n\nab\nac\n\na\na\na\na\n\nb\n"
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "6" {
+		t.Fatalf("got %q, want %q", got, "6")
+	}
+}
