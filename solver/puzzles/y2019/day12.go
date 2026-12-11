@@ -3,6 +3,7 @@ package y2019
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2019, 12, 1, solveDay12Part1)
+	registry.Register(2019, 12, 2, solveDay12Part2)
 }
 
 type day12Vec3 struct {
@@ -157,4 +159,89 @@ func solveDay12Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 	return strconv.FormatInt(energy, 10), nil
+}
+
+func findDay12AxisPeriod(ctx context.Context, initPos []int64) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	n := len(initPos)
+	if n == 0 {
+		return 0, fmt.Errorf("y2019 day12: empty axis positions")
+	}
+
+	pos := make([]int64, n)
+	copy(pos, initPos)
+	vel := make([]int64, n)
+
+	for steps := int64(1); ; steps++ {
+		if steps&0xffff == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+
+		for i := 0; i < n; i++ {
+			for j := i + 1; j < n; j++ {
+				d := day12Delta(pos[i], pos[j])
+				vel[i] += d
+				vel[j] -= d
+			}
+		}
+
+		matched := true
+		for i := range pos {
+			pos[i] += vel[i]
+			if vel[i] != 0 || pos[i] != initPos[i] {
+				matched = false
+			}
+		}
+		if matched {
+			return steps, nil
+		}
+	}
+}
+
+func day12LCM(a, b *big.Int) *big.Int {
+	if a.Sign() == 0 || b.Sign() == 0 {
+		return big.NewInt(0)
+	}
+	g := new(big.Int).GCD(nil, nil, a, b)
+	return new(big.Int).Mul(new(big.Int).Quo(a, g), b)
+}
+
+func solveDay12Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	moons, err := parseDay12Moons(input)
+	if err != nil {
+		return "", err
+	}
+
+	xs := make([]int64, len(moons))
+	ys := make([]int64, len(moons))
+	zs := make([]int64, len(moons))
+	for i, m := range moons {
+		xs[i] = m.pos.x
+		ys[i] = m.pos.y
+		zs[i] = m.pos.z
+	}
+
+	px, err := findDay12AxisPeriod(ctx, xs)
+	if err != nil {
+		return "", err
+	}
+	py, err := findDay12AxisPeriod(ctx, ys)
+	if err != nil {
+		return "", err
+	}
+	pz, err := findDay12AxisPeriod(ctx, zs)
+	if err != nil {
+		return "", err
+	}
+
+	lcmXY := day12LCM(big.NewInt(px), big.NewInt(py))
+	lcmXYZ := day12LCM(lcmXY, big.NewInt(pz))
+	return lcmXYZ.String(), nil
 }
