@@ -17,11 +17,13 @@ const (
 
 func init() {
 	registry.Register(2020, 14, 1, solveDay14Part1)
+	registry.Register(2020, 14, 2, solveDay14Part2)
 }
 
 type day14Mask struct {
-	orMask  uint64
-	andMask uint64
+	orMask    uint64
+	andMask   uint64
+	floatMask uint64
 }
 
 func parseDay14Mask(raw string) (day14Mask, error) {
@@ -31,6 +33,7 @@ func parseDay14Mask(raw string) (day14Mask, error) {
 
 	orMask := uint64(0)
 	andMask := day14Mask36
+	floatMask := uint64(0)
 	for i := 0; i < day14BitWidth; i++ {
 		bit := uint64(1) << (day14BitWidth - 1 - i)
 		switch raw[i] {
@@ -39,14 +42,16 @@ func parseDay14Mask(raw string) (day14Mask, error) {
 		case '0':
 			andMask &^= bit
 		case 'X':
+			floatMask |= bit
 		default:
 			return day14Mask{}, fmt.Errorf("y2020 day14: invalid mask character %q at index %d", raw[i], i)
 		}
 	}
 
 	return day14Mask{
-		orMask:  orMask,
-		andMask: andMask,
+		orMask:    orMask,
+		andMask:   andMask,
+		floatMask: floatMask,
 	}, nil
 }
 
@@ -76,6 +81,44 @@ func parseDay14MemWrite(lhs, rhs string) (uint64, uint64, error) {
 }
 
 func solveDay14Part1(ctx context.Context, input string) (string, error) {
+	return solveDay14(ctx, input, func(_ context.Context, mem map[uint64]uint64, mask day14Mask, addr, val uint64) error {
+		mem[addr] = (val & mask.andMask) | mask.orMask
+		return nil
+	})
+}
+
+func solveDay14Part2(ctx context.Context, input string) (string, error) {
+	return solveDay14(ctx, input, func(ctx context.Context, mem map[uint64]uint64, mask day14Mask, addr, val uint64) error {
+		base := (addr | mask.orMask) &^ mask.floatMask
+		sub := mask.floatMask
+		writes := 0
+		for {
+			if writes&1023 == 0 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			}
+			writes++
+			target := base | sub
+			if val == 0 {
+				delete(mem, target)
+			} else {
+				mem[target] = val
+			}
+			if sub == 0 {
+				break
+			}
+			sub = (sub - 1) & mask.floatMask
+		}
+		return nil
+	})
+}
+
+func solveDay14(
+	ctx context.Context,
+	input string,
+	writeFn func(ctx context.Context, mem map[uint64]uint64, mask day14Mask, addr, val uint64) error,
+) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -124,7 +167,9 @@ func solveDay14Part1(ctx context.Context, input string) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			mem[addr] = (val & curMask.andMask) | curMask.orMask
+			if err := writeFn(ctx, mem, curMask, addr, val); err != nil {
+				return "", err
+			}
 			hasInstruction = true
 			continue
 		}
