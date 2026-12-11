@@ -16,6 +16,7 @@ const (
 
 func init() {
 	registry.Register(2019, 15, 1, solveDay15Part1)
+	registry.Register(2019, 15, 2, solveDay15Part2)
 }
 
 type day15Point struct {
@@ -269,4 +270,128 @@ func solveDay15Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(dist), nil
+}
+
+type day15FillState struct {
+	pos     day15Point
+	minutes int
+}
+
+func exploreDay15Map(ctx context.Context, program []int64) (map[day15Point]bool, day15Point, error) {
+	vm, err := newDay09IntcodeVM(program)
+	if err != nil {
+		return nil, day15Point{}, fmt.Errorf("y2019 day15: %w", err)
+	}
+
+	start := day15Point{x: 0, y: 0}
+	visited := map[day15Point]bool{start: true}
+	open := map[day15Point]bool{start: true}
+	queue := []day15BFSState{{pos: start, dist: 0, vm: vm}}
+	var oxygenPos day15Point
+	foundOxygen := false
+
+	for head := 0; head < len(queue); head++ {
+		if err := ctx.Err(); err != nil {
+			return nil, day15Point{}, err
+		}
+
+		cur := queue[head]
+		queue[head] = day15BFSState{} // allow GC of consumed VM states
+
+		for _, dir := range day15Directions {
+			nextPos := day15Point{x: cur.pos.x + dir.dx, y: cur.pos.y + dir.dy}
+			if visited[nextPos] {
+				continue
+			}
+			visited[nextPos] = true
+
+			nextVM := cloneDay15VM(cur.vm)
+			status, err := stepDay15VM(ctx, nextVM, dir.cmd)
+			if err != nil {
+				return nil, day15Point{}, err
+			}
+
+			switch status {
+			case day15StatusWall:
+				continue
+			case day15StatusMoved:
+				open[nextPos] = true
+				queue = append(queue, day15BFSState{
+					pos:  nextPos,
+					dist: cur.dist + 1,
+					vm:   nextVM,
+				})
+			case day15StatusOxygen:
+				open[nextPos] = true
+				if !foundOxygen {
+					oxygenPos = nextPos
+					foundOxygen = true
+				}
+				// Continue exploring past the oxygen system so unreachable-without-crossing tiles are mapped.
+				queue = append(queue, day15BFSState{
+					pos:  nextPos,
+					dist: cur.dist + 1,
+					vm:   nextVM,
+				})
+			default:
+				return nil, day15Point{}, fmt.Errorf("y2019 day15: invalid droid status %d", status)
+			}
+		}
+	}
+
+	if !foundOxygen {
+		return nil, day15Point{}, fmt.Errorf("y2019 day15: oxygen system not found")
+	}
+
+	return open, oxygenPos, nil
+}
+
+func computeDay15OxygenFillMinutes(ctx context.Context, open map[day15Point]bool, oxygenPos day15Point) (int, error) {
+	filled := map[day15Point]bool{oxygenPos: true}
+	queue := []day15FillState{{pos: oxygenPos, minutes: 0}}
+	maxMinutes := 0
+
+	for head := 0; head < len(queue); head++ {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+
+		cur := queue[head]
+		if cur.minutes > maxMinutes {
+			maxMinutes = cur.minutes
+		}
+
+		for _, dir := range day15Directions {
+			nextPos := day15Point{x: cur.pos.x + dir.dx, y: cur.pos.y + dir.dy}
+			if !open[nextPos] || filled[nextPos] {
+				continue
+			}
+			filled[nextPos] = true
+			queue = append(queue, day15FillState{
+				pos:     nextPos,
+				minutes: cur.minutes + 1,
+			})
+		}
+	}
+
+	return maxMinutes, nil
+}
+
+func solveDay15Part2(ctx context.Context, input string) (string, error) {
+	program, err := parseDay05Program(ctx, input)
+	if err != nil {
+		return "", fmt.Errorf("y2019 day15: %w", err)
+	}
+
+	open, oxygenPos, err := exploreDay15Map(ctx, program)
+	if err != nil {
+		return "", err
+	}
+
+	minutes, err := computeDay15OxygenFillMinutes(ctx, open, oxygenPos)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(minutes), nil
 }

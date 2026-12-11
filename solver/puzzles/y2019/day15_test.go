@@ -452,3 +452,207 @@ func TestDay15Part1RegistryLookup(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "2")
 	}
 }
+
+func TestDay15Part2SpecExample(t *testing.T) {
+	cases := []struct {
+		name string
+		rows []string
+	}{
+		{
+			name: "spec layout with droid top-left",
+			rows: []string{
+				"D.##",
+				".#..",
+				".O.#",
+			},
+		},
+		{
+			name: "spec layout with droid right branch",
+			rows: []string{
+				"..##",
+				".#.D",
+				".O.#",
+			},
+		},
+		{
+			name: "spec layout with droid bottom-left",
+			rows: []string{
+				"..##",
+				".#..",
+				"DO.#",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prog := buildDay15MazeProgram(t, tc.rows)
+			got, err := solveDay15Part2(context.Background(), prog)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != "4" {
+				t.Fatalf("got %q, want %q", got, "4")
+			}
+		})
+	}
+}
+
+func TestDay15Part2ExplorationThroughOxygenAndTopologies(t *testing.T) {
+	cases := []struct {
+		name string
+		rows []string
+		want string
+	}{
+		{
+			name: "oxygen as chokepoint bridge",
+			rows: []string{
+				"D..O....",
+			},
+			want: "4",
+		},
+		{
+			name: "branching past droid away from oxygen",
+			rows: []string{
+				"....DO",
+			},
+			want: "5",
+		},
+		{
+			name: "minimal two-tile map",
+			rows: []string{
+				"DO",
+			},
+			want: "1",
+		},
+		{
+			name: "square loop flood fill",
+			rows: []string{
+				"#####",
+				"#D..#",
+				"#.#.#",
+				"#..O#",
+				"#####",
+			},
+			want: "4",
+		},
+		{
+			name: "orthogonal adjacency required around wall",
+			rows: []string{
+				"D#O",
+				"...",
+			},
+			want: "4",
+		},
+		{
+			name: "winding maze with dead ends",
+			rows: []string{
+				"D.#....",
+				".#..##.",
+				"...#...",
+				"###..#.",
+				"..O..#.",
+			},
+			want: "19",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prog := buildDay15MazeProgram(t, tc.rows)
+			got, err := solveDay15Part2(context.Background(), prog)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay15Part2Errors(t *testing.T) {
+	t.Run("unreachable oxygen in enclosed room", func(t *testing.T) {
+		prog := buildDay15MazeProgram(t, []string{
+			"###",
+			"#D#",
+			"###",
+		})
+		if _, err := solveDay15Part2(context.Background(), prog); err == nil {
+			t.Fatalf("expected error for unreachable oxygen, got nil")
+		}
+	})
+
+	t.Run("unreachable oxygen separated by wall", func(t *testing.T) {
+		prog := buildDay15MazeProgram(t, []string{
+			"D.#O",
+		})
+		if _, err := solveDay15Part2(context.Background(), prog); err == nil {
+			t.Fatalf("expected error for unreachable oxygen, got nil")
+		}
+	})
+
+	t.Run("diagonal-only oxygen is unreachable", func(t *testing.T) {
+		prog := buildDay15MazeProgram(t, []string{
+			"D#",
+			"#O",
+		})
+		if _, err := solveDay15Part2(context.Background(), prog); err == nil {
+			t.Fatalf("expected error for diagonal-only oxygen, got nil")
+		}
+	})
+
+	errorPrograms := []struct {
+		name string
+		prog string
+	}{
+		{name: "empty input", prog: "   \n"},
+		{name: "malformed integer", prog: "1,abc,99"},
+		{name: "immediate halt", prog: "99"},
+		{name: "invalid status 3", prog: "3,10,104,3,99"},
+		{name: "invalid status -1", prog: "3,10,104,-1,99"},
+		{name: "multiple inputs before output", prog: "3,50,3,50,99"},
+		{name: "output before input", prog: "104,1,99"},
+		{name: "invalid opcode", prog: "3,10,77,99"},
+		{name: "negative instruction", prog: "3,10,-5"},
+		{name: "negative jump target", prog: "3,10,1105,1,-1"},
+	}
+
+	for _, tc := range errorPrograms {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay15Part2(context.Background(), tc.prog); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+
+	t.Run("canceled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		prog := buildDay15MazeProgram(t, []string{"DO"})
+		_, err := solveDay15Part2(ctx, prog)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	})
+}
+
+func TestDay15Part2RegistryLookup(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 15, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2019, 15, 2) to be registered")
+	}
+
+	prog := buildDay15MazeProgram(t, []string{
+		"D.##",
+		".#..",
+		".O.#",
+	})
+	got, err := fn(context.Background(), prog)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "4" {
+		t.Fatalf("got %q, want %q", got, "4")
+	}
+}
