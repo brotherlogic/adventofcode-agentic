@@ -4786,3 +4786,39 @@ func TestAllRegisters2019Day22Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "5853")
 	}
 }
+
+func TestAllRegisters2019Day22Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 22, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2019, 22, 2)")
+	}
+
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "cut 1",
+			input: "cut 1\n",
+			want:  "101741582078681",
+		},
+		{
+			name:  "deal into new stack",
+			input: "deal into new stack\n",
+			want:  "119315717512026",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -13,10 +13,15 @@ import (
 const (
 	day22Part1DeckSize   int64 = 10007
 	day22Part1TargetCard int64 = 2019
+
+	day22Part2DeckSize       int64 = 119315717514047
+	day22Part2ShuffleCount   int64 = 101741582076661
+	day22Part2TargetPosition int64 = 2020
 )
 
 func init() {
 	registry.Register(2019, 22, 1, solveDay22Part1)
+	registry.Register(2019, 22, 2, solveDay22Part2)
 }
 
 type day22Op int
@@ -174,4 +179,104 @@ func solveDay22Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(pos, 10), nil
+}
+
+func day22ModInv(a, m int64) (int64, error) {
+	if m <= 0 {
+		return 0, fmt.Errorf("y2019 day22: invalid modulus %d", m)
+	}
+	if m == 1 {
+		return 0, nil
+	}
+
+	t, newT := int64(0), int64(1)
+	r, newR := m, day22Mod(a, m)
+
+	for newR != 0 {
+		q := r / newR
+		t, newT = newT, t-q*newT
+		r, newR = newR, r-q*newR
+	}
+
+	if r != 1 {
+		return 0, fmt.Errorf("y2019 day22: %d is not invertible modulo %d", a, m)
+	}
+	if t < 0 {
+		t += m
+	}
+	return t, nil
+}
+
+func day22RepeatAffine(ctx context.Context, a, b, deckSize, repeats int64) (int64, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
+	if deckSize <= 0 {
+		return 0, 0, fmt.Errorf("y2019 day22: invalid deck size %d", deckSize)
+	}
+	if repeats < 0 {
+		return 0, 0, fmt.Errorf("y2019 day22: invalid repeat count %d", repeats)
+	}
+
+	resA := int64(1) % deckSize
+	resB := int64(0)
+	curA := day22Mod(a, deckSize)
+	curB := day22Mod(b, deckSize)
+
+	for exp := repeats; exp > 0; exp >>= 1 {
+		if err := ctx.Err(); err != nil {
+			return 0, 0, err
+		}
+		if exp&1 == 1 {
+			resA = day22MulMod(curA, resA, deckSize)
+			resB = day22Mod(day22MulMod(curA, resB, deckSize)+curB, deckSize)
+		}
+		curB = day22Mod(day22MulMod(curA, curB, deckSize)+curB, deckSize)
+		curA = day22MulMod(curA, curA, deckSize)
+	}
+
+	return resA, resB, nil
+}
+
+func day22CardAtPosition(ctx context.Context, deckSize, repeats, targetPos int64, steps []day22Step) (int64, error) {
+	if deckSize <= 0 {
+		return 0, fmt.Errorf("y2019 day22: invalid deck size %d", deckSize)
+	}
+	if repeats < 0 {
+		return 0, fmt.Errorf("y2019 day22: invalid repeat count %d", repeats)
+	}
+	if targetPos < 0 || targetPos >= deckSize {
+		return 0, fmt.Errorf("y2019 day22: position %d out of range [0, %d)", targetPos, deckSize)
+	}
+
+	a, b, err := composeDay22Shuffle(ctx, deckSize, steps)
+	if err != nil {
+		return 0, err
+	}
+
+	repA, repB, err := day22RepeatAffine(ctx, a, b, deckSize, repeats)
+	if err != nil {
+		return 0, err
+	}
+
+	invA, err := day22ModInv(repA, deckSize)
+	if err != nil {
+		return 0, err
+	}
+
+	return day22MulMod(invA, day22Mod(targetPos-repB, deckSize), deckSize), nil
+}
+
+func solveDay22Part2(ctx context.Context, input string) (string, error) {
+	steps, err := parseDay22Steps(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	card, err := day22CardAtPosition(ctx, day22Part2DeckSize, day22Part2ShuffleCount, day22Part2TargetPosition, steps)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(card, 10), nil
 }
