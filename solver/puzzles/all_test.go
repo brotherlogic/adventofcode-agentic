@@ -3919,3 +3919,20 @@ func TestAllRegisters2019Day07Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "139629729")
 	}
 }
+
+func TestAllRegisters2019Day08Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 8, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2019, 8, 1)")
+	}
+
+	layer1 := strings.Repeat("0", 10) + strings.Repeat("1", 5) + strings.Repeat("2", 4) + strings.Repeat("3", 131)
+	layer2 := strings.Repeat("0", 2) + strings.Repeat("1", 7) + strings.Repeat("2", 6) + strings.Repeat("3", 135)
+	got, err := fn(context.Background(), layer1+layer2+"\n")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "42" {
+		t.Fatalf("got %q, want %q", got, "42")
+	}
+}
