@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2020, 8, 1, solveDay08Part1)
+	registry.Register(2020, 8, 2, solveDay08Part2)
 }
 
 type day08Op uint8
@@ -81,25 +82,37 @@ func parseDay08Program(ctx context.Context, input string) ([]day08Instruction, e
 	return prog, nil
 }
 
-func runDay08Program(ctx context.Context, prog []day08Instruction) (acc int64, terminated bool, err error) {
-	visited := make([]bool, len(prog))
+type day08RunStatus uint8
+
+const (
+	day08RunLoop day08RunStatus = iota
+	day08RunTerminated
+	day08RunOutOfBounds
+)
+
+func runDay08Program(ctx context.Context, prog []day08Instruction, visited []bool) (acc int64, status day08RunStatus, badIP int, err error) {
+	if len(visited) < len(prog) {
+		visited = make([]bool, len(prog))
+	} else {
+		clear(visited[:len(prog)])
+	}
 	ip := 0
 
 	for steps := 0; ; steps++ {
 		if steps&1023 == 0 {
 			if err := ctx.Err(); err != nil {
-				return 0, false, err
+				return 0, day08RunLoop, 0, err
 			}
 		}
 
 		if ip == len(prog) {
-			return acc, true, nil
+			return acc, day08RunTerminated, 0, nil
 		}
 		if ip < 0 || ip > len(prog) {
-			return 0, false, fmt.Errorf("y2020 day08: instruction pointer %d out of bounds [0,%d]", ip, len(prog))
+			return 0, day08RunOutOfBounds, ip, nil
 		}
 		if visited[ip] {
-			return acc, false, nil
+			return acc, day08RunLoop, 0, nil
 		}
 
 		visited[ip] = true
@@ -122,13 +135,51 @@ func solveDay08Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	acc, terminated, err := runDay08Program(ctx, prog)
+	acc, status, badIP, err := runDay08Program(ctx, prog, nil)
 	if err != nil {
 		return "", err
 	}
-	if terminated {
+	switch status {
+	case day08RunOutOfBounds:
+		return "", fmt.Errorf("y2020 day08: instruction pointer %d out of bounds [0,%d]", badIP, len(prog))
+	case day08RunTerminated:
 		return "", fmt.Errorf("y2020 day08: program terminated without looping")
+	default:
+		return strconv.FormatInt(acc, 10), nil
+	}
+}
+
+func solveDay08Part2(ctx context.Context, input string) (string, error) {
+	prog, err := parseDay08Program(ctx, input)
+	if err != nil {
+		return "", err
 	}
 
-	return strconv.FormatInt(acc, 10), nil
+	visited := make([]bool, len(prog))
+	for i := range prog {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+
+		orig := prog[i].op
+		switch orig {
+		case day08OpJmp:
+			prog[i].op = day08OpNop
+		case day08OpNop:
+			prog[i].op = day08OpJmp
+		default:
+			continue
+		}
+
+		acc, status, _, err := runDay08Program(ctx, prog, visited)
+		prog[i].op = orig
+		if err != nil {
+			return "", err
+		}
+		if status == day08RunTerminated {
+			return strconv.FormatInt(acc, 10), nil
+		}
+	}
+
+	return "", fmt.Errorf("y2020 day08: no single jmp/nop change causes program to terminate")
 }
