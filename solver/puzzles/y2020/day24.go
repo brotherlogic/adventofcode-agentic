@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2020, 24, 1, solveDay24Part1)
+	registry.Register(2020, 24, 2, solveDay24Part2)
 }
 
 type day24Hex struct {
@@ -108,4 +109,67 @@ func solveDay24Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 	return strconv.Itoa(len(black)), nil
+}
+
+var day24Neighbors = [6]day24Hex{
+	{q: 1, r: 0},
+	{q: -1, r: 0},
+	{q: 1, r: -1},
+	{q: 0, r: -1},
+	{q: 0, r: 1},
+	{q: -1, r: 1},
+}
+
+func simulateDay24(ctx context.Context, initial map[day24Hex]struct{}, days int) (map[day24Hex]struct{}, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	black := make(map[day24Hex]struct{}, len(initial))
+	for tile := range initial {
+		black[tile] = struct{}{}
+	}
+
+	for day := 0; day < days; day++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if len(black) == 0 {
+			return black, nil
+		}
+
+		neighborCounts := make(map[day24Hex]int, len(black)*4)
+		for tile := range black {
+			for _, d := range day24Neighbors {
+				neighbor := day24Hex{q: tile.q + d.q, r: tile.r + d.r}
+				neighborCounts[neighbor]++
+			}
+		}
+
+		next := make(map[day24Hex]struct{}, len(black))
+		for tile, count := range neighborCounts {
+			if count == 2 {
+				next[tile] = struct{}{}
+			} else if count == 1 {
+				if _, ok := black[tile]; ok {
+					next[tile] = struct{}{}
+				}
+			}
+		}
+		black = next
+	}
+
+	return black, nil
+}
+
+func solveDay24Part2(ctx context.Context, input string) (string, error) {
+	black, err := parseDay24BlackTiles(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	finalBlack, err := simulateDay24(ctx, black, 100)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Itoa(len(finalBlack)), nil
 }
