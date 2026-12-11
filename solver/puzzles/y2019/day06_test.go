@@ -24,6 +24,21 @@ J)K
 K)L
 `
 
+const day06Part2SampleInput = `COM)B
+B)C
+C)D
+D)E
+E)F
+B)G
+G)H
+D)I
+E)J
+J)K
+K)L
+K)YOU
+I)SAN
+`
+
 func TestDay06Part1Registered(t *testing.T) {
 	key := registry.Key{Year: 2019, Day: 6, Part: 1}
 	fn, ok := registry.Default().Lookup(key)
@@ -121,6 +136,108 @@ func TestSolveDay06Part1ContextCanceled(t *testing.T) {
 	cancel()
 
 	_, err := solveDay06Part1(ctx, day06SampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want context.Canceled", err)
+	}
+}
+
+func TestDay06Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2019, Day: 6, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2019, 6, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestSolveDay06Part2Sample(t *testing.T) {
+	got, err := solveDay06Part2(context.Background(), day06Part2SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "4" {
+		t.Fatalf("got %q, want %q", got, "4")
+	}
+}
+
+func TestSolveDay06Part2Variations(t *testing.T) {
+	sampleLines := strings.Split(strings.TrimSpace(day06Part2SampleInput), "\n")
+	slices.Reverse(sampleLines)
+	reversedSample := strings.Join(sampleLines, "\n")
+
+	var deepBuilder strings.Builder
+	prevU := "COM"
+	prevS := "COM"
+	for i := 1; i <= 2500; i++ {
+		nextU := fmt.Sprintf("U%d", i)
+		nextS := fmt.Sprintf("S%d", i)
+		fmt.Fprintf(&deepBuilder, "%s)%s\n%s)%s\n", prevU, nextU, prevS, nextS)
+		prevU = nextU
+		prevS = nextS
+	}
+	fmt.Fprintf(&deepBuilder, "%s)YOU\n%s)SAN\n", prevU, prevS)
+
+	crlfSample := strings.ReplaceAll(strings.TrimSpace(day06Part2SampleInput), "\n", " \r\n\r\n ") + "\r\n"
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "same_parent", input: "COM)YOU\nCOM)SAN\n", want: "0"},
+		{name: "you_parent_ancestor_of_san_parent", input: "COM)A\nA)B\nA)YOU\nB)SAN\n", want: "1"},
+		{name: "san_parent_ancestor_of_you_parent", input: "COM)A\nA)B\nB)YOU\nA)SAN\n", want: "1"},
+		{name: "reversed_sample", input: reversedSample, want: "4"},
+		{name: "crlf_and_whitespace", input: crlfSample, want: "4"},
+		{name: "deep_branches", input: deepBuilder.String(), want: "5000"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay06Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSolveDay06Part2Errors(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: "  \n\t\r\n "},
+		{name: "missing_delimiter", input: "COMB"},
+		{name: "missing_you", input: "COM)SAN\n"},
+		{name: "missing_san", input: "COM)YOU\n"},
+		{name: "disconnected_components", input: "COM)A\nA)YOU\nROOT2)B\nB)SAN\n"},
+		{name: "cycle_on_you_chain", input: "A)B\nB)A\nA)YOU\nCOM)SAN\n"},
+		{name: "cycle_on_san_chain", input: "COM)YOU\nA)B\nB)A\nA)SAN\n"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay06Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got nil", tc.input)
+			}
+		})
+	}
+}
+
+func TestSolveDay06Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay06Part2(ctx, day06Part2SampleInput)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got error %v, want context.Canceled", err)
 	}

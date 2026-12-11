@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2019, 6, 1, solveDay06Part1)
+	registry.Register(2019, 6, 2, solveDay06Part2)
 }
 
 func parseDay06Orbits(ctx context.Context, input string) (map[string]string, error) {
@@ -119,4 +120,68 @@ func solveDay06Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(total, 10), nil
+}
+
+func solveDay06Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	parent, err := parseDay06Orbits(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	youParent, ok := parent["YOU"]
+	if !ok {
+		return "", fmt.Errorf("y2019 day06: YOU not found in orbit map")
+	}
+
+	sanParent, ok := parent["SAN"]
+	if !ok {
+		return "", fmt.Errorf("y2019 day06: SAN not found in orbit map")
+	}
+
+	youDist := make(map[string]int)
+	cur := youParent
+	for dist := 0; ; dist++ {
+		if dist&4095 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		if _, seen := youDist[cur]; seen {
+			return "", fmt.Errorf("y2019 day06: cycle detected involving %q", cur)
+		}
+		youDist[cur] = dist
+		next, hasParent := parent[cur]
+		if !hasParent {
+			break
+		}
+		cur = next
+	}
+
+	sanVisited := make(map[string]bool)
+	cur = sanParent
+	for dist := 0; ; dist++ {
+		if dist&4095 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		if youSteps, found := youDist[cur]; found {
+			return strconv.Itoa(youSteps + dist), nil
+		}
+		if sanVisited[cur] {
+			return "", fmt.Errorf("y2019 day06: cycle detected involving %q", cur)
+		}
+		sanVisited[cur] = true
+		next, hasParent := parent[cur]
+		if !hasParent {
+			break
+		}
+		cur = next
+	}
+
+	return "", fmt.Errorf("y2019 day06: no transfer path between YOU and SAN")
 }
