@@ -66,6 +66,45 @@ const day20Sample2 = "" +
 	"           B   J   C               \n" +
 	"           U   P   P               \n"
 
+const day20Part2Sample = "" +
+	"             Z L X W       C                 \n" +
+	"             Z P Q B       K                 \n" +
+	"  ###########.#.#.#.#######.###############  \n" +
+	"  #...#.......#.#.......#.#.......#.#.#...#  \n" +
+	"  ###.#.#.#.#.#.#.#.###.#.#.#######.#.#.###  \n" +
+	"  #.#...#.#.#...#.#.#...#...#...#.#.......#  \n" +
+	"  #.###.#######.###.###.#.###.###.#.#######  \n" +
+	"  #...#.......#.#...#...#.............#...#  \n" +
+	"  #.#########.#######.#.#######.#######.###  \n" +
+	"  #...#.#    F       R I       Z    #.#.#.#  \n" +
+	"  #.###.#    D       E C       H    #.#.#.#  \n" +
+	"  #.#...#                           #...#.#  \n" +
+	"  #.###.#                           #.###.#  \n" +
+	"  #.#....OA                       WB..#.#..ZH\n" +
+	"  #.###.#                           #.#.#.#  \n" +
+	"CJ......#                           #.....#  \n" +
+	"  #######                           #######  \n" +
+	"  #.#....CK                         #......IC\n" +
+	"  #.###.#                           #.###.#  \n" +
+	"  #.....#                           #...#.#  \n" +
+	"  ###.###                           #.#.#.#  \n" +
+	"XF....#.#                         RF..#.#.#  \n" +
+	"  #####.#                           #######  \n" +
+	"  #......CJ                       NM..#...#  \n" +
+	"  ###.#.#                           #.###.#  \n" +
+	"RE....#.#                           #......RF\n" +
+	"  ###.###        X   X       L      #.#.#.#  \n" +
+	"  #.....#        F   Q       P      #.#.#.#  \n" +
+	"  ###.###########.###.#######.#########.###  \n" +
+	"  #.....#...#.....#.......#...#.....#.#...#  \n" +
+	"  #####.#.###.#######.#######.###.###.#.#.#  \n" +
+	"  #.......#.......#.#.#.#.#...#...#...#.#.#  \n" +
+	"  #####.###.#####.#.#.#.#.###.###.#.###.###  \n" +
+	"  #.......#.....#.#...#...............#...#  \n" +
+	"  #############.#.#.###.###################  \n" +
+	"               A O F   N                     \n" +
+	"               A A D   M                     \n"
+
 func TestDay20Part1Sample1(t *testing.T) {
 	got, err := solveDay20Part1(context.Background(), day20Sample1)
 	if err != nil {
@@ -183,6 +222,112 @@ func TestDay20Part1Errors(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		if _, err := solveDay20Part1(ctx, day20Sample1); err == nil {
+			t.Fatal("expected error for cancelled context")
+		}
+	})
+}
+
+func TestDay20Part2Sample1(t *testing.T) {
+	got, err := solveDay20Part2(context.Background(), day20Sample1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "26" {
+		t.Fatalf("got %q, want %q", got, "26")
+	}
+}
+
+func TestDay20Part2Sample2Unreachable(t *testing.T) {
+	if _, err := solveDay20Part2(context.Background(), day20Sample2); err == nil {
+		t.Fatal("expected error when ZZ is unreachable in recursive maze")
+	}
+}
+
+func TestDay20Part2Sample3(t *testing.T) {
+	got, err := solveDay20Part2(context.Background(), day20Part2Sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "396" {
+		t.Fatalf("got %q, want %q", got, "396")
+	}
+}
+
+func TestDay20Part2DirectPath(t *testing.T) {
+	input := strings.Join([]string{
+		"  #####  ",
+		"AA....ZZ ",
+		"  #####  ",
+	}, "\n")
+	got, err := solveDay20Part2(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "3" {
+		t.Fatalf("got %q, want %q", got, "3")
+	}
+}
+
+func TestDay20Part2CRLFAndRaggedLines(t *testing.T) {
+	lines := strings.Split(strings.TrimSuffix(day20Part2Sample, "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRight(line, " ")
+	}
+	raggedCRLF := "\r\n\r\n" + strings.Join(lines, "\r\n") + "\r\n\r\n"
+
+	got, err := solveDay20Part2(context.Background(), raggedCRLF)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "396" {
+		t.Fatalf("got %q, want %q", got, "396")
+	}
+}
+
+func TestDay20Part2Errors(t *testing.T) {
+	t.Run("empty input", func(t *testing.T) {
+		if _, err := solveDay20Part2(context.Background(), "   \n\n"); err == nil {
+			t.Fatal("expected error for empty input")
+		}
+	})
+
+	t.Run("missing AA", func(t *testing.T) {
+		input := strings.Join([]string{
+			"  ###  ",
+			"  ..ZZ ",
+			"  ###  ",
+		}, "\n")
+		if _, err := solveDay20Part2(context.Background(), input); err == nil {
+			t.Fatal("expected error when AA is missing")
+		}
+	})
+
+	t.Run("missing ZZ", func(t *testing.T) {
+		input := strings.Join([]string{
+			"  ###  ",
+			"AA..   ",
+			"  ###  ",
+		}, "\n")
+		if _, err := solveDay20Part2(context.Background(), input); err == nil {
+			t.Fatal("expected error when ZZ is missing")
+		}
+	})
+
+	t.Run("unpaired portal", func(t *testing.T) {
+		input := strings.Join([]string{
+			"  #####  ",
+			"AA.BC#ZZ ",
+			"  #####  ",
+		}, "\n")
+		if _, err := solveDay20Part2(context.Background(), input); err == nil {
+			t.Fatal("expected error for unpaired portal")
+		}
+	})
+
+	t.Run("cancelled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := solveDay20Part2(ctx, day20Part2Sample); err == nil {
 			t.Fatal("expected error for cancelled context")
 		}
 	})
