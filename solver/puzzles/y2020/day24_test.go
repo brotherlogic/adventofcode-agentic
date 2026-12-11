@@ -192,3 +192,171 @@ func TestDay24Part1Errors(t *testing.T) {
 		}
 	})
 }
+
+func TestDay24Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2020, Day: 24, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 24, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay24Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2020, Day: 24, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 24, 2) to be registered")
+	}
+
+	crlfSample := "\r\n  " + strings.ReplaceAll(day24SampleInput, "\n", " \r\n\r\n ") + "\r\n"
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "twenty_line_sample",
+			input: day24SampleInput,
+			want:  "2208",
+		},
+		{
+			name:  "crlf_and_blank_lines",
+			input: crlfSample,
+			want:  "2208",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay24SimulateIntermediateDays(t *testing.T) {
+	initial, err := parseDay24BlackTiles(context.Background(), day24SampleInput)
+	if err != nil {
+		t.Fatalf("parseDay24BlackTiles failed: %v", err)
+	}
+
+	checkpoints := []struct {
+		days int
+		want int
+	}{
+		{days: 1, want: 15},
+		{days: 2, want: 12},
+		{days: 3, want: 25},
+		{days: 4, want: 14},
+		{days: 5, want: 23},
+		{days: 6, want: 28},
+		{days: 7, want: 41},
+		{days: 8, want: 37},
+		{days: 9, want: 49},
+		{days: 10, want: 37},
+		{days: 20, want: 132},
+		{days: 30, want: 259},
+		{days: 40, want: 406},
+		{days: 50, want: 566},
+		{days: 60, want: 788},
+		{days: 70, want: 1106},
+		{days: 80, want: 1373},
+		{days: 90, want: 1844},
+		{days: 100, want: 2208},
+	}
+
+	for _, cp := range checkpoints {
+		got, err := simulateDay24(context.Background(), initial, cp.days)
+		if err != nil {
+			t.Fatalf("simulateDay24(days=%d) error: %v", cp.days, err)
+		}
+		if len(got) != cp.want {
+			t.Fatalf("after %d days: got %d black tiles, want %d", cp.days, len(got), cp.want)
+		}
+	}
+}
+
+func TestDay24Part2EdgeCases(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2020, Day: 24, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 24, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "single_tile_dies_immediately",
+			input: "esew",
+			want:  "0",
+		},
+		{
+			name:  "zero_initial_black_tiles",
+			input: "nwwswee\new\n",
+			want:  "0",
+		},
+		{
+			name:  "two_distant_tiles_die",
+			input: "e\nwwww\n",
+			want:  "0",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay24Part2Errors(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2020, Day: 24, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2020, 24, 2) to be registered")
+	}
+
+	invalid := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: " \t\r\n "},
+		{name: "invalid_char_x", input: "x"},
+		{name: "truncated_n", input: "en"},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got %q", tc.input, got)
+			}
+		})
+	}
+
+	t.Run("canceled_context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		if _, err := fn(ctx, "esew"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("got err=%v, want context.Canceled", err)
+		}
+	})
+}
