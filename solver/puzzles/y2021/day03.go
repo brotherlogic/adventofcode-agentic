@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2021, 3, 1, solveDay03Part1)
+	registry.Register(2021, 3, 2, solveDay03Part2)
 }
 
 func parseDay03Report(ctx context.Context, input string) ([]string, error) {
@@ -100,4 +101,88 @@ func solveDay03Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return new(big.Int).Mul(gamma, epsilon).String(), nil
+}
+
+func filterDay03Rating(ctx context.Context, rows []string, keepMostCommon bool) (*big.Int, error) {
+	candidates := rows
+	width := len(rows[0])
+
+	for col := 0; col < width && len(candidates) > 1; col++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		ones := 0
+		for i, row := range candidates {
+			if i&1023 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			if row[col] == '1' {
+				ones++
+			}
+		}
+
+		if ones == 0 || ones == len(candidates) {
+			continue
+		}
+
+		var keep byte
+		if keepMostCommon {
+			if ones*2 >= len(candidates) {
+				keep = '1'
+			} else {
+				keep = '0'
+			}
+		} else {
+			if ones*2 >= len(candidates) {
+				keep = '0'
+			} else {
+				keep = '1'
+			}
+		}
+
+		next := make([]string, 0, len(candidates))
+		for _, row := range candidates {
+			if row[col] == keep {
+				next = append(next, row)
+			}
+		}
+		candidates = next
+	}
+
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("y2021 day03: no candidates remaining")
+	}
+
+	val, ok := new(big.Int).SetString(candidates[0], 2)
+	if !ok {
+		return nil, fmt.Errorf("y2021 day03: invalid binary rating %q", candidates[0])
+	}
+
+	return val, nil
+}
+
+func solveDay03Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	rows, err := parseDay03Report(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	oxygen, err := filterDay03Rating(ctx, rows, true)
+	if err != nil {
+		return "", err
+	}
+
+	co2, err := filterDay03Rating(ctx, rows, false)
+	if err != nil {
+		return "", err
+	}
+
+	return new(big.Int).Mul(oxygen, co2).String(), nil
 }
