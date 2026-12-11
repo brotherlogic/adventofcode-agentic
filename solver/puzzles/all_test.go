@@ -5942,3 +5942,40 @@ func TestAllRegisters2020Day23Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "149245887792")
 	}
 }
+
+func TestAllRegisters2020Day24Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2020, Day: 24, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2020, 24, 1)")
+	}
+
+	sample := strings.Join([]string{
+		"sesenwnenenewseeswwswswwnenewsewsw",
+		"neeenesenwnwwswnenewnwwsewnenwseswesw",
+		"seswneswswsenwwnwse",
+		"nwnwneseeswswnenewneswwnewseswneseene",
+		"swweswneswnenwsewnwneneseenw",
+		"eesenwseswswnenwswnwnwsewwnwsene",
+		"sewnenenenesenwsewnenwwwse",
+		"wenwwweseeeweswwwnwwe",
+		"wsweesenenewnwwnwsenewsenwwsesesenwne",
+		"neeswseenwwswnwswswnw",
+		"nenwswwsewswnenenewsenwsenwnesesenew",
+		"enewnwewneswsewnwswenweswnenwsenwsw",
+		"sweneswneswneneenwnewenewwneswswnese",
+		"swwesenesewenwneswnwwneseswwne",
+		"enesenwswwswneneswsenwnewswseenwsese",
+		"wnwnesenesenenwwnenwsewesewsesesew",
+		"nenewswnwewswnenesenwnesewesw",
+		"eneswnwswnwsenenwnwnwwseeswneewsenese",
+		"neswnwewnwnwseenwseesewsenwsweewe",
+		"wseweeenwnesenwwwswnew",
+	}, "\n")
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "10" {
+		t.Fatalf("got %q, want %q", got, "10")
+	}
+}
