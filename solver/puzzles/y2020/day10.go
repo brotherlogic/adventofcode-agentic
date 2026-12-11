@@ -3,6 +3,7 @@ package y2020
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2020, 10, 1, solveDay10Part1)
+	registry.Register(2020, 10, 2, solveDay10Part2)
 }
 
 func parseDay10Adapters(ctx context.Context, input string) ([]int64, error) {
@@ -101,4 +103,58 @@ func solveDay10Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(diff1*diff3, 10), nil
+}
+
+func countDay10Arrangements(ctx context.Context, adapters []int64) (*big.Int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(adapters) == 0 {
+		return nil, fmt.Errorf("y2020 day10: empty adapters")
+	}
+
+	sorted := slices.Clone(adapters)
+	slices.Sort(sorted)
+
+	nodes := make([]int64, 0, len(sorted)+1)
+	nodes = append(nodes, 0)
+	nodes = append(nodes, sorted...)
+
+	ways := make([]*big.Int, len(nodes))
+	ways[0] = big.NewInt(1)
+
+	for i := 1; i < len(nodes); i++ {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+
+		diff := nodes[i] - nodes[i-1]
+		if diff < 1 || diff > 3 {
+			return nil, fmt.Errorf("y2020 day10: invalid joltage difference %d from %d to %d", diff, nodes[i-1], nodes[i])
+		}
+
+		sum := new(big.Int)
+		for j := i - 1; j >= 0 && nodes[i]-nodes[j] <= 3; j-- {
+			sum.Add(sum, ways[j])
+		}
+		ways[i] = sum
+	}
+
+	return ways[len(nodes)-1], nil
+}
+
+func solveDay10Part2(ctx context.Context, input string) (string, error) {
+	adapters, err := parseDay10Adapters(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	arrangements, err := countDay10Arrangements(ctx, adapters)
+	if err != nil {
+		return "", err
+	}
+
+	return arrangements.String(), nil
 }
