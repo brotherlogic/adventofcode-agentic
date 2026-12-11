@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2020, 5, 1, solveDay05Part1)
+	registry.Register(2020, 5, 2, solveDay05Part2)
 }
 
 func decodeDay05Seat(pass string) (row, col, seatID int, err error) {
@@ -97,4 +98,41 @@ func solveDay05Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(maxID), nil
+}
+
+func solveDay05Part2(ctx context.Context, input string) (string, error) {
+	ids, err := parseDay05SeatIDs(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	var seen [1024]bool
+	for i, id := range ids {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		seen[id] = true
+	}
+
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	found := -1
+	for id := 1; id < len(seen)-1; id++ {
+		if !seen[id] && seen[id-1] && seen[id+1] {
+			if found != -1 {
+				return "", fmt.Errorf("y2020 day05: multiple missing seats found (%d and %d)", found, id)
+			}
+			found = id
+		}
+	}
+
+	if found == -1 {
+		return "", fmt.Errorf("y2020 day05: no missing seat found")
+	}
+
+	return strconv.Itoa(found), nil
 }
