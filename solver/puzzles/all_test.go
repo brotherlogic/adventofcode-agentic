@@ -4655,3 +4655,60 @@ func TestAllRegisters2019Day20Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "396")
 	}
 }
+
+func TestAllRegisters2019Day21Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 21, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2019, 21, 1)")
+	}
+
+	prompt := "Input instructions:\n"
+	expected := strings.Join([]string{
+		"NOT A J",
+		"NOT B T",
+		"OR T J",
+		"NOT C T",
+		"OR T J",
+		"AND D J",
+		"WALK",
+		"",
+	}, "\n")
+
+	mem := []int64{1105, 1, 5, 0, 0}
+	for i := 0; i < len(prompt); i++ {
+		mem = append(mem, 104, int64(prompt[i]))
+	}
+	var failFixups []int
+	for i := 0; i < len(expected); i++ {
+		mem = append(mem,
+			3, 3,
+			1008, 3, int64(expected[i]), 4,
+			1006, 4, 0,
+		)
+		failFixups = append(failFixups, len(mem)-1)
+	}
+	walking := "Walking...\n\n"
+	for i := 0; i < len(walking); i++ {
+		mem = append(mem, 104, int64(walking[i]))
+	}
+	mem = append(mem, 104, 19357507, 99)
+
+	failTarget := int64(len(mem))
+	for _, idx := range failFixups {
+		mem[idx] = failTarget
+	}
+	mem = append(mem, 104, 'F', 104, '\n', 99)
+
+	parts := make([]string, len(mem))
+	for i, v := range mem {
+		parts[i] = fmt.Sprintf("%d", v)
+	}
+
+	got, err := fn(context.Background(), strings.Join(parts, ","))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "19357507" {
+		t.Fatalf("got %q, want %q", got, "19357507")
+	}
+}
