@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2019, 5, 1, solveDay05Part1)
+	registry.Register(2019, 5, 2, solveDay05Part2)
 }
 
 func parseDay05Program(ctx context.Context, input string) ([]int64, error) {
@@ -112,7 +113,7 @@ func runIntcodeDay05(ctx context.Context, program []int64, inputs []int64) ([]in
 			}
 			return mem, outputs, nil
 
-		case 1, 2:
+		case 1, 2, 7, 8:
 			if ip+3 >= len(mem) {
 				return nil, nil, fmt.Errorf("y2019 day05: truncated instruction %d at ip=%d (len=%d)", opcode, ip, len(mem))
 			}
@@ -136,12 +137,53 @@ func runIntcodeDay05(ctx context.Context, program []int64, inputs []int64) ([]in
 				return nil, nil, err
 			}
 
-			if opcode == 1 {
+			switch opcode {
+			case 1:
 				mem[dst] = v1 + v2
-			} else {
+			case 2:
 				mem[dst] = v1 * v2
+			case 7:
+				if v1 < v2 {
+					mem[dst] = 1
+				} else {
+					mem[dst] = 0
+				}
+			case 8:
+				if v1 == v2 {
+					mem[dst] = 1
+				} else {
+					mem[dst] = 0
+				}
 			}
 			ip += 4
+
+		case 5, 6:
+			if ip+2 >= len(mem) {
+				return nil, nil, fmt.Errorf("y2019 day05: truncated instruction %d at ip=%d (len=%d)", opcode, ip, len(mem))
+			}
+			mode1 := modes % 10
+			mode2 := (modes / 10) % 10
+			if modes/100 != 0 {
+				return nil, nil, fmt.Errorf("y2019 day05: unexpected mode digits in instruction %d at ip=%d", inst, ip)
+			}
+
+			v1, err := readDay05Param(mem, ip, 1, mode1)
+			if err != nil {
+				return nil, nil, err
+			}
+			v2, err := readDay05Param(mem, ip, 2, mode2)
+			if err != nil {
+				return nil, nil, err
+			}
+
+			if (opcode == 5 && v1 != 0) || (opcode == 6 && v1 == 0) {
+				if v2 < 0 || v2 >= int64(len(mem)) {
+					return nil, nil, fmt.Errorf("y2019 day05: jump target %d out of bounds at ip=%d (len=%d)", v2, ip, len(mem))
+				}
+				ip = int(v2)
+			} else {
+				ip += 3
+			}
 
 		case 3:
 			if ip+1 >= len(mem) {
@@ -204,4 +246,24 @@ func solveDay05Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(outputs[len(outputs)-1], 10), nil
+}
+
+func solveDay05Part2(ctx context.Context, input string) (string, error) {
+	program, err := parseDay05Program(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	_, outputs, err := runIntcodeDay05(ctx, program, []int64{5})
+	if err != nil {
+		return "", err
+	}
+	if len(outputs) == 0 {
+		return "", fmt.Errorf("y2019 day05: program produced no outputs")
+	}
+	if len(outputs) != 1 {
+		return "", fmt.Errorf("y2019 day05: expected single diagnostic output, got %d (%v)", len(outputs), outputs)
+	}
+
+	return strconv.FormatInt(outputs[0], 10), nil
 }
