@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2021, 1, 1, solveDay01Part1)
+	registry.Register(2021, 1, 2, solveDay01Part2)
 }
 
 func parseDay01Depths(ctx context.Context, input string) ([]int64, error) {
@@ -42,7 +43,7 @@ func parseDay01Depths(ctx context.Context, input string) ([]int64, error) {
 	return depths, nil
 }
 
-func solveDay01Part1(ctx context.Context, input string) (string, error) {
+func countDay01Increases(ctx context.Context, input string, offset int) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -53,16 +54,26 @@ func solveDay01Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	increases := 0
-	for i := 1; i < len(depths); i++ {
+	for i := offset; i < len(depths); i++ {
 		if i&1023 == 0 {
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
 		}
-		if depths[i] > depths[i-1] {
+		if depths[i] > depths[i-offset] {
 			increases++
 		}
 	}
 
 	return strconv.Itoa(increases), nil
+}
+
+func solveDay01Part1(ctx context.Context, input string) (string, error) {
+	return countDay01Increases(ctx, input, 1)
+}
+
+func solveDay01Part2(ctx context.Context, input string) (string, error) {
+	// Comparing consecutive 3-measurement window sums reduces to depths[i] > depths[i-3],
+	// which also avoids int64 overflow on large measurements.
+	return countDay01Increases(ctx, input, 3)
 }
