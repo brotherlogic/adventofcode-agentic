@@ -5299,3 +5299,25 @@ func TestAllRegisters2020Day07Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "4")
 	}
 }
+
+func TestAllRegisters2020Day07Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2020, Day: 7, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2020, 7, 2)")
+	}
+
+	sample := "shiny gold bags contain 2 dark red bags.\n" +
+		"dark red bags contain 2 dark orange bags.\n" +
+		"dark orange bags contain 2 dark yellow bags.\n" +
+		"dark yellow bags contain 2 dark green bags.\n" +
+		"dark green bags contain 2 dark blue bags.\n" +
+		"dark blue bags contain 2 dark violet bags.\n" +
+		"dark violet bags contain no other bags.\n"
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "126" {
+		t.Fatalf("got %q, want %q", got, "126")
+	}
+}

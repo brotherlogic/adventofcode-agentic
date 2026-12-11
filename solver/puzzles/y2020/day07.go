@@ -3,6 +3,7 @@ package y2020
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2020, 7, 1, solveDay07Part1)
+	registry.Register(2020, 7, 2, solveDay07Part2)
 }
 
 type day07BagRule struct {
@@ -134,4 +136,70 @@ func solveDay07Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(count), nil
+}
+
+func solveDay07Part2(ctx context.Context, input string) (string, error) {
+	rules, err := parseDay07Rules(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	const (
+		unvisited uint8 = 0
+		visiting  uint8 = 1
+		done      uint8 = 2
+	)
+
+	state := make(map[string]uint8, len(rules))
+	memo := make(map[string]int64, len(rules))
+	steps := 0
+
+	var countInside func(color string) (int64, error)
+	countInside = func(color string) (int64, error) {
+		steps++
+		if steps&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+
+		switch state[color] {
+		case visiting:
+			return 0, fmt.Errorf("y2020 day07: cycle detected involving %q", color)
+		case done:
+			return memo[color], nil
+		}
+
+		state[color] = visiting
+		var total int64
+		for _, item := range rules[color] {
+			sub, err := countInside(item.color)
+			if err != nil {
+				return 0, err
+			}
+			if sub > math.MaxInt64-1 {
+				return 0, fmt.Errorf("y2020 day07: bag count overflow")
+			}
+			perBag := 1 + sub
+			cnt := int64(item.count)
+			if cnt > 0 && perBag > math.MaxInt64/cnt {
+				return 0, fmt.Errorf("y2020 day07: bag count overflow")
+			}
+			add := cnt * perBag
+			if total > math.MaxInt64-add {
+				return 0, fmt.Errorf("y2020 day07: bag count overflow")
+			}
+			total += add
+		}
+
+		memo[color] = total
+		state[color] = done
+		return total, nil
+	}
+
+	total, err := countInside("shiny gold")
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(total, 10), nil
 }
