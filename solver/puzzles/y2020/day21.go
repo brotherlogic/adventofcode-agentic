@@ -3,6 +3,7 @@ package y2020
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2020, 21, 1, solveDay21Part1)
+	registry.Register(2020, 21, 2, solveDay21Part2)
 }
 
 type day21Food struct {
@@ -175,4 +177,88 @@ func solveDay21Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(inertCount), nil
+}
+
+func resolveDay21Allergens(ctx context.Context, candidates map[string]map[string]struct{}) (map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("y2020 day21: no allergens found")
+	}
+
+	remaining := make(map[string]map[string]struct{}, len(candidates))
+	for allergen, set := range candidates {
+		copied := make(map[string]struct{}, len(set))
+		for ing := range set {
+			copied[ing] = struct{}{}
+		}
+		remaining[allergen] = copied
+	}
+
+	resolved := make(map[string]string, len(candidates))
+	for len(remaining) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		var foundAllergen, foundIngredient string
+		for allergen, set := range remaining {
+			if len(set) == 0 {
+				return nil, fmt.Errorf("y2020 day21: allergen %q has no possible ingredient", allergen)
+			}
+			if len(set) == 1 && foundAllergen == "" {
+				foundAllergen = allergen
+				for ing := range set {
+					foundIngredient = ing
+				}
+			}
+		}
+
+		if foundAllergen == "" {
+			return nil, fmt.Errorf("y2020 day21: unable to uniquely resolve %d remaining allergens", len(remaining))
+		}
+
+		resolved[foundAllergen] = foundIngredient
+		delete(remaining, foundAllergen)
+
+		for allergen, set := range remaining {
+			delete(set, foundIngredient)
+			if len(set) == 0 {
+				return nil, fmt.Errorf("y2020 day21: allergen %q has no possible ingredient", allergen)
+			}
+		}
+	}
+
+	return resolved, nil
+}
+
+func solveDay21Part2(ctx context.Context, input string) (string, error) {
+	foods, err := parseDay21Foods(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	candidates, err := day21AllergenCandidates(foods)
+	if err != nil {
+		return "", err
+	}
+
+	resolved, err := resolveDay21Allergens(ctx, candidates)
+	if err != nil {
+		return "", err
+	}
+
+	allergens := make([]string, 0, len(resolved))
+	for allergen := range resolved {
+		allergens = append(allergens, allergen)
+	}
+	slices.Sort(allergens)
+
+	dangerous := make([]string, len(allergens))
+	for i, allergen := range allergens {
+		dangerous[i] = resolved[allergen]
+	}
+
+	return strings.Join(dangerous, ","), nil
 }
