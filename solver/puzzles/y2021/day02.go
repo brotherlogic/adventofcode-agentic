@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2021, 2, 1, solveDay02Part1)
+	registry.Register(2021, 2, 2, solveDay02Part2)
 }
 
 type day02Command struct {
@@ -92,6 +93,38 @@ func solveDay02Part1(ctx context.Context, input string) (string, error) {
 			depth += cmd.amount
 		case "up":
 			depth -= cmd.amount
+		}
+	}
+
+	return strconv.FormatInt(horizontal*depth, 10), nil
+}
+
+func solveDay02Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	cmds, err := parseDay02Commands(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	var horizontal, depth, aim int64
+	for i, cmd := range cmds {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		switch cmd.dir {
+		case "forward":
+			horizontal += cmd.amount
+			depth += aim * cmd.amount
+		case "down":
+			aim += cmd.amount
+		case "up":
+			aim -= cmd.amount
 		}
 	}
 
