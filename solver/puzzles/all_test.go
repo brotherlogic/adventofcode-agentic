@@ -4903,3 +4903,174 @@ func TestAllRegisters2019Day24Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "1922")
 	}
 }
+
+func TestAllRegisters2019Day25Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 25, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2019, 25, 1)")
+	}
+
+	// Minimal Intcode Cryostasis machine:
+	// - Boots in Security Checkpoint (door: north, item: key).
+	// - "take..." sets hasKey=1; "drop..." sets hasKey=0.
+	// - "north..." while hasKey==1 ejects back (too heavy); while hasKey==0 wins with 1234567.
+	var mem []int64
+	labels := map[string]int64{}
+	type fixup struct {
+		pos   int
+		label string
+	}
+	var fixups []fixup
+	emit := func(vals ...int64) { mem = append(mem, vals...) }
+	emitRef := func(lbl string) {
+		fixups = append(fixups, fixup{pos: len(mem), label: lbl})
+		mem = append(mem, 0)
+	}
+	label := func(lbl string) { labels[lbl] = int64(len(mem)) }
+	emitStr := func(lbl, s string) {
+		label(lbl)
+		for i := 0; i < len(s); i++ {
+			mem = append(mem, int64(s[i]))
+		}
+		mem = append(mem, 0)
+	}
+	printAndJump := func(strLbl, nextLbl string) {
+		emit(1101)
+		emitRef(strLbl)
+		emit(0)
+		emitRef("print_ptr")
+		emit(1101)
+		emitRef(nextLbl)
+		emit(0)
+		emitRef("print_ret")
+		emit(1105, 1)
+		emitRef("print_sub")
+	}
+
+	// Boot
+	emit(1105, 1)
+	emitRef("boot")
+
+	// Print subroutine
+	label("print_sub")
+	emit(1)
+	label("print_ptr")
+	emit(0)
+	emitRef("zero")
+	emitRef("ch")
+	emit(1006)
+	emitRef("ch")
+	emitRef("print_done")
+	emit(4)
+	emitRef("ch")
+	emit(1001)
+	emitRef("print_ptr")
+	emit(1)
+	emitRef("print_ptr")
+	emit(1105, 1)
+	emitRef("print_sub")
+	label("print_done")
+	emit(1105, 1)
+	label("print_ret")
+	emit(0)
+
+	label("boot")
+	printAndJump("str_boot", "prompt")
+
+	label("prompt")
+	emit(3)
+	emitRef("first_ch")
+	label("drain_nl")
+	emit(3)
+	emitRef("ch")
+	emit(1008)
+	emitRef("ch")
+	emit(10)
+	emitRef("tmp")
+	emit(1006)
+	emitRef("tmp")
+	emitRef("drain_nl")
+
+	// Dispatch on first character: 't'=116, 'd'=100, 'n'=110
+	emit(1008)
+	emitRef("first_ch")
+	emit(116)
+	emitRef("tmp")
+	emit(1005)
+	emitRef("tmp")
+	emitRef("do_take")
+
+	emit(1008)
+	emitRef("first_ch")
+	emit(100)
+	emitRef("tmp")
+	emit(1005)
+	emitRef("tmp")
+	emitRef("do_drop")
+
+	emit(1008)
+	emitRef("first_ch")
+	emit(110)
+	emitRef("tmp")
+	emit(1005)
+	emitRef("tmp")
+	emitRef("do_north")
+
+	emit(1105, 1)
+	emitRef("prompt")
+
+	label("do_take")
+	emit(1101, 1, 0)
+	emitRef("has_key")
+	printAndJump("str_take", "prompt")
+
+	label("do_drop")
+	emit(1101, 0, 0)
+	emitRef("has_key")
+	printAndJump("str_drop", "prompt")
+
+	label("do_north")
+	emit(1005)
+	emitRef("has_key")
+	emitRef("eject")
+	printAndJump("str_win", "halt")
+
+	label("eject")
+	printAndJump("str_eject", "prompt")
+
+	label("halt")
+	emit(99)
+
+	label("zero")
+	emit(0)
+	label("has_key")
+	emit(0)
+	label("ch")
+	emit(0)
+	label("first_ch")
+	emit(0)
+	label("tmp")
+	emit(0)
+
+	emitStr("str_boot", "== Security Checkpoint ==\nDoors here lead:\n- north\n\nItems here:\n- key\n\nCommand?\n")
+	emitStr("str_take", "You take the key.\n\nCommand?\n")
+	emitStr("str_drop", "You drop the key.\n\nCommand?\n")
+	emitStr("str_eject", "== Pressure-Sensitive Floor ==\nAlert! Droids on this ship are lighter than the detected value!\n\n== Security Checkpoint ==\nDoors here lead:\n- north\n\nCommand?\n")
+	emitStr("str_win", "== Pressure-Sensitive Floor ==\nAnalysis complete! You may proceed.\n\"Oh, hello! You should be able to get in by typing 1234567 on the keypad at the main airlock.\"\n")
+
+	for _, f := range fixups {
+		mem[f.pos] = labels[f.label]
+	}
+	parts := make([]string, len(mem))
+	for i, v := range mem {
+		parts[i] = fmt.Sprintf("%d", v)
+	}
+
+	got, err := fn(context.Background(), strings.Join(parts, ","))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "1234567" {
+		t.Fatalf("got %q, want %q", got, "1234567")
+	}
+}
