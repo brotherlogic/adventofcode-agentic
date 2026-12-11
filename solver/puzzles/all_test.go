@@ -4027,3 +4027,39 @@ func TestAllRegisters2019Day10Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "8")
 	}
 }
+
+func TestAllRegisters2019Day10Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 10, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2019, 10, 2)")
+	}
+
+	largeMap := `.#..##.###...#######
+##.############..##.
+.#.######.########.#
+.###.#######.####.#.
+#####.##.#.##.###.##
+..#####..#.#########
+####################
+#.####....###.#.#.##
+##.#################
+#####.##.###..####..
+..######..##.#######
+####.##.####...##..#
+.#####..#.######.###
+##...#.##########...
+#.##########.#######
+.####.#.###.###.#.##
+....##.##.###..#####
+.#.#.###########.###
+#.#.#.#####.####.###
+###.##.####.##.#..##
+`
+	got, err := fn(context.Background(), largeMap)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "802" {
+		t.Fatalf("got %q, want %q", got, "802")
+	}
+}
