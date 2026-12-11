@@ -14,6 +14,7 @@ import (
 
 func init() {
 	registry.Register(2020, 20, 1, solveDay20Part1)
+	registry.Register(2020, 20, 2, solveDay20Part2)
 }
 
 type day20Orientation struct {
@@ -417,4 +418,135 @@ func solveDay20Part1(ctx context.Context, input string) (string, error) {
 		prod.Mul(prod, big.NewInt(id))
 	}
 	return prod.String(), nil
+}
+
+const (
+	day20MonsterHeight = 3
+	day20MonsterWidth  = 20
+)
+
+var day20SeaMonsterOffsets = [][2]int{
+	{0, 18},
+	{1, 0}, {1, 5}, {1, 6}, {1, 11}, {1, 12}, {1, 17}, {1, 18}, {1, 19},
+	{2, 1}, {2, 4}, {2, 7}, {2, 10}, {2, 13}, {2, 16},
+}
+
+func stitchDay20Image(tiles []day20Tile, grid [][]day20Placement) ([]string, error) {
+	gridSize := len(grid)
+	if gridSize == 0 || len(grid[0]) == 0 {
+		return nil, fmt.Errorf("y2020 day20: empty tile grid")
+	}
+
+	first := grid[0][0]
+	tileSize := len(tiles[first.tileIdx].orients[first.orientIdx].rows)
+	if tileSize < 3 {
+		return nil, fmt.Errorf("y2020 day20: tile size %d too small after removing borders", tileSize)
+	}
+
+	innerSize := tileSize - 2
+	imgSize := gridSize * innerSize
+	img := make([]string, imgSize)
+	buf := make([]byte, imgSize)
+
+	for tr := 0; tr < gridSize; tr++ {
+		for ir := 0; ir < innerSize; ir++ {
+			for tc := 0; tc < gridSize; tc++ {
+				p := grid[tr][tc]
+				row := tiles[p.tileIdx].orients[p.orientIdx].rows[ir+1]
+				copy(buf[tc*innerSize:(tc+1)*innerSize], row[1:tileSize-1])
+			}
+			img[tr*innerSize+ir] = string(buf)
+		}
+	}
+	return img, nil
+}
+
+func countDay20WaterRoughness(img []string) int {
+	totalHash := 0
+	for _, row := range img {
+		for c := 0; c < len(row); c++ {
+			if row[c] == '#' {
+				totalHash++
+			}
+		}
+	}
+	if len(img) < day20MonsterHeight || len(img[0]) < day20MonsterWidth {
+		return totalHash
+	}
+
+	scanOrientation := func(cur []string) int {
+		h := len(cur)
+		w := len(cur[0])
+		if h < day20MonsterHeight || w < day20MonsterWidth {
+			return 0
+		}
+		marked := make([]bool, h*w)
+		count := 0
+		for r := 0; r <= h-day20MonsterHeight; r++ {
+			for c := 0; c <= w-day20MonsterWidth; c++ {
+				matched := true
+				for _, off := range day20SeaMonsterOffsets {
+					if cur[r+off[0]][c+off[1]] != '#' {
+						matched = false
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+				for _, off := range day20SeaMonsterOffsets {
+					idx := (r+off[0])*w + (c + off[1])
+					if !marked[idx] {
+						marked[idx] = true
+						count++
+					}
+				}
+			}
+		}
+		return count
+	}
+
+	maxMarked := 0
+	checkAllRotations := func(start []string) {
+		cur := start
+		for rot := 0; rot < 4; rot++ {
+			if n := scanOrientation(cur); n > maxMarked {
+				maxMarked = n
+			}
+			if rot < 3 {
+				cur = rotateDay20CW(cur)
+			}
+		}
+	}
+
+	checkAllRotations(img)
+	checkAllRotations(flipDay20Horizontal(img))
+	return totalHash - maxMarked
+}
+
+func solveDay20Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	tiles, gridSize, interner, err := parseDay20Input(input)
+	if err != nil {
+		return "", err
+	}
+
+	grid, err := assembleDay20Grid(ctx, tiles, gridSize, len(interner.edgeIDs), len(interner.canonIDs))
+	if err != nil {
+		return "", err
+	}
+
+	img, err := stitchDay20Image(tiles, grid)
+	if err != nil {
+		return "", err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(countDay20WaterRoughness(img)), nil
 }
