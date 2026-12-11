@@ -3936,3 +3936,49 @@ func TestAllRegisters2019Day08Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "42")
 	}
 }
+
+func TestAllRegisters2019Day08Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 8, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2019, 8, 2)")
+	}
+
+	// Encodes "HEYUZ" in 25x6 glyphs across two layers (transparent '2' in layer 1 falls through to layer 2).
+	rows := []string{
+		"#..#.####.#...##..#.####.",
+		"#..#.#....#...##..#....#.",
+		"####.###...#.#.#..#...#..",
+		"#..#.#......#..#..#..#...",
+		"#..#.#......#..#..#.#....",
+		"#..#.####...#...##..####.",
+	}
+	flat := make([]byte, 0, 150)
+	for _, row := range rows {
+		for i := 0; i < len(row); i++ {
+			if row[i] == '#' {
+				flat = append(flat, '1')
+			} else {
+				flat = append(flat, '0')
+			}
+		}
+	}
+	layer1 := make([]byte, 150)
+	layer2 := make([]byte, 150)
+	for i, b := range flat {
+		if i%2 == 0 {
+			layer1[i] = b
+			layer2[i] = '0'
+		} else {
+			layer1[i] = '2'
+			layer2[i] = b
+		}
+	}
+
+	got, err := fn(context.Background(), string(layer1)+string(layer2)+"\n")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "HEYUZ" {
+		t.Fatalf("got %q, want %q", got, "HEYUZ")
+	}
+}
