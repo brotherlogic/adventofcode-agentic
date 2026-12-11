@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2019, 4, 1, solveDay04Part1)
+	registry.Register(2019, 4, 2, solveDay04Part2)
 }
 
 func parseDay04Range(input string) (int, int, error) {
@@ -64,7 +65,37 @@ func isValidDay04Part1Password(n int) bool {
 	return hasDouble
 }
 
-func solveDay04Part1(ctx context.Context, input string) (string, error) {
+func isValidDay04Part2Password(n int) bool {
+	if n < 100000 || n > 999999 {
+		return false
+	}
+
+	prev := 10
+	runLen := 0
+	hasExactDouble := false
+	for v := n; v > 0; v /= 10 {
+		d := v % 10
+		if d > prev {
+			return false
+		}
+		if d == prev {
+			runLen++
+		} else {
+			if runLen == 2 {
+				hasExactDouble = true
+			}
+			runLen = 1
+		}
+		prev = d
+	}
+	if runLen == 2 {
+		hasExactDouble = true
+	}
+
+	return hasExactDouble
+}
+
+func solveDay04(ctx context.Context, input string, valid func(int) bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -88,10 +119,18 @@ func solveDay04Part1(ctx context.Context, input string) (string, error) {
 				return "", err
 			}
 		}
-		if isValidDay04Part1Password(n) {
+		if valid(n) {
 			count++
 		}
 	}
 
 	return strconv.Itoa(count), nil
+}
+
+func solveDay04Part1(ctx context.Context, input string) (string, error) {
+	return solveDay04(ctx, input, isValidDay04Part1Password)
+}
+
+func solveDay04Part2(ctx context.Context, input string) (string, error) {
+	return solveDay04(ctx, input, isValidDay04Part2Password)
 }
