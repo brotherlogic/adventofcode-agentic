@@ -4079,3 +4079,91 @@ func TestAllRegisters2019Day11Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "6")
 	}
 }
+
+func TestAllRegisters2019Day11Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2019, Day: 11, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2019, 11, 2)")
+	}
+
+	// Reads initial panel (0,0) into mem[80], halts early if 0, otherwise paints a 6-tall 'L' (height 6, width 4).
+	// (0,0)=# -> down to (0,5)=# -> right to (3,5)=# (with (0,1)..(0,4) painted # and (1,5),(2,5) painted #).
+	// Check start == 1: 3,80, 1006,80,33
+	// Paint (0,0)=1, turn left (0 -> Left), wait: start facing Up.
+	// Turn left 2x to face Down:
+	// At (0,0): paint 1, turn 0 (Left) -> (-1,0)
+	// At (-1,0): paint 0, turn 0 (Down) -> (-1,1)
+	// At (-1,1): paint 0, turn 0 (Right) -> (0,1)
+	// At (0,1): paint 1, turn 1 (Down) -> (0,2)
+	// Wait: after turn 1 at (0,1) facing Right, (dir+1)%4 = Down, moves to (0,2)!
+	// At (0,2): paint 1, turn 0 (Right) -> (1,2)
+	// At (1,2): paint 0, turn 1 (Down) -> (1,3)
+	// At (1,3): paint 0, turn 1 (Left) -> (0,3)
+	// At (0,3): paint 1, turn 0 (Down) -> (0,4)
+	// At (0,4): paint 1, turn 0 (Right) -> (1,4)
+	// At (1,4): paint 0, turn 1 (Down) -> (1,5)
+	// At (1,5): paint 1, turn 0 (Right) -> (2,5)
+	// At (2,5): paint 1, turn 0 (Up) -> (2,4)
+	// Wait, simpler: from (0,5) go straight right via zig-zag or just step carefully:
+	// Let's trace carefully:
+	// 1. (0,0) dir=0(U): paint 1, turn 0 -> dir=3(L), pos=(-1,0)
+	// 2. (-1,0) dir=3(L): paint 0, turn 0 -> dir=2(D), pos=(-1,1)
+	// 3. (-1,1) dir=2(D): paint 0, turn 0 -> dir=1(R), pos=(0,1)
+	// 4. (0,1) dir=1(R): paint 1, turn 1 -> dir=2(D), pos=(0,2)
+	// 5. (0,2) dir=2(D): paint 1, turn 0 -> dir=1(R), pos=(1,2)
+	// 6. (1,2) dir=1(R): paint 0, turn 1 -> dir=2(D), pos=(1,3)
+	// 7. (1,3) dir=2(D): paint 0, turn 1 -> dir=3(L), pos=(0,3)
+	// 8. (0,3) dir=3(L): paint 1, turn 0 -> dir=2(D), pos=(0,4)
+	// 9. (0,4) dir=2(D): paint 1, turn 0 -> dir=1(R), pos=(1,4)
+	// 10. (1,4) dir=1(R): paint 0, turn 1 -> dir=2(D), pos=(1,5)
+	// 11. (1,5) dir=2(D): paint 1, turn 0 -> dir=1(R), pos=(2,5)
+	// 12. (2,5) dir=1(R): paint 1, turn 0 -> dir=0(U), pos=(2,4)
+	// 13. (2,4) dir=0(U): paint 0, turn 1 -> dir=1(R), pos=(3,4)
+	// 14. (3,4) dir=1(R): paint 0, turn 1 -> dir=2(D), pos=(3,5)
+	// 15. (3,5) dir=2(D): paint 1, turn 0 -> dir=1(R), pos=(4,5)
+	// 16. (4,5) dir=1(R): paint 0, turn 0 -> dir=0(U), pos=(4,4)
+	//Wait: (0,5) wasn't painted yet! Let's fix step 9-11:
+	// 9. (0,4) dir=2(D): paint 1, turn 1 -> dir=3(L), pos=(-1,4)
+	// 10. (-1,4) dir=3(L): paint 0, turn 0 -> dir=2(D), pos=(-1,5)
+	// 11. (-1,5) dir=2(D): paint 0, turn 0 -> dir=1(R), pos=(0,5)
+	// 12. (0,5) dir=1(R): paint 1, turn 0 -> dir=0(U), pos=(0,4) -> wait (0,4) is already 1!
+	// 13. (0,4) dir=0(U): paint 1, turn 1 -> dir=1(R), pos=(1,4)
+	// 14. (1,4) dir=1(R): paint 0, turn 1 -> dir=2(D), pos=(1,5)
+	// 15. (1,5) dir=2(D): paint 1, turn 0 -> dir=1(R), pos=(2,5)
+	// 16. (2,5) dir=1(R): paint 1, turn 0 -> dir=0(U), pos=(2,4)
+	// 17. (2,4) dir=0(U): paint 0, turn 1 -> dir=1(R), pos=(3,4)
+	// 18. (3,4) dir=1(R): paint 0, turn 1 -> dir=2(D), pos=(3,5)
+	// 19. (3,5) dir=2(D): paint 1, turn 0 -> dir=1(R), pos=(4,5)
+	// Halt!
+	// White panels: (0,0),(0,1),(0,2),(0,3),(0,4),(0,5),(1,5),(2,5),(3,5) -> exact 4x6 'L'!
+	prog := strings.Join([]string{
+		"3,90,1006,90,81",
+		"104,1,104,0",
+		"104,0,104,0",
+		"104,0,104,0",
+		"104,1,104,1",
+		"104,1,104,0",
+		"104,0,104,1",
+		"104,0,104,1",
+		"104,1,104,0",
+		"104,1,104,1",
+		"104,0,104,0",
+		"104,0,104,0",
+		"104,1,104,0",
+		"104,1,104,1",
+		"104,0,104,1",
+		"104,1,104,0",
+		"104,1,104,0",
+		"104,0,104,1",
+		"104,0,104,1",
+		"104,1,104,0",
+		"99",
+	}, ",")
+	got, err := fn(context.Background(), prog)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "L" {
+		t.Fatalf("got %q, want %q", got, "L")
+	}
+}
