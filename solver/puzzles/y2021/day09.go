@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2021, 9, 1, solveDay09Part1)
+	registry.Register(2021, 9, 2, solveDay09Part2)
 }
 
 func parseDay09Grid(ctx context.Context, input string) ([][]uint8, error) {
@@ -93,4 +94,98 @@ func solveDay09Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(riskSum, 10), nil
+}
+
+func solveDay09Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	grid, err := parseDay09Grid(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	rows := len(grid)
+	cols := len(grid[0])
+	visited := make([]bool, rows*cols)
+	queue := make([]int, 0, 64)
+
+	var top1, top2, top3 int64
+	basinCount := 0
+
+	for r := 0; r < rows; r++ {
+		if r&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		for c := 0; c < cols; c++ {
+			idx := r*cols + c
+			if visited[idx] || grid[r][c] == 9 {
+				continue
+			}
+
+			visited[idx] = true
+			queue = append(queue[:0], idx)
+			var size int64
+
+			for head := 0; head < len(queue); head++ {
+				if head&1023 == 0 {
+					if err := ctx.Err(); err != nil {
+						return "", err
+					}
+				}
+
+				cur := queue[head]
+				size++
+				cr, cc := cur/cols, cur%cols
+
+				if cr > 0 {
+					nidx := (cr-1)*cols + cc
+					if !visited[nidx] && grid[cr-1][cc] < 9 {
+						visited[nidx] = true
+						queue = append(queue, nidx)
+					}
+				}
+				if cr+1 < rows {
+					nidx := (cr+1)*cols + cc
+					if !visited[nidx] && grid[cr+1][cc] < 9 {
+						visited[nidx] = true
+						queue = append(queue, nidx)
+					}
+				}
+				if cc > 0 {
+					nidx := cr*cols + (cc - 1)
+					if !visited[nidx] && grid[cr][cc-1] < 9 {
+						visited[nidx] = true
+						queue = append(queue, nidx)
+					}
+				}
+				if cc+1 < cols {
+					nidx := cr*cols + (cc + 1)
+					if !visited[nidx] && grid[cr][cc+1] < 9 {
+						visited[nidx] = true
+						queue = append(queue, nidx)
+					}
+				}
+			}
+
+			basinCount++
+			if size >= top1 {
+				top1, top2, top3 = size, top1, top2
+			} else if size >= top2 {
+				top2, top3 = size, top2
+			} else if size > top3 {
+				top3 = size
+			}
+		}
+	}
+
+	if basinCount < 3 {
+		return "", fmt.Errorf("y2021 day09: expected at least 3 basins, got %d", basinCount)
+	}
+
+	return strconv.FormatInt(top1*top2*top3, 10), nil
 }
