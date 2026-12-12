@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2021, 11, 1, solveDay11Part1)
+	registry.Register(2021, 11, 2, solveDay11Part2)
 }
 
 func parseDay11Grid(ctx context.Context, input string) ([][]uint8, error) {
@@ -148,4 +149,43 @@ func solveDay11Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(totalFlashes, 10), nil
+}
+
+func day11FirstSynchronizedStep(ctx context.Context, grid [][]uint8) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	rows := len(grid)
+	cols := len(grid[0])
+	total := rows * cols
+	flashed := make([]bool, total)
+	queue := make([]int, 0, total)
+
+	for step := int64(1); ; step++ {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if day11Step(grid, flashed, queue) == total {
+			return step, nil
+		}
+	}
+}
+
+func solveDay11Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	grid, err := parseDay11Grid(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	step, err := day11FirstSynchronizedStep(ctx, grid)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(step, 10), nil
 }

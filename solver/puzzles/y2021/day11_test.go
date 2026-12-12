@@ -204,3 +204,158 @@ func TestDay11Part1CanceledContext(t *testing.T) {
 		t.Fatalf("got err=%v, want context.Canceled", err)
 	}
 }
+
+func TestDay11Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2021, Day: 11, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 11, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay11Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 11, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 11, 2) to be registered")
+	}
+
+	crlfSample := "\r\n" + strings.ReplaceAll(strings.TrimSpace(day11SampleInput), "\n", "\r\n\r\n") + "\r\n  \r\n"
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "sample",
+			input: day11SampleInput,
+			want:  "195",
+		},
+		{
+			name:  "crlf_and_blank_lines",
+			input: crlfSample,
+			want:  "195",
+		},
+		{
+			name:  "single_cell_0",
+			input: "0\n",
+			want:  "10",
+		},
+		{
+			name:  "single_cell_9",
+			input: "9\n",
+			want:  "1",
+		},
+		{
+			name:  "two_by_two_all_9",
+			input: "99\n99\n",
+			want:  "1",
+		},
+		{
+			name:  "two_by_two_cascade",
+			input: "98\n88\n",
+			want:  "1",
+		},
+		{
+			name:  "two_by_two_all_0",
+			input: "00\n00\n",
+			want:  "10",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay11Part2SynchronizedGridState(t *testing.T) {
+	ctx := context.Background()
+
+	grid, err := parseDay11Grid(ctx, day11SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+
+	if _, err := day11SimulateSteps(ctx, grid, 193); err != nil {
+		t.Fatalf("unexpected error simulating 193 steps: %v", err)
+	}
+	wantStep193 := "5877777777\n8877777777\n" + strings.Repeat("7777777777\n", 8)
+	if got := day11FormatGrid(grid); got != wantStep193 {
+		t.Fatalf("after 193 steps: got grid:\n%s\nwant:\n%s", got, wantStep193)
+	}
+
+	if _, err := day11SimulateSteps(ctx, grid, 1); err != nil {
+		t.Fatalf("unexpected error simulating step 194: %v", err)
+	}
+	wantStep194 := "6988888888\n9988888888\n" + strings.Repeat("8888888888\n", 8)
+	if got := day11FormatGrid(grid); got != wantStep194 {
+		t.Fatalf("after 194 steps: got grid:\n%s\nwant:\n%s", got, wantStep194)
+	}
+
+	flashes, err := day11SimulateSteps(ctx, grid, 1)
+	if err != nil {
+		t.Fatalf("unexpected error simulating step 195: %v", err)
+	}
+	if flashes != 100 {
+		t.Fatalf("step 195 flashes: got %d, want 100", flashes)
+	}
+	wantStep195 := strings.Repeat("0000000000\n", 10)
+	if got := day11FormatGrid(grid); got != wantStep195 {
+		t.Fatalf("after 195 steps: got grid:\n%s\nwant:\n%s", got, wantStep195)
+	}
+}
+
+func TestDay11Part2InvalidInputs(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 11, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 11, 2) to be registered")
+	}
+
+	invalid := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: " \n\t\r\n"},
+		{name: "jagged_rows", input: "123\n12\n"},
+		{name: "invalid_letter", input: "12a\n345\n"},
+		{name: "space_inside_line", input: "12 3\n4567\n"},
+		{name: "negative_sign", input: "-12\n345\n"},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got %q", tc.input, got)
+			}
+		})
+	}
+}
+
+func TestDay11Part2CanceledContext(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 11, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 11, 2) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := fn(ctx, day11SampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err=%v, want context.Canceled", err)
+	}
+}
