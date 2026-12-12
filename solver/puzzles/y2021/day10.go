@@ -3,6 +3,7 @@ package y2021
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2021, 10, 1, solveDay10Part1)
+	registry.Register(2021, 10, 2, solveDay10Part2)
 }
 
 func parseDay10Lines(ctx context.Context, input string) ([]string, error) {
@@ -121,4 +123,67 @@ func solveDay10Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(totalScore, 10), nil
+}
+
+func day10CompletionPoints(ch byte) int64 {
+	switch ch {
+	case ')':
+		return 1
+	case ']':
+		return 2
+	case '}':
+		return 3
+	case '>':
+		return 4
+	default:
+		return 0
+	}
+}
+
+func day10CompletionScore(stack []byte) int64 {
+	var score int64
+	for i := len(stack) - 1; i >= 0; i-- {
+		score = score*5 + day10CompletionPoints(stack[i])
+	}
+	return score
+}
+
+func solveDay10Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	lines, err := parseDay10Lines(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	scores := make([]int64, 0, len(lines))
+	stack := make([]byte, 0, 128)
+
+	for i, line := range lines {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		_, corrupted, nextStack := day10ScanLine(line, stack)
+		if corrupted {
+			continue
+		}
+		stack = nextStack
+		if len(stack) == 0 {
+			continue
+		}
+
+		scores = append(scores, day10CompletionScore(stack))
+	}
+
+	if len(scores) == 0 {
+		return "", fmt.Errorf("y2021 day10: no incomplete lines")
+	}
+
+	slices.Sort(scores)
+	return strconv.FormatInt(scores[len(scores)/2], 10), nil
 }
