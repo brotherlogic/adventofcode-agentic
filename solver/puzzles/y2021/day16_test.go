@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
@@ -235,6 +236,288 @@ func TestDay16Part1ContextCanceled(t *testing.T) {
 	cancel()
 
 	_, err := fn(ctx, "A0016C880162017C3686B18A3D4780")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want context.Canceled", err)
+	}
+}
+
+func day16BitsToHex(t *testing.T, bits string) string {
+	t.Helper()
+	cleaned := strings.NewReplacer(" ", "", "_", "").Replace(bits)
+	for len(cleaned)%4 != 0 {
+		cleaned += "0"
+	}
+	const hexDigits = "0123456789ABCDEF"
+	var out strings.Builder
+	for i := 0; i < len(cleaned); i += 4 {
+		var nibble byte
+		for j := 0; j < 4; j++ {
+			nibble <<= 1
+			switch cleaned[i+j] {
+			case '0':
+			case '1':
+				nibble |= 1
+			default:
+				t.Fatalf("invalid bit %q in %q", cleaned[i+j], bits)
+			}
+		}
+		out.WriteByte(hexDigits[nibble])
+	}
+	return out.String()
+}
+
+func TestDay16Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2021, Day: 16, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 16, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay16Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 16, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "sum_1_plus_2",
+			input: "C200B40A82",
+			want:  "3",
+		},
+		{
+			name:  "product_6_times_9",
+			input: "04005AC33890",
+			want:  "54",
+		},
+		{
+			name:  "minimum_7_8_9",
+			input: "880086C3E88112",
+			want:  "7",
+		},
+		{
+			name:  "maximum_7_8_9",
+			input: "CE00C43D881120",
+			want:  "9",
+		},
+		{
+			name:  "less_than_5_lt_15",
+			input: "D8005AC2A8F0",
+			want:  "1",
+		},
+		{
+			name:  "greater_than_5_gt_15",
+			input: "F600BC2D8F",
+			want:  "0",
+		},
+		{
+			name:  "equal_to_5_eq_15",
+			input: "9C005AC2F8F0",
+			want:  "0",
+		},
+		{
+			name:  "nested_1_plus_3_eq_2_times_2",
+			input: "9C0141080250320F1802104A08",
+			want:  "1",
+		},
+		{
+			name:  "literal_packet",
+			input: "D2FE28",
+			want:  "2021",
+		},
+		{
+			name:  "part1_operator_less_than_10_lt_20",
+			input: "38006F45291200",
+			want:  "1",
+		},
+		{
+			name:  "part1_operator_max_1_2_3",
+			input: "EE00D40C823060",
+			want:  "3",
+		},
+		{
+			name:  "lowercase_and_crlf_whitespace",
+			input: "\r\n  9c0141080250320f1802104a08  \r\n",
+			want:  "1",
+		},
+		{
+			name:  "single_subpacket_sum",
+			input: day16BitsToHex(t, "001_000_1_00000000001_001_100_00111"),
+			want:  "7",
+		},
+		{
+			name:  "single_subpacket_product",
+			input: day16BitsToHex(t, "001_001_1_00000000001_001_100_01001"),
+			want:  "9",
+		},
+		{
+			name:  "single_subpacket_minimum",
+			input: day16BitsToHex(t, "001_010_1_00000000001_001_100_00101"),
+			want:  "5",
+		},
+		{
+			name:  "single_subpacket_maximum",
+			input: day16BitsToHex(t, "001_011_1_00000000001_001_100_01011"),
+			want:  "11",
+		},
+		{
+			name:  "product_with_zero",
+			input: day16BitsToHex(t, "001_001_1_00000000010_001_100_00110_001_100_00000"),
+			want:  "0",
+		},
+		{
+			name:  "greater_than_true",
+			input: day16BitsToHex(t, "001_101_1_00000000010_001_100_01001_001_100_00100"),
+			want:  "1",
+		},
+		{
+			name:  "greater_than_equal",
+			input: day16BitsToHex(t, "001_101_1_00000000010_001_100_00100_001_100_00100"),
+			want:  "0",
+		},
+		{
+			name:  "less_than_false",
+			input: day16BitsToHex(t, "001_110_1_00000000010_001_100_01001_001_100_00100"),
+			want:  "0",
+		},
+		{
+			name:  "less_than_equal",
+			input: day16BitsToHex(t, "001_110_1_00000000010_001_100_00100_001_100_00100"),
+			want:  "0",
+		},
+		{
+			name:  "equal_to_true",
+			input: day16BitsToHex(t, "001_111_1_00000000010_001_100_00111_001_100_00111"),
+			want:  "1",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay16Part2InvalidInput(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 16, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty_input",
+			input: "",
+		},
+		{
+			name:  "whitespace_only",
+			input: "  \n\t\r\n",
+		},
+		{
+			name:  "non_hex_character",
+			input: "D2FZ28",
+		},
+		{
+			name:  "truncated_header",
+			input: "D",
+		},
+		{
+			name:  "truncated_literal_group",
+			input: "D2",
+		},
+		{
+			name:  "truncated_operator_length_type_0",
+			input: "3800",
+		},
+		{
+			name:  "truncated_operator_length_type_1",
+			input: "EE00",
+		},
+		{
+			name:  "length_type_0_subpacket_overruns_boundary",
+			input: "3800468A0",
+		},
+		{
+			name:  "sum_zero_subpackets",
+			input: day16BitsToHex(t, "001_000_1_00000000000"),
+		},
+		{
+			name:  "product_zero_subpackets",
+			input: day16BitsToHex(t, "001_001_1_00000000000"),
+		},
+		{
+			name:  "minimum_zero_subpackets",
+			input: day16BitsToHex(t, "001_010_1_00000000000"),
+		},
+		{
+			name:  "maximum_zero_subpackets",
+			input: day16BitsToHex(t, "001_011_1_00000000000"),
+		},
+		{
+			name:  "greater_than_one_subpacket",
+			input: day16BitsToHex(t, "001_101_1_00000000001_001_100_00001"),
+		},
+		{
+			name:  "greater_than_three_subpackets",
+			input: day16BitsToHex(t, "001_101_1_00000000011_001_100_00001_001_100_00010_001_100_00011"),
+		},
+		{
+			name:  "less_than_one_subpacket",
+			input: day16BitsToHex(t, "001_110_1_00000000001_001_100_00001"),
+		},
+		{
+			name:  "less_than_three_subpackets",
+			input: day16BitsToHex(t, "001_110_1_00000000011_001_100_00001_001_100_00010_001_100_00011"),
+		},
+		{
+			name:  "equal_to_one_subpacket",
+			input: day16BitsToHex(t, "001_111_1_00000000001_001_100_00001"),
+		},
+		{
+			name:  "equal_to_three_subpackets",
+			input: day16BitsToHex(t, "001_111_1_00000000011_001_100_00001_001_100_00010_001_100_00011"),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestDay16Part2ContextCanceled(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 16, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 16, 2) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := fn(ctx, "9C0141080250320F1802104A08")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got error %v, want context.Canceled", err)
 	}

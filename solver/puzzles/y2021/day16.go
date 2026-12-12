@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2021, 16, 1, solveDay16Part1)
+	registry.Register(2021, 16, 2, solveDay16Part2)
 }
 
 func parseDay16Bits(ctx context.Context, input string) ([]uint8, error) {
@@ -190,4 +191,111 @@ func solveDay16Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(day16VersionSum(pkt), 10), nil
+}
+
+func evalDay16Packet(ctx context.Context, pkt day16Packet) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	if pkt.typeID == 4 {
+		return pkt.literal, nil
+	}
+
+	vals := make([]uint64, len(pkt.subPackets))
+	for i, sub := range pkt.subPackets {
+		v, err := evalDay16Packet(ctx, sub)
+		if err != nil {
+			return 0, err
+		}
+		vals[i] = v
+	}
+
+	switch pkt.typeID {
+	case 0:
+		if len(vals) == 0 {
+			return 0, fmt.Errorf("y2021 day16: sum packet requires at least 1 sub-packet")
+		}
+		var sum uint64
+		for _, v := range vals {
+			sum += v
+		}
+		return sum, nil
+	case 1:
+		if len(vals) == 0 {
+			return 0, fmt.Errorf("y2021 day16: product packet requires at least 1 sub-packet")
+		}
+		prod := uint64(1)
+		for _, v := range vals {
+			prod *= v
+		}
+		return prod, nil
+	case 2:
+		if len(vals) == 0 {
+			return 0, fmt.Errorf("y2021 day16: minimum packet requires at least 1 sub-packet")
+		}
+		minVal := vals[0]
+		for _, v := range vals[1:] {
+			if v < minVal {
+				minVal = v
+			}
+		}
+		return minVal, nil
+	case 3:
+		if len(vals) == 0 {
+			return 0, fmt.Errorf("y2021 day16: maximum packet requires at least 1 sub-packet")
+		}
+		maxVal := vals[0]
+		for _, v := range vals[1:] {
+			if v > maxVal {
+				maxVal = v
+			}
+		}
+		return maxVal, nil
+	case 5:
+		if len(vals) != 2 {
+			return 0, fmt.Errorf("y2021 day16: greater-than packet requires exactly 2 sub-packets, got %d", len(vals))
+		}
+		if vals[0] > vals[1] {
+			return 1, nil
+		}
+		return 0, nil
+	case 6:
+		if len(vals) != 2 {
+			return 0, fmt.Errorf("y2021 day16: less-than packet requires exactly 2 sub-packets, got %d", len(vals))
+		}
+		if vals[0] < vals[1] {
+			return 1, nil
+		}
+		return 0, nil
+	case 7:
+		if len(vals) != 2 {
+			return 0, fmt.Errorf("y2021 day16: equal-to packet requires exactly 2 sub-packets, got %d", len(vals))
+		}
+		if vals[0] == vals[1] {
+			return 1, nil
+		}
+		return 0, nil
+	default:
+		return 0, fmt.Errorf("y2021 day16: unknown packet type ID %d", pkt.typeID)
+	}
+}
+
+func solveDay16Part2(ctx context.Context, input string) (string, error) {
+	bits, err := parseDay16Bits(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	pkt, err := parseDay16Packet(ctx, &day16BitReader{bits: bits})
+	if err != nil {
+		return "", err
+	}
+
+	val, err := evalDay16Packet(ctx, pkt)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatUint(val, 10), nil
 }
