@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2021, 4, 1, solveDay04Part1)
+	registry.Register(2021, 4, 2, solveDay04Part2)
 }
 
 type day04Board struct {
@@ -200,6 +201,56 @@ func solveDay04Part1(ctx context.Context, input string) (string, error) {
 				return score.String(), nil
 			}
 		}
+	}
+
+	return "", fmt.Errorf("y2021 day04: no board won after %d draws", len(draws))
+}
+
+func solveDay04Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	draws, boards, err := parseDay04Input(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	won := make([]bool, len(boards))
+	remaining := len(boards)
+	var lastScore *big.Int
+
+	for i, draw := range draws {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		for b := range boards {
+			if b&255 == 0 {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+			}
+			if won[b] {
+				continue
+			}
+			if boards[b].mark(draw) {
+				won[b] = true
+				remaining--
+				score := boards[b].unmarkedSum()
+				score.Mul(score, big.NewInt(draw))
+				lastScore = score
+				if remaining == 0 {
+					return lastScore.String(), nil
+				}
+			}
+		}
+	}
+
+	if lastScore != nil {
+		return lastScore.String(), nil
 	}
 
 	return "", fmt.Errorf("y2021 day04: no board won after %d draws", len(draws))
