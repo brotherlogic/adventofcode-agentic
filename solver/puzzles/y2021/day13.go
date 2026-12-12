@@ -9,8 +9,15 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
+const (
+	day13GlyphHeight = 6
+	day13CellWidth   = 5
+	day13MaxWidth    = 256
+)
+
 func init() {
 	registry.Register(2021, 13, 1, solveDay13Part1)
+	registry.Register(2021, 13, 2, solveDay13Part2)
 }
 
 type day13Point struct {
@@ -154,4 +161,210 @@ func solveDay13Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(len(folded)), nil
+}
+
+var day13TightFont6 = map[string]byte{
+	".##.\n#..#\n#..#\n####\n#..#\n#..#":     'A',
+	"###.\n#..#\n###.\n#..#\n#..#\n###.":     'B',
+	".##.\n#..#\n#...\n#...\n#..#\n.##.":     'C',
+	"###.\n#..#\n#..#\n#..#\n#..#\n###.":     'D',
+	"####\n#...\n###.\n#...\n#...\n####":     'E',
+	"####\n#...\n###.\n#...\n#...\n#...":     'F',
+	".##.\n#..#\n#...\n#.##\n#..#\n.###":     'G',
+	"#..#\n#..#\n####\n#..#\n#..#\n#..#":     'H',
+	"###\n.#.\n.#.\n.#.\n.#.\n###":          'I',
+	"..##\n...#\n...#\n...#\n#..#\n.##.":     'J',
+	"#..#\n#.#.\n##..\n#.#.\n#.#.\n#..#":     'K',
+	"#...\n#...\n#...\n#...\n#...\n####":     'L',
+	".##.\n#..#\n#..#\n#..#\n#..#\n.##.":     'O',
+	"###.\n#..#\n#..#\n###.\n#...\n#...":     'P',
+	"###.\n#..#\n#..#\n###.\n#.#.\n#..#":     'R',
+	".###\n#...\n#...\n.##.\n...#\n###.":     'S',
+	".###\n#...\n.##.\n...#\n...#\n###.":     'S',
+	"#..#\n#..#\n#..#\n#..#\n#..#\n.##.":     'U',
+	"#...#\n#...#\n.#.#.\n..#..\n..#..\n..#..": 'Y',
+	"#.#\n#.#\n.#.\n.#.\n.#.\n.#.":          'Y',
+	"####\n...#\n..#.\n.#..\n#...\n####":     'Z',
+}
+
+var day13Font5x6 = map[string]byte{
+	".##..\n#..#.\n#..#.\n####.\n#..#.\n#..#.": 'A',
+	"###..\n#..#.\n###..\n#..#.\n#..#.\n###..": 'B',
+	".##..\n#..#.\n#....\n#....\n#..#.\n.##..": 'C',
+	"###..\n#..#.\n#..#.\n#..#.\n#..#.\n###..": 'D',
+	"####.\n#....\n###..\n#....\n#....\n####.": 'E',
+	"####.\n#....\n###..\n#....\n#....\n#....": 'F',
+	".##..\n#..#.\n#....\n#.##.\n#..#.\n.###.": 'G',
+	"#..#.\n#..#.\n####.\n#..#.\n#..#.\n#..#.": 'H',
+	".###.\n..#..\n..#..\n..#..\n..#..\n.###.": 'I',
+	"###..\n.#...\n.#...\n.#...\n.#...\n###..": 'I',
+	"..##.\n...#.\n...#.\n...#.\n#..#.\n.##..": 'J',
+	"#..#.\n#.#..\n##...\n#.#..\n#.#..\n#..#.": 'K',
+	"#....\n#....\n#....\n#....\n#....\n####.": 'L',
+	".##..\n#..#.\n#..#.\n#..#.\n#..#.\n.##..": 'O',
+	"###..\n#..#.\n#..#.\n###..\n#....\n#....": 'P',
+	"###..\n#..#.\n#..#.\n###..\n#.#..\n#..#.": 'R',
+	".###.\n#....\n#....\n.##..\n...#.\n###..": 'S',
+	".###.\n#....\n.##..\n...#.\n...#.\n###..": 'S',
+	"#..#.\n#..#.\n#..#.\n#..#.\n#..#.\n.##..": 'U',
+	"#...#\n#...#\n.#.#.\n..#..\n..#..\n..#..": 'Y',
+	"#.#..\n#.#..\n.#...\n.#...\n.#...\n.#...": 'Y',
+	"####.\n...#.\n..#..\n.#...\n#....\n####.": 'Z',
+}
+
+func renderDay13Slice(buf *strings.Builder, grid []bool, width, height, startX, spanW, offset int) bool {
+	buf.Reset()
+	buf.Grow(height * (spanW + 1))
+	hasLit := false
+	for y := 0; y < height; y++ {
+		if y > 0 {
+			buf.WriteByte('\n')
+		}
+		rowOffset := y * width
+		for dx := 0; dx < spanW; dx++ {
+			gx := startX + dx - offset
+			if gx >= 0 && gx < width && grid[rowOffset+gx] {
+				buf.WriteByte('#')
+				hasLit = true
+			} else {
+				buf.WriteByte('.')
+			}
+		}
+	}
+	return hasLit
+}
+
+func decodeDay13Tight(grid []bool, colHasLit []bool, width, height int) (string, bool) {
+	var msg strings.Builder
+	var glyphBuf strings.Builder
+
+	for x := 0; x < width; {
+		if !colHasLit[x] {
+			x++
+			continue
+		}
+		colStart := x
+		for x < width && colHasLit[x] {
+			x++
+		}
+		glyphW := x - colStart
+		renderDay13Slice(&glyphBuf, grid, width, height, colStart, glyphW, 0)
+
+		ch, ok := day13TightFont6[glyphBuf.String()]
+		if !ok {
+			return "", false
+		}
+		msg.WriteByte(ch)
+	}
+
+	if msg.Len() == 0 {
+		return "", false
+	}
+	return msg.String(), true
+}
+
+func decodeDay13FixedStride(grid []bool, width, height, leftPad int) (string, bool) {
+	paddedW := ((leftPad + width + day13CellWidth - 1) / day13CellWidth) * day13CellWidth
+	numCells := paddedW / day13CellWidth
+
+	var msg strings.Builder
+	var glyphBuf strings.Builder
+	msg.Grow(numCells)
+
+	for cell := 0; cell < numCells; cell++ {
+		hasLit := renderDay13Slice(&glyphBuf, grid, width, height, cell*day13CellWidth, day13CellWidth, leftPad)
+		if !hasLit {
+			continue
+		}
+		ch, ok := day13Font5x6[glyphBuf.String()]
+		if !ok {
+			return "", false
+		}
+		msg.WriteByte(ch)
+	}
+
+	if msg.Len() == 0 {
+		return "", false
+	}
+	return msg.String(), true
+}
+
+func decodeDay13Dots(dots map[day13Point]struct{}) (string, error) {
+	if len(dots) == 0 {
+		return "", fmt.Errorf("y2021 day13: no dots remain after folding")
+	}
+
+	first := true
+	var minX, maxX, minY, maxY int
+	for p := range dots {
+		if first {
+			minX, maxX = p.x, p.x
+			minY, maxY = p.y, p.y
+			first = false
+			continue
+		}
+		if p.x < minX {
+			minX = p.x
+		}
+		if p.x > maxX {
+			maxX = p.x
+		}
+		if p.y < minY {
+			minY = p.y
+		}
+		if p.y > maxY {
+			maxY = p.y
+		}
+	}
+
+	width := maxX - minX + 1
+	height := maxY - minY + 1
+	if height != day13GlyphHeight {
+		return "", fmt.Errorf("y2021 day13: unexpected folded height %d (want %d)", height, day13GlyphHeight)
+	}
+	if width <= 0 || width > day13MaxWidth {
+		return "", fmt.Errorf("y2021 day13: folded width %d out of renderable bounds", width)
+	}
+
+	grid := make([]bool, width*height)
+	colHasLit := make([]bool, width)
+	for p := range dots {
+		gx := p.x - minX
+		gy := p.y - minY
+		grid[gy*width+gx] = true
+		colHasLit[gx] = true
+	}
+
+	if decoded, ok := decodeDay13Tight(grid, colHasLit, width, height); ok {
+		return decoded, nil
+	}
+
+	for _, leftPad := range []int{0, 1} {
+		if decoded, ok := decodeDay13FixedStride(grid, width, height, leftPad); ok {
+			return decoded, nil
+		}
+	}
+
+	return "", fmt.Errorf("y2021 day13: unrecognized glyph in folded %dx%d grid", width, height)
+}
+
+func solveDay13Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	parsed, err := parseDay13Input(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	dots := parsed.dots
+	for _, fold := range parsed.folds {
+		dots, err = applyDay13Fold(ctx, dots, fold)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	return decodeDay13Dots(dots)
 }
