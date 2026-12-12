@@ -6584,3 +6584,25 @@ func TestAllRegisters2021Day13Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "17")
 	}
 }
+
+func TestAllRegisters2021Day13Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 13, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2021, 13, 2)")
+	}
+
+	// Encodes "HI" after folding along y=7 and x=10 (H at x=0..3, I at x=5..7, y=0..5).
+	sample := "0,14\n3,0\n0,1\n17,1\n0,2\n1,2\n2,2\n3,2\n0,3\n3,3\n0,4\n3,4\n0,5\n3,5\n" +
+		"15,0\n6,14\n7,0\n6,1\n6,2\n6,3\n6,4\n5,5\n6,5\n13,5\n" +
+		"\n" +
+		"fold along y=7\n" +
+		"fold along x=10\n"
+
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "HI" {
+		t.Fatalf("got %q, want %q", got, "HI")
+	}
+}
