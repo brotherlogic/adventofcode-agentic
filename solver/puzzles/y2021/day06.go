@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2021, 6, 1, solveDay06Part1)
+	registry.Register(2021, 6, 2, solveDay06Part2)
 }
 
 func parseDay06Input(ctx context.Context, input string) ([9]uint64, error) {
@@ -96,4 +97,8 @@ func solveDay06(ctx context.Context, input string, days int) (string, error) {
 
 func solveDay06Part1(ctx context.Context, input string) (string, error) {
 	return solveDay06(ctx, input, 80)
+}
+
+func solveDay06Part2(ctx context.Context, input string) (string, error) {
+	return solveDay06(ctx, input, 256)
 }

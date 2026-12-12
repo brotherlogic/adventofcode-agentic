@@ -41,6 +41,7 @@ func TestDay06SimulateSteps(t *testing.T) {
 		{days: 4, want: 9},
 		{days: 18, want: 26},
 		{days: 80, want: 5934},
+		{days: 256, want: 26984457539},
 	}
 
 	for _, tc := range sampleCases {
@@ -159,6 +160,104 @@ func TestDay06Part1CanceledContext(t *testing.T) {
 	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 6, Part: 1})
 	if !ok || fn == nil {
 		t.Fatalf("expected (2021, 6, 1) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := fn(ctx, day06SampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err=%v, want context.Canceled", err)
+	}
+}
+
+func TestDay06Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2021, Day: 6, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 6, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay06Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 6, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 6, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "sample",
+			input: day06SampleInput,
+			want:  "26984457539",
+		},
+		{
+			name:  "crlf_and_whitespace",
+			input: " \r\n 3, 4, 3, 1, 2 \r\n ",
+			want:  "26984457539",
+		},
+		{
+			name:  "doubled_sample_linearity",
+			input: "3,4,3,1,2,3,4,3,1,2\n",
+			want:  "53968915078",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay06Part2InvalidInputs(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 6, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 6, 2) to be registered")
+	}
+
+	invalid := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: " \n\t\r\n"},
+		{name: "empty_token", input: "3,,4"},
+		{name: "trailing_comma", input: "3,4,"},
+		{name: "leading_comma", input: ",3,4"},
+		{name: "non_integer", input: "3,abc,4"},
+		{name: "negative_timer", input: "-1,2"},
+		{name: "out_of_range_timer", input: "3,9,4"},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got %q", tc.input, got)
+			}
+		})
+	}
+}
+
+func TestDay06Part2CanceledContext(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 6, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 6, 2) to be registered")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
