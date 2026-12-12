@@ -173,6 +173,8 @@ func TestKubernetesManifests(t *testing.T) {
 			"kind: Deployment",
 			"namespace: adventofcode-agentic",
 			"replicas: 1",
+			"strategy:",
+			"type: Recreate",
 			"app: solver",
 			`image: ghcr.io/brotherlogic/adventofcode-agentic-solver:0.1.0 # {"$imagepolicy": "flux-system:adventofcode-agentic-solver"}`,
 			"--controller-addr=controller:50051",
