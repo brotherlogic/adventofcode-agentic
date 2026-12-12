@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2021, 12, 1, solveDay12Part1)
+	registry.Register(2021, 12, 2, solveDay12Part2)
 }
 
 type day12Graph struct {
@@ -143,7 +144,7 @@ func parseDay12Graph(ctx context.Context, input string) (*day12Graph, error) {
 	}, nil
 }
 
-func countDay12Part1Paths(ctx context.Context, g *day12Graph) (int64, error) {
+func countDay12Paths(ctx context.Context, g *day12Graph, allowSmallRevisit bool) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -155,8 +156,8 @@ func countDay12Part1Paths(ctx context.Context, g *day12Graph) (int64, error) {
 	nextGen := 2
 	steps := 0
 
-	var dfs func(u, curGen int) (int64, bool, error)
-	dfs = func(u, curGen int) (int64, bool, error) {
+	var dfs func(u, curGen int, usedDouble bool) (int64, bool, error)
+	dfs = func(u, curGen int, usedDouble bool) (int64, bool, error) {
 		steps++
 		if steps&1023 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -183,7 +184,7 @@ func countDay12Part1Paths(ctx context.Context, g *day12Graph) (int64, error) {
 				}
 				prev := bigGen[v]
 				bigGen[v] = curGen
-				subPaths, subCycle, err := dfs(v, curGen)
+				subPaths, subCycle, err := dfs(v, curGen, usedDouble)
 				bigGen[v] = prev
 				if err != nil {
 					return 0, false, err
@@ -193,18 +194,26 @@ func countDay12Part1Paths(ctx context.Context, g *day12Graph) (int64, error) {
 					sawBigCycle = true
 				}
 			} else {
-				if visitedSmall[v] {
-					continue
+				if !visitedSmall[v] {
+					visitedSmall[v] = true
+					childGen := nextGen
+					nextGen++
+					subPaths, _, err := dfs(v, childGen, usedDouble)
+					visitedSmall[v] = false
+					if err != nil {
+						return 0, false, err
+					}
+					paths += subPaths
+				} else if allowSmallRevisit && !usedDouble {
+					// Keep visitedSmall[v] true because the outer visit remains active on the stack.
+					childGen := nextGen
+					nextGen++
+					subPaths, _, err := dfs(v, childGen, true)
+					if err != nil {
+						return 0, false, err
+					}
+					paths += subPaths
 				}
-				visitedSmall[v] = true
-				childGen := nextGen
-				nextGen++
-				subPaths, _, err := dfs(v, childGen)
-				visitedSmall[v] = false
-				if err != nil {
-					return 0, false, err
-				}
-				paths += subPaths
 			}
 		}
 
@@ -218,7 +227,7 @@ func countDay12Part1Paths(ctx context.Context, g *day12Graph) (int64, error) {
 		return paths, false, nil
 	}
 
-	paths, _, err := dfs(g.startID, 1)
+	paths, _, err := dfs(g.startID, 1, false)
 	if err != nil {
 		return 0, err
 	}
@@ -235,7 +244,25 @@ func solveDay12Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	paths, err := countDay12Part1Paths(ctx, g)
+	paths, err := countDay12Paths(ctx, g, false)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(paths, 10), nil
+}
+
+func solveDay12Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	g, err := parseDay12Graph(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	paths, err := countDay12Paths(ctx, g, true)
 	if err != nil {
 		return "", err
 	}
