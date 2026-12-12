@@ -1,9 +1,11 @@
 package y2021
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -12,6 +14,7 @@ import (
 
 func init() {
 	registry.Register(2021, 17, 1, solveDay17Part1)
+	registry.Register(2021, 17, 2, solveDay17Part2)
 }
 
 type day17Target struct {
@@ -264,4 +267,281 @@ func solveDay17Part1(ctx context.Context, input string) (string, error) {
 		return "0", nil
 	}
 	return strconv.FormatInt(bestVy*(bestVy+1)/2, 10), nil
+}
+
+type day17Interval struct {
+	lo int64
+	hi int64
+}
+
+type day17Rect struct {
+	xLo int64
+	xHi int64
+	yLo int64
+	yHi int64
+}
+
+func day17MaxStoppingVX(hi int64) int64 {
+	k := int64(math.Sqrt(float64(hi) * 2))
+	for (k+1)*(k+2)/2 <= hi {
+		k++
+	}
+	for k > 0 && k*(k+1)/2 > hi {
+		k--
+	}
+	return k
+}
+
+func day17AppendPositiveVXIntervals(dst []day17Interval, lo, hi, kMin, kMax, t int64) []day17Interval {
+	if lo <= 0 || lo > hi {
+		return dst
+	}
+
+	// Probe stopped horizontally (1 <= vx0 <= t).
+	stopHi := min(kMax, t)
+	if kMin <= stopHi {
+		dst = append(dst, day17Interval{lo: kMin, hi: stopHi})
+	}
+
+	// Probe still moving horizontally (vx0 >= t+1).
+	if t <= hi && t <= 3_000_000_000 && t*(t+3)/2 <= hi {
+		tri := t * (t - 1) / 2
+		vxLow := (lo + tri + t - 1) / t
+		vxHigh := (hi + tri) / t
+		if vxLow < t+1 {
+			vxLow = t + 1
+		}
+		if vxLow <= vxHigh {
+			dst = append(dst, day17Interval{lo: vxLow, hi: vxHigh})
+		}
+	}
+
+	return dst
+}
+
+type day17XLookup struct {
+	hasZero bool
+	hasPos  bool
+	posLo   int64
+	posHi   int64
+	posKMin int64
+	posKMax int64
+	hasNeg  bool
+	negLo   int64
+	negHi   int64
+	negKMin int64
+	negKMax int64
+}
+
+func newDay17XLookup(target day17Target) day17XLookup {
+	xl := day17XLookup{
+		hasZero: target.xMin <= 0 && target.xMax >= 0,
+	}
+	if target.xMax >= 1 {
+		xl.hasPos = true
+		xl.posLo = max(target.xMin, 1)
+		xl.posHi = target.xMax
+		xl.posKMin = day17MinStoppingVX(xl.posLo)
+		xl.posKMax = day17MaxStoppingVX(xl.posHi)
+	}
+	if target.xMin <= -1 {
+		xl.hasNeg = true
+		xl.negLo = max(-target.xMax, 1)
+		xl.negHi = -target.xMin
+		xl.negKMin = day17MinStoppingVX(xl.negLo)
+		xl.negKMax = day17MaxStoppingVX(xl.negHi)
+	}
+	return xl
+}
+
+func (xl day17XLookup) hasStoppingX() bool {
+	return xl.hasZero ||
+		(xl.hasPos && xl.posKMin <= xl.posKMax) ||
+		(xl.hasNeg && xl.negKMin <= xl.negKMax)
+}
+
+func (xl day17XLookup) appendValidIntervals(dst []day17Interval, t int64) []day17Interval {
+	if xl.hasZero {
+		dst = append(dst, day17Interval{lo: 0, hi: 0})
+	}
+	if xl.hasPos {
+		dst = day17AppendPositiveVXIntervals(dst, xl.posLo, xl.posHi, xl.posKMin, xl.posKMax, t)
+	}
+	if xl.hasNeg {
+		var negBuf [2]day17Interval
+		negIntervals := day17AppendPositiveVXIntervals(negBuf[:0], xl.negLo, xl.negHi, xl.negKMin, xl.negKMax, t)
+		for _, iv := range negIntervals {
+			dst = append(dst, day17Interval{lo: -iv.hi, hi: -iv.lo})
+		}
+	}
+	return dst
+}
+
+func day17CountMergedIntervals(intervals []day17Interval) int64 {
+	if len(intervals) == 0 {
+		return 0
+	}
+	slices.SortFunc(intervals, func(a, b day17Interval) int {
+		if c := cmp.Compare(a.lo, b.lo); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.hi, b.hi)
+	})
+
+	var total int64
+	curLo, curHi := intervals[0].lo, intervals[0].hi
+	for _, iv := range intervals[1:] {
+		if iv.lo <= curHi+1 {
+			if iv.hi > curHi {
+				curHi = iv.hi
+			}
+			continue
+		}
+		total += curHi - curLo + 1
+		curLo, curHi = iv.lo, iv.hi
+	}
+	total += curHi - curLo + 1
+	return total
+}
+
+func day17CountUnionRects(rects []day17Rect) int64 {
+	if len(rects) == 0 {
+		return 0
+	}
+	ys := make([]int64, 0, 2*len(rects))
+	for _, r := range rects {
+		ys = append(ys, r.yLo, r.yHi+1)
+	}
+	slices.Sort(ys)
+	ys = slices.Compact(ys)
+
+	var total int64
+	xIntervals := make([]day17Interval, 0, len(rects))
+	for i := 0; i < len(ys)-1; i++ {
+		y := ys[i]
+		h := ys[i+1] - y
+		xIntervals = xIntervals[:0]
+		for _, r := range rects {
+			if r.yLo <= y && r.yHi >= y {
+				xIntervals = append(xIntervals, day17Interval{lo: r.xLo, hi: r.xHi})
+			}
+		}
+		if len(xIntervals) > 0 {
+			total += h * day17CountMergedIntervals(xIntervals)
+		}
+	}
+	return total
+}
+
+func solveDay17Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	target, err := parseDay17Target(input)
+	if err != nil {
+		return "", err
+	}
+
+	xl := newDay17XLookup(target)
+	var intervals []day17Interval
+
+	if target.yMax < 0 {
+		var total int64
+		iter := 0
+		for vy0 := target.yMin; vy0 <= -target.yMin-1; vy0++ {
+			if iter&1023 == 0 {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+			}
+			iter++
+
+			var t, y, vy int64
+			if vy0 > 0 {
+				t = 2*vy0 + 1
+				y = 0
+				vy = -vy0 - 1
+			} else {
+				t = 0
+				y = 0
+				vy = vy0
+			}
+
+			intervals = intervals[:0]
+			for y >= target.yMin {
+				t++
+				y += vy
+				vy--
+				if y >= target.yMin && y <= target.yMax {
+					intervals = xl.appendValidIntervals(intervals, t)
+				}
+			}
+			total += day17CountMergedIntervals(intervals)
+		}
+		return strconv.FormatInt(total, 10), nil
+	}
+
+	if target.yMin > 0 {
+		var total int64
+		vyStart := day17MinStoppingVX(target.yMin)
+		iter := 0
+		for vy0 := vyStart; vy0 <= target.yMax; vy0++ {
+			if iter&1023 == 0 {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+			}
+			iter++
+
+			var t, y int64
+			vy := vy0
+			intervals = intervals[:0]
+			for y >= target.yMin || vy > 0 {
+				t++
+				y += vy
+				vy--
+				if y >= target.yMin && y <= target.yMax {
+					intervals = xl.appendValidIntervals(intervals, t)
+				}
+			}
+			total += day17CountMergedIntervals(intervals)
+		}
+		return strconv.FormatInt(total, 10), nil
+	}
+
+	if xl.hasStoppingX() {
+		return "", fmt.Errorf("y2021 day17: unbounded velocity count for target containing y=0")
+	}
+
+	_, hi := day17NormalizedXBounds(target)
+	var rects []day17Rect
+	iter := 0
+	for t := int64(1); t <= hi && t <= 3_000_000_000 && t*(t+3)/2 <= hi; t++ {
+		if iter&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		iter++
+
+		tri := t * (t - 1) / 2
+		minVy := day17CeilDiv(target.yMin+tri, t)
+		maxVy := day17FloorDiv(target.yMax+tri, t)
+		if minVy > maxVy {
+			continue
+		}
+
+		intervals = xl.appendValidIntervals(intervals[:0], t)
+		for _, iv := range intervals {
+			rects = append(rects, day17Rect{
+				xLo: iv.lo,
+				xHi: iv.hi,
+				yLo: minVy,
+				yHi: maxVy,
+			})
+		}
+	}
+
+	return strconv.FormatInt(day17CountUnionRects(rects), 10), nil
 }
