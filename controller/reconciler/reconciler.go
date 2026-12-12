@@ -870,7 +870,10 @@ func (r *Reconciler) reconcileActiveIssueLocked(ctx context.Context, active *pb.
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if st, ok := status.FromError(solveErr); ok && st.Code() == codes.Unavailable {
+		// Tracker already verified this puzzle is registered for snap.BuildVersion, so
+		// codes.Unimplemented indicates a transient rollout mismatch (e.g., RPC routed
+		// to a terminating older solver pod) rather than a real solver runtime failure.
+		if st, ok := status.FromError(solveErr); ok && (st.Code() == codes.Unavailable || st.Code() == codes.Unimplemented) {
 			r.cfg.Recorder.ObserveSolveDuration(metrics.SolveResultError, elapsed)
 			return solveErr
 		}

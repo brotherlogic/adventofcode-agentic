@@ -3435,3 +3435,119 @@ func TestDashboardSnapshotConcurrentRace(t *testing.T) {
 		t.Fatalf("final DashboardSnapshot().Solutions[2015-01-p1] = (%+v, %v), want DurationUs=2050", sol, ok)
 	}
 }
+
+func TestReconcilerTransientUnimplementedDuringRollout(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("live_rollout_mismatch_retries_without_burning_budget", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.rec = env.newReconciler(false, func(c *Config) {
+			c.MaxRuntimeRetries = 1
+		})
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		id := resp.GetActiveIssue().GetIssueId()
+		if err := env.gh.RemoveLabel(ctx, id, DefaultSolverLabel); err != nil {
+			t.Fatalf("RemoveLabel() error = %v", err)
+		}
+
+		env.tracker.Register("v0.381.0", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveError(status.Error(codes.Unimplemented, "puzzle (2015, 1, 1) is not registered"))
+
+		for attempt := 1; attempt <= 2; attempt++ {
+			err := env.rec.ReconcileOnce(ctx)
+			if err == nil {
+				t.Fatalf("attempt %d: expected error on codes.Unimplemented", attempt)
+			}
+			if status.Code(err) != codes.Unimplemented {
+				t.Fatalf("attempt %d: error code = %v, want %v (err=%v)", attempt, status.Code(err), codes.Unimplemented, err)
+			}
+
+			st, _, _ := env.rec.Status()
+			if !st.GetHasActive() || st.GetLastTestedVersion() != "" || st.GetRuntimeRetries() != 0 {
+				t.Fatalf("attempt %d: unexpected status on transient Unimplemented: %+v", attempt, st)
+			}
+			iss, getErr := env.gh.GetIssue(ctx, id)
+			if getErr != nil {
+				t.Fatalf("attempt %d: GetIssue() error = %v", attempt, getErr)
+			}
+			if len(iss.Comments) != 0 {
+				t.Fatalf("attempt %d: expected no comments on transient Unimplemented, got %d", attempt, len(iss.Comments))
+			}
+			if slices.Contains(iss.Labels, DefaultSolverLabel) || slices.Contains(iss.Labels, DefaultStuckLabel) {
+				t.Fatalf("attempt %d: unexpected labels on transient Unimplemented: %v", attempt, iss.Labels)
+			}
+			if len(env.vault.StuckEntries()) != 0 {
+				t.Fatalf("attempt %d: expected no stuck entries, got %+v", attempt, env.vault.StuckEntries())
+			}
+			if _, ok := readAttemptsFromStore(t, env.st, 2015, 1, 1); ok {
+				t.Fatalf("attempt %d: expected no attempts persisted on transient Unimplemented", attempt)
+			}
+		}
+
+		env.solver.SetSolveError(nil)
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "42", DurationMs: 2, BuildVersion: "v0.381.0"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(after rollout) error = %v", err)
+		}
+		if !env.vault.IsPuzzleSolved(2015, 1, 1) {
+			t.Fatalf("expected puzzle (2015, 1, 1) to be solved after rollout settles")
+		}
+		iss, err := env.gh.GetIssue(ctx, id)
+		if err != nil {
+			t.Fatalf("GetIssue() error = %v", err)
+		}
+		if iss.State != github.IssueStateClosed {
+			t.Fatalf("issue state = %q, want %q", iss.State, github.IssueStateClosed)
+		}
+	})
+
+	t.Run("dry_run_rollout_mismatch_does_not_mark_version", func(t *testing.T) {
+		env := newTestEnv(t, true)
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		id := resp.GetActiveIssue().GetIssueId()
+		if err := env.gh.RemoveLabel(ctx, id, DefaultSolverLabel); err != nil {
+			t.Fatalf("RemoveLabel() error = %v", err)
+		}
+
+		env.tracker.Register("v0.381.0", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveError(status.Error(codes.Unimplemented, "puzzle (2015, 1, 1) is not registered"))
+
+		err = env.rec.ReconcileOnce(ctx)
+		if err == nil {
+			t.Fatalf("expected error on codes.Unimplemented")
+		}
+		if status.Code(err) != codes.Unimplemented {
+			t.Fatalf("error code = %v, want %v (err=%v)", status.Code(err), codes.Unimplemented, err)
+		}
+		st, _, _ := env.rec.Status()
+		if st.GetLastDryRunVersion() != "" {
+			t.Fatalf("LastDryRunVersion = %q, want empty on transient Unimplemented", st.GetLastDryRunVersion())
+		}
+
+		env.solver.SetSolveError(nil)
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "42", DurationMs: 2, BuildVersion: "v0.381.0"})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(after rollout) error = %v", err)
+		}
+		st, _, _ = env.rec.Status()
+		if st.GetLastDryRunVersion() != "v0.381.0" {
+			t.Fatalf("LastDryRunVersion = %q, want %q", st.GetLastDryRunVersion(), "v0.381.0")
+		}
+	})
+}
