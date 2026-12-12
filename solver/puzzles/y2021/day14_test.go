@@ -106,6 +106,20 @@ func TestDay14StepCounts(t *testing.T) {
 			t.Fatalf("step 10 count[%c] = %d, want %d", k, step10[k], want)
 		}
 	}
+
+	step40, err := runDay14Polymerization(context.Background(), parsed, 40)
+	if err != nil {
+		t.Fatalf("step 40 error: %v", err)
+	}
+	if got := totalLen(step40); got != 3298534883329 {
+		t.Fatalf("step 40 length = %d, want 3298534883329", got)
+	}
+	if step40['B'] != 2192039569602 {
+		t.Fatalf("step 40 count['B'] = %d, want 2192039569602", step40['B'])
+	}
+	if step40['H'] != 3849876073 {
+		t.Fatalf("step 40 count['H'] = %d, want 3849876073", step40['H'])
+	}
 }
 
 func TestDay14Part1Examples(t *testing.T) {
@@ -244,6 +258,139 @@ func TestDay14Part1ContextCanceled(t *testing.T) {
 	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 14, Part: 1})
 	if !ok || fn == nil {
 		t.Fatalf("expected (2021, 14, 1) to be registered")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := fn(ctx, day14SampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want context.Canceled", err)
+	}
+}
+
+func TestDay14Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2021, Day: 14, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 14, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay14Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 14, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 14, 2) to be registered")
+	}
+
+	crlfSample := "\r\n  " + strings.ReplaceAll(strings.TrimSpace(day14SampleInput), "\n", "\r\n\r\n  ") + "\r\n  \r\n"
+	duplicateRuleSample := day14SampleInput + "NN -> C\n"
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "official_sample",
+			input: day14SampleInput,
+			want:  "2188189693529",
+		},
+		{
+			name:  "crlf_and_extra_whitespace",
+			input: crlfSample,
+			want:  "2188189693529",
+		},
+		{
+			name:  "single_character_template",
+			input: "A\n\nAB -> C\n",
+			want:  "0",
+		},
+		{
+			name:  "unmatched_pair_preserved_equal_counts",
+			input: "XZ\n\nAB -> C\n",
+			want:  "0",
+		},
+		{
+			name:  "unmatched_pair_preserved_unequal_counts",
+			input: "XXZ\n\nAB -> C\n",
+			want:  "1",
+		},
+		{
+			name:  "duplicate_identical_rule",
+			input: duplicateRuleSample,
+			want:  "2188189693529",
+		},
+		{
+			name:  "int64_exponential_growth",
+			input: "AB\n\nAA -> A\nAB -> A\n",
+			want:  "1099511627775",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay14Part2InvalidInput(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 14, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 14, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty_input",
+			input: "",
+		},
+		{
+			name:  "whitespace_only",
+			input: "   \n\t\r\n",
+		},
+		{
+			name:  "missing_rules",
+			input: "NNCB\n\n",
+		},
+		{
+			name:  "malformed_rule",
+			input: "NNCB\n\nNN C\n",
+		},
+		{
+			name:  "conflicting_duplicate_rule",
+			input: "NNCB\n\nNN -> C\nNN -> B\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := fn(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestDay14Part2ContextCanceled(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 14, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 14, 2) to be registered")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

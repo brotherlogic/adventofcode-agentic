@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2021, 14, 1, solveDay14Part1)
+	registry.Register(2021, 14, 2, solveDay14Part2)
 }
 
 type day14Pair [2]byte
@@ -169,4 +170,8 @@ func solveDay14Steps(ctx context.Context, input string, steps int) (string, erro
 
 func solveDay14Part1(ctx context.Context, input string) (string, error) {
 	return solveDay14Steps(ctx, input, 10)
+}
+
+func solveDay14Part2(ctx context.Context, input string) (string, error) {
+	return solveDay14Steps(ctx, input, 40)
 }
