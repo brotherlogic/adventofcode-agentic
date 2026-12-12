@@ -13,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2021, 15, 1, solveDay15Part1)
+	registry.Register(2021, 15, 2, solveDay15Part2)
 }
 
 func parseDay15Grid(ctx context.Context, input string) ([][]uint8, error) {
@@ -148,6 +149,65 @@ func solveDay15Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	risk, err := day15LowestRisk(ctx, grid)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(risk, 10), nil
+}
+
+func expandDay15Grid(ctx context.Context, base [][]uint8, scale int) ([][]uint8, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(base) == 0 || len(base[0]) == 0 || scale <= 0 {
+		return nil, fmt.Errorf("y2021 day15: invalid grid expansion parameters")
+	}
+
+	baseRows := len(base)
+	baseCols := len(base[0])
+	expanded := make([][]uint8, baseRows*scale)
+
+	for tr := 0; tr < scale; tr++ {
+		for r := 0; r < baseRows; r++ {
+			outR := tr*baseRows + r
+			if outR&63 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+
+			row := make([]uint8, baseCols*scale)
+			for tc := 0; tc < scale; tc++ {
+				inc := tr + tc
+				offset := tc * baseCols
+				for c := 0; c < baseCols; c++ {
+					val := int(base[r][c]) + inc
+					if val > 9 {
+						val = ((val - 1) % 9) + 1
+					}
+					row[offset+c] = uint8(val)
+				}
+			}
+			expanded[outR] = row
+		}
+	}
+
+	return expanded, nil
+}
+
+func solveDay15Part2(ctx context.Context, input string) (string, error) {
+	grid, err := parseDay15Grid(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	expanded, err := expandDay15Grid(ctx, grid, 5)
+	if err != nil {
+		return "", err
+	}
+
+	risk, err := day15LowestRisk(ctx, expanded)
 	if err != nil {
 		return "", err
 	}
