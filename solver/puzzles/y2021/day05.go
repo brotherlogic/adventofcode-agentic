@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2021, 5, 1, solveDay05Part1)
+	registry.Register(2021, 5, 2, solveDay05Part2)
 }
 
 type day05Point struct {
@@ -100,7 +101,14 @@ func signInt64(v int64) int64 {
 	return 0
 }
 
-func solveDay05Part1(ctx context.Context, input string) (string, error) {
+func absDiffInt64(a, b int64) uint64 {
+	if a >= b {
+		return uint64(a - b)
+	}
+	return uint64(b - a)
+}
+
+func solveDay05(ctx context.Context, input string, includeDiagonals bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -121,7 +129,12 @@ func solveDay05Part1(ctx context.Context, input string) (string, error) {
 		}
 
 		if seg.x1 != seg.x2 && seg.y1 != seg.y2 {
-			continue
+			if !includeDiagonals {
+				continue
+			}
+			if absDiffInt64(seg.x2, seg.x1) != absDiffInt64(seg.y2, seg.y1) {
+				return "", fmt.Errorf("y2021 day05: segment %d (%d,%d -> %d,%d) is not horizontal, vertical, or 45-degree diagonal", i+1, seg.x1, seg.y1, seg.x2, seg.y2)
+			}
 		}
 
 		dx := signInt64(seg.x2 - seg.x1)
@@ -152,4 +165,12 @@ func solveDay05Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(overlaps, 10), nil
+}
+
+func solveDay05Part1(ctx context.Context, input string) (string, error) {
+	return solveDay05(ctx, input, false)
+}
+
+func solveDay05Part2(ctx context.Context, input string) (string, error) {
+	return solveDay05(ctx, input, true)
 }
