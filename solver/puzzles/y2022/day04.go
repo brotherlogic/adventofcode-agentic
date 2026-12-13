@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2022, 4, 1, solveDay04Part1)
+	registry.Register(2022, 4, 2, solveDay04Part2)
 }
 
 type day04Range struct {
@@ -98,7 +99,7 @@ func parseDay04Pairs(ctx context.Context, input string) ([]day04Pair, error) {
 	return pairs, nil
 }
 
-func solveDay04Part1(ctx context.Context, input string) (string, error) {
+func countDay04Pairs(ctx context.Context, input string, match func(day04Pair) bool) (string, error) {
 	pairs, err := parseDay04Pairs(ctx, input)
 	if err != nil {
 		return "", err
@@ -112,11 +113,23 @@ func solveDay04Part1(ctx context.Context, input string) (string, error) {
 			}
 		}
 
-		if (p.first.start <= p.second.start && p.first.end >= p.second.end) ||
-			(p.second.start <= p.first.start && p.second.end >= p.first.end) {
+		if match(p) {
 			count++
 		}
 	}
 
 	return strconv.FormatInt(count, 10), nil
+}
+
+func solveDay04Part1(ctx context.Context, input string) (string, error) {
+	return countDay04Pairs(ctx, input, func(p day04Pair) bool {
+		return (p.first.start <= p.second.start && p.first.end >= p.second.end) ||
+			(p.second.start <= p.first.start && p.second.end >= p.first.end)
+	})
+}
+
+func solveDay04Part2(ctx context.Context, input string) (string, error) {
+	return countDay04Pairs(ctx, input, func(p day04Pair) bool {
+		return p.first.start <= p.second.end && p.second.start <= p.first.end
+	})
 }
