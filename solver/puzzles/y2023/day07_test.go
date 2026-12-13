@@ -265,3 +265,196 @@ func TestSolveDay07Part1InvalidInputs(t *testing.T) {
 		}
 	})
 }
+
+func TestDay07Part2Registered(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2023, Day: 7, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2023, 7, 2) solver to be registered")
+	}
+}
+
+func TestSolveDay07Part2Sample(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "sample",
+			input: day07SampleInput,
+			want:  "5905",
+		},
+		{
+			name:  "crlf and blank lines",
+			input: "\r\n" + strings.ReplaceAll(day07SampleInput, "\n", "\r\n\r\n") + "   \r\n",
+			want:  "5905",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay07Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay07Part2JokerClassification(t *testing.T) {
+	cases := []struct {
+		hand     string
+		wantType uint32
+	}{
+		// 5 jokers
+		{hand: "JJJJJ", wantType: day07HandFiveKind},
+		// 4 jokers
+		{hand: "JJJJA", wantType: day07HandFiveKind},
+		// 3 jokers
+		{hand: "JJJAA", wantType: day07HandFiveKind},
+		{hand: "JJJA2", wantType: day07HandFourKind},
+		// 2 jokers
+		{hand: "JJAAA", wantType: day07HandFiveKind},
+		{hand: "QJJQ2", wantType: day07HandFourKind},
+		{hand: "KTJJT", wantType: day07HandFourKind},
+		{hand: "JJ234", wantType: day07HandThreeKind},
+		// 1 joker
+		{hand: "JAAAA", wantType: day07HandFiveKind},
+		{hand: "T55J5", wantType: day07HandFourKind},
+		{hand: "QQQJA", wantType: day07HandFourKind},
+		{hand: "22J33", wantType: day07HandFullHouse},
+		{hand: "22J34", wantType: day07HandThreeKind},
+		{hand: "2345J", wantType: day07HandOnePair},
+		// 0 jokers
+		{hand: "32T3K", wantType: day07HandOnePair},
+		{hand: "KK677", wantType: day07HandTwoPair},
+		{hand: "23456", wantType: day07HandHighCard},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.hand, func(t *testing.T) {
+			var cards [5]uint32
+			for j := 0; j < 5; j++ {
+				s, ok := day07CardStrengthPart2(tc.hand[j])
+				if !ok {
+					t.Fatalf("unexpected invalid card %q in %q", tc.hand[j], tc.hand)
+				}
+				cards[j] = s
+			}
+			gotType := day07ClassifyHandPart2(cards)
+			if gotType != tc.wantType {
+				t.Fatalf("hand %q: got type %d, want %d", tc.hand, gotType, tc.wantType)
+			}
+		})
+	}
+}
+
+func TestDay07Part2TieBreakingAndCardOrder(t *testing.T) {
+	tieCases := []struct {
+		name   string
+		weaker string
+		strong string
+	}{
+		{name: "joker weakest in tie break JKKK2 vs QQQQ2", weaker: "JKKK2", strong: "QQQQ2"},
+		{name: "five jokers weaker than five twos", weaker: "JJJJJ", strong: "22222"},
+		{name: "sample four of a kind T55J5 vs QQQJA", weaker: "T55J5", strong: "QQQJA"},
+		{name: "sample four of a kind QQQJA vs KTJJT", weaker: "QQQJA", strong: "KTJJT"},
+	}
+
+	for _, tc := range tieCases {
+		t.Run(tc.name, func(t *testing.T) {
+			input := fmt.Sprintf("%s 10\n%s 1\n", tc.strong, tc.weaker)
+			got, err := solveDay07Part2(context.Background(), input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != "21" {
+				t.Fatalf("got %q, want %q", got, "21")
+			}
+		})
+	}
+
+	// Complete Part 2 card strength order: J < 2 < 3 < 4 < 5 < 6 < 7 < 8 < 9 < T < Q < K < A.
+	cardOrder := "J23456789TQKA"
+	var sb strings.Builder
+	var want int64
+	for i := len(cardOrder) - 1; i >= 0; i-- {
+		s, ok := day07CardStrengthPart2(cardOrder[i])
+		if !ok || s != uint32(i) {
+			t.Fatalf("card %q: got (%d, %v), want (%d, true)", cardOrder[i], s, ok, i)
+		}
+		rank := int64(i + 1)
+		bid := int64(100 + i)
+		c := cardOrder[i]
+		fmt.Fprintf(&sb, "%c%c%c%c%c %d\n", c, c, c, c, c, bid)
+		want += rank * bid
+	}
+
+	got, err := solveDay07Part2(context.Background(), sb.String())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != strconv.FormatInt(want, 10) {
+		t.Fatalf("got %q, want %q", got, strconv.FormatInt(want, 10))
+	}
+}
+
+func TestSolveDay07Part2EdgeCasesAndInvalidInputs(t *testing.T) {
+	t.Run("single hand", func(t *testing.T) {
+		got, err := solveDay07Part2(context.Background(), "JJJJJ 42\n")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "42" {
+			t.Fatalf("got %q, want %q", got, "42")
+		}
+	})
+
+	t.Run("multiply overflow at rank 2", func(t *testing.T) {
+		input := fmt.Sprintf("JJJJJ 1\nAAAAA %d\n", math.MaxInt64)
+		_, err := solveDay07Part2(context.Background(), input)
+		if err == nil {
+			t.Fatalf("expected overflow error, got nil")
+		}
+	})
+
+	t.Run("sum overflow", func(t *testing.T) {
+		input := fmt.Sprintf("JJJJJ %d\nAAAAA 1\n", math.MaxInt64)
+		_, err := solveDay07Part2(context.Background(), input)
+		if err == nil {
+			t.Fatalf("expected sum overflow error, got nil")
+		}
+	})
+
+	invalidCases := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "missing bid", input: "32T3K\n"},
+		{name: "hand too short", input: "32T3 765\n"},
+		{name: "invalid card 1", input: "12345 765\n"},
+		{name: "invalid lowercase card j", input: "32j3K 765\n"},
+		{name: "negative bid", input: "32T3K -5\n"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay07Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %q, got nil", tc.name)
+			}
+		})
+	}
+
+	t.Run("canceled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := solveDay07Part2(ctx, day07SampleInput)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got error %v, want context.Canceled", err)
+		}
+	})
+}
