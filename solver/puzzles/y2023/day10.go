@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2023, 10, 1, solveDay10Part1)
+	registry.Register(2023, 10, 2, solveDay10Part2)
 }
 
 const (
@@ -39,6 +40,44 @@ func solveDay10Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(len(loop) / 2), nil
+}
+
+func solveDay10Part2(ctx context.Context, input string) (string, error) {
+	grid, start, err := parseDay10Grid(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	loop, _, err := findDay10Loop(ctx, grid, start)
+	if err != nil {
+		return "", err
+	}
+
+	enclosed, err := countDay10EnclosedTiles(ctx, loop)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(enclosed, 10), nil
+}
+
+func countDay10EnclosedTiles(ctx context.Context, loop []day10Point) (int64, error) {
+	n := len(loop)
+	var twiceArea int64
+	for i := 0; i < n; i++ {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+		cur := loop[i]
+		next := loop[(i+1)%n]
+		twiceArea += int64(cur.col)*int64(next.row) - int64(next.col)*int64(cur.row)
+	}
+	if twiceArea < 0 {
+		twiceArea = -twiceArea
+	}
+	return (twiceArea-int64(n))/2 + 1, nil
 }
 
 func parseDay10Grid(ctx context.Context, input string) ([]string, day10Point, error) {
