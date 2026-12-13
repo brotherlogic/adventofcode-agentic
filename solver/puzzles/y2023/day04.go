@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2023, 4, 1, solveDay04Part1)
+	registry.Register(2023, 4, 2, solveDay04Part2)
 }
 
 func solveDay04Part1(ctx context.Context, input string) (string, error) {
@@ -110,4 +111,69 @@ func parseDay04CardMatches(line string) (int, error) {
 	}
 
 	return matches, nil
+}
+
+func solveDay04Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	lines := strings.Split(input, "\n")
+	matches := make([]int, 0, len(lines))
+
+	for i, line := range lines {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+
+		m, err := parseDay04CardMatches(trimmed)
+		if err != nil {
+			return "", fmt.Errorf("y2023 day04: line %d: %w", i+1, err)
+		}
+		matches = append(matches, m)
+	}
+
+	if len(matches) == 0 {
+		return "", fmt.Errorf("y2023 day04: empty input")
+	}
+
+	copies := make([]int64, len(matches))
+	for i := range copies {
+		copies[i] = 1
+	}
+
+	var total int64
+	for i, m := range matches {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		c := copies[i]
+		if total > math.MaxInt64-c {
+			return "", fmt.Errorf("y2023 day04: total cards overflow")
+		}
+		total += c
+
+		remaining := len(matches) - (i + 1)
+		if m > remaining {
+			m = remaining
+		}
+		for j := i + 1; j <= i+m; j++ {
+			if copies[j] > math.MaxInt64-c {
+				return "", fmt.Errorf("y2023 day04: card copy count overflow")
+			}
+			copies[j] += c
+		}
+	}
+
+	return strconv.FormatInt(total, 10), nil
 }
