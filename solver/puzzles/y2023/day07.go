@@ -15,6 +15,7 @@ import (
 
 func init() {
 	registry.Register(2023, 7, 1, solveDay07Part1)
+	registry.Register(2023, 7, 2, solveDay07Part2)
 }
 
 const (
@@ -33,7 +34,15 @@ type day07Hand struct {
 }
 
 func solveDay07Part1(ctx context.Context, input string) (string, error) {
-	hands, err := parseDay07Hands(ctx, input)
+	return solveDay07(ctx, input, false)
+}
+
+func solveDay07Part2(ctx context.Context, input string) (string, error) {
+	return solveDay07(ctx, input, true)
+}
+
+func solveDay07(ctx context.Context, input string, jokers bool) (string, error) {
+	hands, err := parseDay07Hands(ctx, input, jokers)
 	if err != nil {
 		return "", err
 	}
@@ -69,9 +78,16 @@ func solveDay07Part1(ctx context.Context, input string) (string, error) {
 	return strconv.FormatInt(int64(total), 10), nil
 }
 
-func parseDay07Hands(ctx context.Context, input string) ([]day07Hand, error) {
+func parseDay07Hands(ctx context.Context, input string, jokers bool) ([]day07Hand, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+
+	cardStrength := day07CardStrength
+	classifyHand := day07ClassifyHand
+	if jokers {
+		cardStrength = day07CardStrengthPart2
+		classifyHand = day07ClassifyHandPart2
 	}
 
 	lines := strings.Split(input, "\n")
@@ -101,7 +117,7 @@ func parseDay07Hands(ctx context.Context, input string) ([]day07Hand, error) {
 
 		var cards [5]uint32
 		for j := 0; j < 5; j++ {
-			s, ok := day07CardStrength(handStr[j])
+			s, ok := cardStrength(handStr[j])
 			if !ok {
 				return nil, fmt.Errorf("y2023 day07: invalid card %q in hand %q", handStr[j], handStr)
 			}
@@ -113,7 +129,7 @@ func parseDay07Hands(ctx context.Context, input string) ([]day07Hand, error) {
 			return nil, fmt.Errorf("y2023 day07: invalid non-negative bid %q", fields[1])
 		}
 
-		handType := day07ClassifyHand(cards)
+		handType := classifyHand(cards)
 		sortKey := (handType << 20) | (cards[0] << 16) | (cards[1] << 12) | (cards[2] << 8) | (cards[3] << 4) | cards[4]
 		hands = append(hands, day07Hand{
 			sortKey: sortKey,
@@ -148,6 +164,27 @@ func day07CardStrength(b byte) (uint32, bool) {
 	}
 }
 
+func day07CardStrengthPart2(b byte) (uint32, bool) {
+	if b == 'J' {
+		return 0, true
+	}
+	if b >= '2' && b <= '9' {
+		return uint32(b-'2') + 1, true
+	}
+	switch b {
+	case 'T':
+		return 9, true
+	case 'Q':
+		return 10, true
+	case 'K':
+		return 11, true
+	case 'A':
+		return 12, true
+	default:
+		return 0, false
+	}
+}
+
 func day07ClassifyHand(cards [5]uint32) uint32 {
 	var counts [13]int
 	for _, c := range cards {
@@ -165,6 +202,31 @@ func day07ClassifyHand(cards [5]uint32) uint32 {
 		}
 	}
 
+	return day07HandTypeFromCounts(maxCount, distinct)
+}
+
+func day07ClassifyHandPart2(cards [5]uint32) uint32 {
+	var counts [13]int
+	for _, c := range cards {
+		counts[c]++
+	}
+
+	jokers := counts[0]
+	maxNonJoker := 0
+	distinct := 0
+	for c := 1; c < len(counts); c++ {
+		if counts[c] > 0 {
+			distinct++
+			if counts[c] > maxNonJoker {
+				maxNonJoker = counts[c]
+			}
+		}
+	}
+
+	return day07HandTypeFromCounts(maxNonJoker+jokers, distinct)
+}
+
+func day07HandTypeFromCounts(maxCount, distinct int) uint32 {
 	switch {
 	case maxCount == 5:
 		return day07HandFiveKind
