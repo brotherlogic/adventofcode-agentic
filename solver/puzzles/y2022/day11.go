@@ -3,6 +3,8 @@ package y2022
 import (
 	"context"
 	"fmt"
+	"math"
+	"math/bits"
 	"strconv"
 	"strings"
 
@@ -11,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2022, 11, 1, solveDay11Part1)
+	registry.Register(2022, 11, 2, solveDay11Part2)
 }
 
 type day11Operand struct {
@@ -44,6 +47,24 @@ func (o day11Op) apply(old int64) int64 {
 	}
 }
 
+func (o day11Op) applyMod(old, mod int64) int64 {
+	if mod <= 0 {
+		return o.apply(old)
+	}
+	lm := ((o.lhs.value(old) % mod) + mod) % mod
+	rm := ((o.rhs.value(old) % mod) + mod) % mod
+	switch o.op {
+	case '+':
+		return int64((uint64(lm) + uint64(rm)) % uint64(mod))
+	case '*':
+		hi, lo := bits.Mul64(uint64(lm), uint64(rm))
+		_, rem := bits.Div64(hi, lo, uint64(mod))
+		return int64(rem)
+	default:
+		return 0
+	}
+}
+
 type day11Monkey struct {
 	items       []int64
 	op          day11Op
@@ -65,6 +86,47 @@ func solveDay11Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(result, 10), nil
+}
+
+func solveDay11Part2(ctx context.Context, input string) (string, error) {
+	monkeys, err := parseDay11Monkeys(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	mod, err := day11CommonModulus(monkeys)
+	if err != nil {
+		return "", err
+	}
+
+	result, err := simulateDay11WithMod(ctx, monkeys, 10000, 1, mod)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(result, 10), nil
+}
+
+// day11CommonModulus computes the LCM of all monkey test divisors to keep worry levels bounded.
+func day11CommonModulus(monkeys []day11Monkey) (int64, error) {
+	mod := int64(1)
+	for _, m := range monkeys {
+		d := m.divisor
+		g := gcdInt64(mod, d)
+		reduced := mod / g
+		if reduced > math.MaxInt64/d {
+			return 0, fmt.Errorf("y2022 day11: common modulus overflows int64")
+		}
+		mod = reduced * d
+	}
+	return mod, nil
+}
+
+func gcdInt64(a, b int64) int64 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
 }
 
 // parseDay11Monkeys parses monkey specifications from input into sequential monkey entries.
@@ -237,6 +299,11 @@ func parseDay11ThrowLine(line, prefix string) (int, error) {
 
 // simulateDay11 runs rounds of monkey item inspections and returns the product of the top two inspection counts.
 func simulateDay11(ctx context.Context, monkeys []day11Monkey, rounds int, reliefDivisor int64) (int64, error) {
+	return simulateDay11WithMod(ctx, monkeys, rounds, reliefDivisor, 0)
+}
+
+// simulateDay11WithMod runs rounds of monkey item inspections with optional modular worry reduction.
+func simulateDay11WithMod(ctx context.Context, monkeys []day11Monkey, rounds int, reliefDivisor int64, mod int64) (int64, error) {
 	for r := 0; r < rounds; r++ {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -248,9 +315,13 @@ func simulateDay11(ctx context.Context, monkeys []day11Monkey, rounds int, relie
 
 			for _, worry := range items {
 				monkeys[i].inspections++
-				worry = monkeys[i].op.apply(worry)
-				if reliefDivisor > 1 {
-					worry /= reliefDivisor
+				if mod > 0 {
+					worry = monkeys[i].op.applyMod(worry, mod)
+				} else {
+					worry = monkeys[i].op.apply(worry)
+					if reliefDivisor > 1 {
+						worry /= reliefDivisor
+					}
 				}
 
 				target := monkeys[i].falseTarget
