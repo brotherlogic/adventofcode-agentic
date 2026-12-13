@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2022, 24, 1, solveDay24Part1)
+	registry.Register(2022, 24, 2, solveDay24Part2)
 }
 
 type day24Pos struct {
@@ -326,4 +327,26 @@ func solveDay24Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(minutes), nil
+}
+
+func solveDay24Part2(ctx context.Context, input string) (string, error) {
+	valley, err := parseDay24Valley(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	firstTrip, err := shortestDay24Time(ctx, valley, valley.start, valley.goal, 0)
+	if err != nil {
+		return "", err
+	}
+	backToStart, err := shortestDay24Time(ctx, valley, valley.goal, valley.start, firstTrip)
+	if err != nil {
+		return "", err
+	}
+	secondTrip, err := shortestDay24Time(ctx, valley, valley.start, valley.goal, backToStart)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(secondTrip), nil
 }

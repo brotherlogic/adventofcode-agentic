@@ -191,3 +191,123 @@ func TestDay24Part1ContextCanceled(t *testing.T) {
 		t.Fatalf("got error %v, want context.Canceled", err)
 	}
 }
+
+func TestDay24Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2022, Day: 24, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2022, 24, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay24Part2ComplexSample(t *testing.T) {
+	got, err := solveDay24Part2(context.Background(), day24ComplexSampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "54" {
+		t.Fatalf("got %q, want %q", got, "54")
+	}
+
+	valley, err := parseDay24Valley(context.Background(), day24ComplexSampleInput)
+	if err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+
+	leg1, err := shortestDay24Time(context.Background(), valley, valley.start, valley.goal, 0)
+	if err != nil {
+		t.Fatalf("leg 1 unexpected error: %v", err)
+	}
+	if leg1 != 18 {
+		t.Fatalf("leg 1 got %d, want 18", leg1)
+	}
+
+	leg2, err := shortestDay24Time(context.Background(), valley, valley.goal, valley.start, leg1)
+	if err != nil {
+		t.Fatalf("leg 2 unexpected error: %v", err)
+	}
+	if leg2 != 41 {
+		t.Fatalf("leg 2 got %d, want 41", leg2)
+	}
+
+	leg3, err := shortestDay24Time(context.Background(), valley, valley.start, valley.goal, leg2)
+	if err != nil {
+		t.Fatalf("leg 3 unexpected error: %v", err)
+	}
+	if leg3 != 54 {
+		t.Fatalf("leg 3 got %d, want 54", leg3)
+	}
+}
+
+func TestDay24Part2EdgeCases(t *testing.T) {
+	cases := []struct {
+		name    string
+		input   string
+		want    string
+		wantErr bool
+	}{
+		{
+			name:  "minimal_3x3_empty",
+			input: "#.#\n#.#\n#.#",
+			want:  "6",
+		},
+		{
+			name:  "forced_wait_at_start",
+			input: "#.##\n#.<#\n##.#",
+			want:  "10",
+		},
+		{
+			name:  "crlf_and_blank_lines",
+			input: "\r\n" + strings.ReplaceAll(day24ComplexSampleInput, "\n", "\r\n") + "\r\n\r\n",
+			want:  "54",
+		},
+		{
+			name:    "unreachable_goal",
+			input:   "#.#\n#>#\n#.#",
+			wantErr: true,
+		},
+		{
+			name:    "empty_input",
+			input:   "   \n\t\n",
+			wantErr: true,
+		},
+		{
+			name:    "invalid_interior_char",
+			input:   "#.##\n#.x#\n##.#",
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay24Part2(context.Background(), tc.input)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay24Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay24Part2(ctx, day24ComplexSampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want context.Canceled", err)
+	}
+}
