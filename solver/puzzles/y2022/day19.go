@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2022, 19, 1, solveDay19Part1)
+	registry.Register(2022, 19, 2, solveDay19Part2)
 }
 
 type day19Blueprint struct {
@@ -123,6 +124,34 @@ func day19WaitTime(have, cost, rate int) int {
 	return (cost - have + rate - 1) / rate
 }
 
+// day19RelaxedUpper computes an admissible upper bound on additional geodes from
+// the current state by relaxing ore costs after the current minute and allowing
+// clay, obsidian, and geode robots to be built independently in the same minute.
+func day19RelaxedUpper(bp day19Blueprint, t, ore, clay, obs, clayR, obsR int) int {
+	simClay, simClayR := clay, clayR
+	simObs, simObsR := obs, obsR
+	extra := 0
+	for rem := t; rem >= 2; rem-- {
+		canGeo := simObs >= bp.geoObsCost && (rem < t || ore >= bp.geoOreCost)
+		canObs := simClay >= bp.obsClayCost && (rem < t || ore >= bp.obsOreCost)
+		canClay := rem < t || ore >= bp.clayCost
+		simClay += simClayR
+		simObs += simObsR
+		if canGeo {
+			simObs -= bp.geoObsCost
+			extra += rem - 1
+		}
+		if canObs {
+			simClay -= bp.obsClayCost
+			simObsR++
+		}
+		if canClay {
+			simClayR++
+		}
+	}
+	return extra
+}
+
 func day19MaxGeodes(ctx context.Context, bp day19Blueprint, minutes int) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -160,6 +189,15 @@ func day19MaxGeodes(ctx context.Context, bp day19Blueprint, minutes int) (int, e
 			upper = (t - 1) * (t - 2) / 2
 		}
 		if geodes+upper <= best {
+			return
+		}
+		if ore >= bp.geoOreCost && obs >= bp.geoObsCost && oreR >= bp.geoOreCost && obsR >= bp.geoObsCost {
+			if cand := geodes + upper; cand > best {
+				best = cand
+			}
+			return
+		}
+		if geodes+day19RelaxedUpper(bp, t, ore, clay, obs, clayR, obsR) <= best {
 			return
 		}
 
@@ -206,7 +244,7 @@ func day19MaxGeodes(ctx context.Context, bp day19Blueprint, minutes int) (int, e
 		}
 
 		// Build a clay robot.
-		if clayR < bp.obsClayCost {
+		if t >= 6 && clayR < bp.obsClayCost && clay+clayR*(t-4) < bp.obsClayCost*(t-3) {
 			wait := day19WaitTime(ore, bp.clayCost, oreR)
 			dt := wait + 1
 			if tNext := t - dt; tNext >= 5 {
@@ -227,10 +265,10 @@ func day19MaxGeodes(ctx context.Context, bp day19Blueprint, minutes int) (int, e
 		}
 
 		// Build an ore robot.
-		if oreR < bp.maxOreCost {
+		if t >= bp.oreCost+4 && oreR < bp.maxOreCost && ore+oreR*(t-2) < bp.maxOreCost*(t-1) {
 			wait := day19WaitTime(ore, bp.oreCost, oreR)
 			dt := wait + 1
-			if tNext := t - dt; tNext >= 3 {
+			if tNext := t - dt; tNext >= bp.oreCost+3 {
 				dfs(
 					tNext,
 					ore+oreR*dt-bp.oreCost,
@@ -268,4 +306,23 @@ func solveDay19Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(totalQuality), nil
+}
+
+func solveDay19Part2(ctx context.Context, input string) (string, error) {
+	blueprints, err := parseDay19Blueprints(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	limit := min(len(blueprints), 3)
+	product := 1
+	for _, bp := range blueprints[:limit] {
+		maxGeodes, err := day19MaxGeodes(ctx, bp, 32)
+		if err != nil {
+			return "", err
+		}
+		product *= maxGeodes
+	}
+
+	return strconv.Itoa(product), nil
 }
