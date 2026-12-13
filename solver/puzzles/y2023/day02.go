@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2023, 2, 1, solveDay02Part1)
+	registry.Register(2023, 2, 2, solveDay02Part2)
 }
 
 const (
@@ -67,6 +68,65 @@ func solveDay02Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(sum, 10), nil
+}
+
+func solveDay02Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	lines := strings.Split(input, "\n")
+	var sum int64
+	gameCount := 0
+
+	for i, line := range lines {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+
+		game, err := parseDay02Game(trimmed)
+		if err != nil {
+			return "", fmt.Errorf("y2023 day02: line %d: %w", i+1, err)
+		}
+
+		power, ok := day02GamePower(game)
+		if !ok {
+			return "", fmt.Errorf("y2023 day02: line %d: cube power overflow", i+1)
+		}
+
+		if sum > math.MaxInt64-power {
+			return "", fmt.Errorf("y2023 day02: power sum overflow")
+		}
+		sum += power
+		gameCount++
+	}
+
+	if gameCount == 0 {
+		return "", fmt.Errorf("y2023 day02: empty input")
+	}
+
+	return strconv.FormatInt(sum, 10), nil
+}
+
+func day02GamePower(game day02Game) (int64, bool) {
+	if game.maxRed == 0 || game.maxGreen == 0 || game.maxBlue == 0 {
+		return 0, true
+	}
+	if game.maxRed > math.MaxInt64/game.maxGreen {
+		return 0, false
+	}
+	rg := game.maxRed * game.maxGreen
+	if rg > math.MaxInt64/game.maxBlue {
+		return 0, false
+	}
+	return rg * game.maxBlue, true
 }
 
 func parseDay02Game(line string) (day02Game, error) {
