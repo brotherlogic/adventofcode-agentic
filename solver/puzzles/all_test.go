@@ -7220,3 +7220,40 @@ func TestAllRegisters2021Day24Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "46399899999959")
 	}
 }
+
+func TestAllRegisters2021Day24Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 24, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2021, 24, 2)")
+	}
+
+	params := [][3]int64{
+		{1, 11, 6},
+		{1, 13, 14},
+		{1, 15, 13},
+		{26, -7, 1},
+		{1, 11, 6},
+		{1, 10, 13},
+		{26, -12, 6},
+		{26, -6, 3},
+		{1, 14, 8},
+		{26, -8, 14},
+		{26, -11, 4},
+		{1, 12, 5},
+		{26, -9, 7},
+		{26, -1, 12},
+	}
+	var b strings.Builder
+	for _, p := range params {
+		fmt.Fprintf(&b, "inp w\nmul x 0\nadd x z\nmod x 26\ndiv z %d\nadd x %d\neql x w\neql x 0\n", p[0], p[1])
+		fmt.Fprintf(&b, "mul y 0\nadd y 25\nmul y x\nadd y 1\nmul z y\nmul y 0\nadd y w\nadd y %d\nmul y x\nadd z y\n", p[2])
+	}
+
+	got, err := fn(context.Background(), b.String())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "11171121114516" {
+		t.Fatalf("got %q, want %q", got, "11171121114516")
+	}
+}

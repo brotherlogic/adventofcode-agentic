@@ -13,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2021, 24, 1, solveDay24Part1)
+	registry.Register(2021, 24, 2, solveDay24Part2)
 }
 
 type day24Reg uint8
@@ -582,4 +583,8 @@ func solveDay24(ctx context.Context, input string, maximize bool) (string, error
 
 func solveDay24Part1(ctx context.Context, input string) (string, error) {
 	return solveDay24(ctx, input, true)
+}
+
+func solveDay24Part2(ctx context.Context, input string) (string, error) {
+	return solveDay24(ctx, input, false)
 }
