@@ -351,3 +351,107 @@ func TestSolveDay18Part1(t *testing.T) {
 		}
 	})
 }
+
+func TestDay18Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2021, Day: 18, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 18, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestSolveDay18Part2(t *testing.T) {
+	t.Run("sample_homework", func(t *testing.T) {
+		got, err := solveDay18Part2(context.Background(), day18SampleHomework)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "3993" {
+			t.Fatalf("got %q, want %q", got, "3993")
+		}
+	})
+
+	t.Run("winning_pair_reduction", func(t *testing.T) {
+		a, err := parseDay18Number("[[2,[[7,7],7]],[[5,8],[[9,3],[0,2]]]]")
+		if err != nil {
+			t.Fatalf("parse a: %v", err)
+		}
+		b, err := parseDay18Number("[[[0,[5,8]],[[1,7],[9,6]]],[[4,[1,2]],[[1,4],2]]]")
+		if err != nil {
+			t.Fatalf("parse b: %v", err)
+		}
+		sum, err := day18Add(context.Background(), a, b)
+		if err != nil {
+			t.Fatalf("day18Add error: %v", err)
+		}
+		formatted, err := day18Format(sum)
+		if err != nil {
+			t.Fatalf("day18Format error: %v", err)
+		}
+		wantSum := "[[[[7,8],[6,6]],[[6,0],[7,7]]],[[[7,8],[8,8]],[[7,9],[0,6]]]]"
+		if formatted != wantSum {
+			t.Fatalf("got %q, want %q", formatted, wantSum)
+		}
+		mag, err := day18Magnitude(sum)
+		if err != nil {
+			t.Fatalf("day18Magnitude error: %v", err)
+		}
+		if mag != 3993 {
+			t.Fatalf("got %d, want %d", mag, 3993)
+		}
+	})
+
+	t.Run("non_commutative_pair", func(t *testing.T) {
+		input := "[[[0,[5,8]],[[1,7],[9,6]]],[[4,[1,2]],[[1,4],2]]]\n[[2,[[7,7],7]],[[5,8],[[9,3],[0,2]]]]\n"
+		got, err := solveDay18Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "3993" {
+			t.Fatalf("got %q, want %q", got, "3993")
+		}
+	})
+
+	t.Run("two_simple_numbers", func(t *testing.T) {
+		got, err := solveDay18Part2(context.Background(), "[9,1]\n[1,9]\n")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "129" {
+			t.Fatalf("got %q, want %q", got, "129")
+		}
+	})
+
+	t.Run("crlf_and_blank_lines", func(t *testing.T) {
+		crlfInput := "\r\n\r\n" + strings.ReplaceAll(strings.TrimSpace(day18SampleHomework), "\n", "\r\n\r\n") + "\r\n\r\n"
+		got, err := solveDay18Part2(context.Background(), crlfInput)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "3993" {
+			t.Fatalf("got %q, want %q", got, "3993")
+		}
+	})
+
+	t.Run("invalid_inputs", func(t *testing.T) {
+		for _, bad := range []string{"", "   \n\t\n", "[[1,2],[[3,4],5]]\n", "[1,2]\n[bad]\n"} {
+			if _, err := solveDay18Part2(context.Background(), bad); err == nil {
+				t.Fatalf("expected error for %q, got nil", bad)
+			}
+		}
+	})
+
+	t.Run("canceled_context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := solveDay18Part2(ctx, day18SampleHomework)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got error %v, want context.Canceled", err)
+		}
+	})
+}
