@@ -12,13 +12,17 @@ import (
 )
 
 const (
-	day16Part1TimeLimit = 30
-	day16StartValve     = "AA"
-	day16MaxSeenStates  = 500_000
+	day16Part1TimeLimit        = 30
+	day16Part2TimeLimit        = 26
+	day16Part2SOSMaxValves     = 20
+	day16Part2FlatTableMaxValves = 16
+	day16StartValve            = "AA"
+	day16MaxSeenStates         = 500_000
 )
 
 func init() {
 	registry.Register(2022, 16, 1, solveDay16Part1)
+	registry.Register(2022, 16, 2, solveDay16Part2)
 }
 
 type day16Valve struct {
@@ -39,10 +43,21 @@ type day16StateKey struct {
 	mask     uint64
 }
 
-func solveDay16Part1(ctx context.Context, input string) (string, error) {
+type day16CurMask struct {
+	cur  uint8
+	mask uint64
+}
+
+type day16CompressedGraph struct {
+	flows           []int64
+	dist            [][]int
+	startCompressed int
+}
+
+func compressDay16Graph(ctx context.Context, input string, timeLimit int) (day16CompressedGraph, error) {
 	valves, startRawIdx, err := parseDay16Valves(ctx, input)
 	if err != nil {
-		return "", err
+		return day16CompressedGraph{}, err
 	}
 
 	distFromStart := bfsDay16Distances(valves, startRawIdx)
@@ -54,7 +69,7 @@ func solveDay16Part1(ctx context.Context, input string) (string, error) {
 	}
 	var posValves []posValve
 	for i, v := range valves {
-		if v.flowRate > 0 && distFromStart[i] >= 0 && distFromStart[i]+1 < day16Part1TimeLimit {
+		if v.flowRate > 0 && distFromStart[i] >= 0 && distFromStart[i]+1 < timeLimit {
 			posValves = append(posValves, posValve{
 				rawIdx:   i,
 				name:     v.name,
@@ -64,10 +79,10 @@ func solveDay16Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	if len(posValves) == 0 {
-		return "0", nil
+		return day16CompressedGraph{}, nil
 	}
 	if len(posValves) > 64 {
-		return "", fmt.Errorf("y2022 day16: %d reachable positive-flow valves exceeds 64-bit mask limit", len(posValves))
+		return day16CompressedGraph{}, fmt.Errorf("y2022 day16: %d reachable positive-flow valves exceeds 64-bit mask limit", len(posValves))
 	}
 
 	slices.SortFunc(posValves, func(a, b posValve) int {
@@ -103,6 +118,26 @@ func solveDay16Part1(ctx context.Context, input string) (string, error) {
 		}
 		dist[u] = row
 	}
+
+	return day16CompressedGraph{
+		flows:           flows,
+		dist:            dist,
+		startCompressed: startCompressed,
+	}, nil
+}
+
+func solveDay16Part1(ctx context.Context, input string) (string, error) {
+	g, err := compressDay16Graph(ctx, input, day16Part1TimeLimit)
+	if err != nil {
+		return "", err
+	}
+	k := len(g.flows)
+	if k == 0 {
+		return "0", nil
+	}
+	flows := g.flows
+	dist := g.dist
+	startCompressed := g.startCompressed
 
 	var (
 		best      int64
@@ -181,6 +216,217 @@ func solveDay16Part1(ctx context.Context, input string) (string, error) {
 	dfs(startCompressed, day16Part1TimeLimit, 0, 0)
 	if searchErr != nil {
 		return "", searchErr
+	}
+
+	return strconv.FormatInt(best, 10), nil
+}
+
+func solveDay16Part2(ctx context.Context, input string) (string, error) {
+	g, err := compressDay16Graph(ctx, input, day16Part2TimeLimit)
+	if err != nil {
+		return "", err
+	}
+	k := len(g.flows)
+	if k == 0 {
+		return "0", nil
+	}
+
+	minDistFrom := make([]int, k)
+	for u := 0; u < k; u++ {
+		minD := day16Part2TimeLimit
+		for v := 0; v < k; v++ {
+			if u == v {
+				continue
+			}
+			if d := g.dist[u][v]; d >= 0 && d < minD {
+				minD = d
+			}
+		}
+		minDistFrom[u] = minD
+	}
+
+	useFlat := k <= day16Part2FlatTableMaxValves
+	var flatBest []int64
+	var mapBest map[day16CurMask]int64
+	if useFlat {
+		flatBest = make([]int64, len(g.dist)<<k)
+		for i := range flatBest {
+			flatBest[i] = -1
+		}
+	} else {
+		mapBest = make(map[day16CurMask]int64)
+	}
+
+	getBestAt := func(cm day16CurMask) (int64, bool) {
+		if useFlat {
+			v := flatBest[(int(cm.cur)<<k)|int(cm.mask)]
+			return v, v >= 0
+		}
+		v, ok := mapBest[cm]
+		return v, ok
+	}
+	setBestAt := func(cm day16CurMask, val int64) {
+		if useFlat {
+			flatBest[(int(cm.cur)<<k)|int(cm.mask)] = val
+			return
+		}
+		mapBest[cm] = val
+	}
+
+	useSOS := k <= day16Part2SOSMaxValves
+	var dp []int64
+	var bestByMask map[uint64]int64
+	if useSOS {
+		dp = make([]int64, 1<<k)
+	} else {
+		bestByMask = make(map[uint64]int64)
+	}
+
+	buckets := make([]map[day16CurMask]int64, day16Part2TimeLimit+1)
+	buckets[day16Part2TimeLimit] = map[day16CurMask]int64{
+		{cur: uint8(g.startCompressed), mask: 0}: 0,
+	}
+
+	var checks uint64
+	for t := day16Part2TimeLimit; t >= 1; t-- {
+		layer := buckets[t]
+		buckets[t] = nil
+		if len(layer) == 0 {
+			continue
+		}
+
+		for cm, pressure := range layer {
+			checks++
+			if checks&4095 == 0 {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+			}
+
+			if prev, ok := getBestAt(cm); ok && prev >= pressure {
+				continue
+			}
+			setBestAt(cm, pressure)
+
+			distRow := g.dist[cm.cur]
+			for next := 0; next < k; next++ {
+				bit := uint64(1) << next
+				if cm.mask&bit != 0 {
+					continue
+				}
+				d := distRow[next]
+				if d < 0 {
+					continue
+				}
+				rem := t - d - 1
+				if rem <= 0 {
+					continue
+				}
+
+				nextMask := cm.mask | bit
+				nextPressure := pressure + int64(rem)*g.flows[next]
+
+				if useSOS {
+					if nextPressure > dp[nextMask] {
+						dp[nextMask] = nextPressure
+					}
+				} else if nextPressure > bestByMask[nextMask] {
+					bestByMask[nextMask] = nextPressure
+				}
+
+				if rem > minDistFrom[next]+1 {
+					nextCM := day16CurMask{cur: uint8(next), mask: nextMask}
+					if prev, ok := getBestAt(nextCM); ok && prev >= nextPressure {
+						continue
+					}
+					nextLayer := buckets[rem]
+					if nextLayer == nil {
+						nextLayer = make(map[day16CurMask]int64)
+						buckets[rem] = nextLayer
+					}
+					if nextPressure > nextLayer[nextCM] {
+						nextLayer[nextCM] = nextPressure
+					}
+				}
+			}
+		}
+	}
+
+	if useSOS {
+		size := 1 << k
+		for bit := 0; bit < k; bit++ {
+			step := 1 << bit
+			for m := 0; m < size; m++ {
+				checks++
+				if checks&4095 == 0 {
+					if err := ctx.Err(); err != nil {
+						return "", err
+					}
+				}
+				if m&step != 0 {
+					if cand := dp[m^step]; cand > dp[m] {
+						dp[m] = cand
+					}
+				}
+			}
+		}
+
+		fullMask := size - 1
+		var best int64
+		for m := 0; m <= fullMask/2; m++ {
+			checks++
+			if checks&4095 == 0 {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+			}
+			if total := dp[m] + dp[fullMask^m]; total > best {
+				best = total
+			}
+		}
+		return strconv.FormatInt(best, 10), nil
+	}
+
+	if len(bestByMask) == 0 {
+		return "0", nil
+	}
+
+	type maskScore struct {
+		mask     uint64
+		pressure int64
+	}
+	entries := make([]maskScore, 0, len(bestByMask))
+	for mask, pressure := range bestByMask {
+		entries = append(entries, maskScore{mask: mask, pressure: pressure})
+	}
+	slices.SortFunc(entries, func(a, b maskScore) int {
+		if c := cmp.Compare(b.pressure, a.pressure); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.mask, b.mask)
+	})
+
+	best := entries[0].pressure
+	for i := 0; i < len(entries); i++ {
+		if entries[i].pressure*2 <= best {
+			break
+		}
+		for j := i + 1; j < len(entries); j++ {
+			checks++
+			if checks&4095 == 0 {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+			}
+			sum := entries[i].pressure + entries[j].pressure
+			if sum <= best {
+				break
+			}
+			if entries[i].mask&entries[j].mask == 0 {
+				best = sum
+				break
+			}
+		}
 	}
 
 	return strconv.FormatInt(best, 10), nil
