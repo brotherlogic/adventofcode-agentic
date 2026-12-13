@@ -3,6 +3,7 @@ package y2021
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
@@ -138,5 +139,124 @@ func TestDay21RegistryRegistration(t *testing.T) {
 	}
 	if got != "739785" {
 		t.Fatalf("got %q, want %q", got, "739785")
+	}
+
+	fn2, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 21, Part: 2})
+	if !ok || fn2 == nil {
+		t.Fatal("expected (2021, 21, 2) to be registered")
+	}
+
+	got2, err := fn2(context.Background(), day21SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected part 2 error: %v", err)
+	}
+	if got2 != "444356092776315" {
+		t.Fatalf("part 2 got %q, want %q", got2, "444356092776315")
+	}
+}
+
+func TestSolveDay21Part2Sample(t *testing.T) {
+	got, err := solveDay21Part2(context.Background(), day21SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "444356092776315" {
+		t.Fatalf("got %q, want %q", got, "444356092776315")
+	}
+
+	p1Wins, p2Wins, err := playDay21Part2(context.Background(), [2]int{4, 8})
+	if err != nil {
+		t.Fatalf("unexpected play error: %v", err)
+	}
+	if p1Wins != 444356092776315 || p2Wins != 341960390180808 {
+		t.Fatalf("got p1Wins=%d p2Wins=%d, want p1Wins=444356092776315 p2Wins=341960390180808", p1Wins, p2Wins)
+	}
+}
+
+func TestSolveDay21Part2WhitespaceAndCRLF(t *testing.T) {
+	input := "\r\n  Player 1 starting position:   4  \r\n\r\n  Player 2 starting position:   8 \r\n\r\n"
+	got, err := solveDay21Part2(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "444356092776315" {
+		t.Fatalf("got %q, want %q", got, "444356092776315")
+	}
+
+	reordered := "Player 2 starting position: 8\nPlayer 1 starting position: 4\n"
+	got, err = solveDay21Part2(context.Background(), reordered)
+	if err != nil {
+		t.Fatalf("unexpected error for reordered input: %v", err)
+	}
+	if got != "444356092776315" {
+		t.Fatalf("got %q, want %q", got, "444356092776315")
+	}
+}
+
+func TestSolveDay21Part2SmallLimitExact(t *testing.T) {
+	p1Wins, p2Wins, err := playDay21Part2WithLimit(context.Background(), [2]int{1, 2}, 4)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p1Wins != 27 || p2Wins != 0 {
+		t.Fatalf("got p1Wins=%d p2Wins=%d, want p1Wins=27 p2Wins=0", p1Wins, p2Wins)
+	}
+
+	p1Wins, p2Wins, err = playDay21Part2WithLimit(context.Background(), [2]int{5, 1}, 4)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p1Wins != 11 || p2Wins != 432 {
+		t.Fatalf("got p1Wins=%d p2Wins=%d, want p1Wins=11 p2Wins=432", p1Wins, p2Wins)
+	}
+}
+
+func TestSolveDay21Part2Player2Wins(t *testing.T) {
+	input := "Player 1 starting position: 5\nPlayer 2 starting position: 1\n"
+	p1Wins, p2Wins, err := playDay21Part2(context.Background(), [2]int{5, 1})
+	if err != nil {
+		t.Fatalf("unexpected play error: %v", err)
+	}
+	if p2Wins <= p1Wins {
+		t.Fatalf("expected p2Wins > p1Wins, got p1Wins=%d p2Wins=%d", p1Wins, p2Wins)
+	}
+
+	got, err := solveDay21Part2(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := strconv.FormatUint(p2Wins, 10)
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestSolveDay21Part2InvalidInputs(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "missing player 2", input: "Player 1 starting position: 4\n"},
+		{name: "duplicate player 1", input: "Player 1 starting position: 4\nPlayer 1 starting position: 8\n"},
+		{name: "invalid position", input: "Player 1 starting position: 0\nPlayer 2 starting position: 8\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay21Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s input", tc.name)
+			}
+		})
+	}
+}
+
+func TestSolveDay21Part2CanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay21Part2(ctx, day21SampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want context.Canceled", err)
 	}
 }
