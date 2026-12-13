@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2022, 12, 1, solveDay12Part1)
+	registry.Register(2022, 12, 2, solveDay12Part2)
 }
 
 type day12Grid struct {
@@ -28,6 +29,27 @@ func solveDay12Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	steps, err := day12ShortestPath(ctx, grid)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(steps), nil
+}
+
+func solveDay12Part2(ctx context.Context, input string) (string, error) {
+	grid, err := parseDay12Grid(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	starts := make([]int, 0, len(grid.elev))
+	for i, e := range grid.elev {
+		if e == 0 {
+			starts = append(starts, i)
+		}
+	}
+
+	steps, err := day12ShortestPathFrom(ctx, grid, starts)
 	if err != nil {
 		return "", err
 	}
@@ -110,19 +132,28 @@ func parseDay12Grid(ctx context.Context, input string) (day12Grid, error) {
 // day12ShortestPath finds the minimum number of 4-directional steps from start to end
 // where each step increases elevation by at most 1.
 func day12ShortestPath(ctx context.Context, g day12Grid) (int, error) {
-	if g.start == g.end {
-		return 0, nil
-	}
+	return day12ShortestPathFrom(ctx, g, []int{g.start})
+}
 
+// day12ShortestPathFrom finds the minimum number of 4-directional steps from any start cell
+// in starts to g.end where each step increases elevation by at most 1.
+func day12ShortestPathFrom(ctx context.Context, g day12Grid, starts []int) (int, error) {
 	total := g.rows * g.cols
 	dist := make([]int, total)
 	for i := range dist {
 		dist[i] = -1
 	}
-	dist[g.start] = 0
 
-	q := make([]int, 1, total)
-	q[0] = g.start
+	q := make([]int, 0, total)
+	for _, s := range starts {
+		if s == g.end {
+			return 0, nil
+		}
+		if dist[s] == -1 {
+			dist[s] = 0
+			q = append(q, s)
+		}
+	}
 
 	dirs := [4][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}
 
@@ -155,5 +186,5 @@ func day12ShortestPath(ctx context.Context, g day12Grid) (int, error) {
 		}
 	}
 
-	return 0, fmt.Errorf("y2022 day12: no path from S to E")
+	return 0, fmt.Errorf("y2022 day12: no path to E")
 }
