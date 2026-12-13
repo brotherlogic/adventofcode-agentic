@@ -8652,3 +8652,53 @@ func TestAllRegisters2023Day04Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "30")
 	}
 }
+
+func TestAllRegisters2023Day05Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2023, Day: 5, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2023, 5, 1)")
+	}
+
+	input := "" +
+		"seeds: 79 14 55 13\n" +
+		"\n" +
+		"seed-to-soil map:\n" +
+		"50 98 2\n" +
+		"52 50 48\n" +
+		"\n" +
+		"soil-to-fertilizer map:\n" +
+		"0 15 37\n" +
+		"37 52 2\n" +
+		"39 0 15\n" +
+		"\n" +
+		"fertilizer-to-water map:\n" +
+		"49 53 8\n" +
+		"0 11 42\n" +
+		"42 0 7\n" +
+		"57 7 4\n" +
+		"\n" +
+		"water-to-light map:\n" +
+		"88 18 7\n" +
+		"18 25 70\n" +
+		"\n" +
+		"light-to-temperature map:\n" +
+		"45 77 23\n" +
+		"81 45 19\n" +
+		"68 64 13\n" +
+		"\n" +
+		"temperature-to-humidity map:\n" +
+		"0 69 1\n" +
+		"1 0 69\n" +
+		"\n" +
+		"humidity-to-location map:\n" +
+		"60 56 37\n" +
+		"56 93 4\n"
+
+	got, err := fn(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "35" {
+		t.Fatalf("got %q, want %q", got, "35")
+	}
+}
