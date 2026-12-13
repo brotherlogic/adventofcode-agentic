@@ -9,10 +9,15 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
-const day07Part1MaxDirSize int64 = 100000
+const (
+	day07Part1MaxDirSize     int64 = 100000
+	day07Part2TotalSpace     int64 = 70000000
+	day07Part2RequiredUnused int64 = 30000000
+)
 
 func init() {
 	registry.Register(2022, 7, 1, solveDay07Part1)
+	registry.Register(2022, 7, 2, solveDay07Part2)
 }
 
 type day07Dir struct {
@@ -35,7 +40,7 @@ func solveDay07Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	sizes, err := collectDay07DirSizes(ctx, root)
+	_, sizes, err := collectDay07DirSizes(ctx, root)
 	if err != nil {
 		return "", err
 	}
@@ -47,6 +52,27 @@ func solveDay07Part1(ctx context.Context, input string) (string, error) {
 		}
 	}
 	return strconv.FormatInt(total, 10), nil
+}
+
+func solveDay07Part2(ctx context.Context, input string) (string, error) {
+	root, err := parseDay07Filesystem(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	rootSize, sizes, err := collectDay07DirSizes(ctx, root)
+	if err != nil {
+		return "", err
+	}
+
+	needed := rootSize - (day07Part2TotalSpace - day07Part2RequiredUnused)
+	best := rootSize
+	for _, size := range sizes {
+		if size >= needed && size < best {
+			best = size
+		}
+	}
+	return strconv.FormatInt(best, 10), nil
 }
 
 // parseDay07Filesystem builds a directory tree from terminal session output.
@@ -142,8 +168,8 @@ func parseDay07Filesystem(ctx context.Context, input string) (*day07Dir, error) 
 	return root, nil
 }
 
-// collectDay07DirSizes computes and returns the total size of every directory in the tree.
-func collectDay07DirSizes(ctx context.Context, root *day07Dir) ([]int64, error) {
+// collectDay07DirSizes computes and returns the root size and the total size of every directory in the tree.
+func collectDay07DirSizes(ctx context.Context, root *day07Dir) (int64, []int64, error) {
 	var sizes []int64
 	var visited int
 
@@ -172,8 +198,9 @@ func collectDay07DirSizes(ctx context.Context, root *day07Dir) ([]int64, error) 
 		return sum, nil
 	}
 
-	if _, err := walk(root); err != nil {
-		return nil, err
+	rootSize, err := walk(root)
+	if err != nil {
+		return 0, nil, err
 	}
-	return sizes, nil
+	return rootSize, sizes, nil
 }
