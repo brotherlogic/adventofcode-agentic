@@ -7987,3 +7987,18 @@ func TestAllRegisters2022Day15Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "9")
 	}
 }
+
+func TestAllRegisters2022Day15Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2022, Day: 15, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2022, 15, 2)")
+	}
+
+	got, err := fn(context.Background(), "Sensor at x=0, y=0: closest beacon is at x=4000000, y=3999999\n")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "16000004000000" {
+		t.Fatalf("got %q, want %q", got, "16000004000000")
+	}
+}

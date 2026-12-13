@@ -12,10 +12,15 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
-const day15Part1TargetY int64 = 2000000
+const (
+	day15Part1TargetY          int64 = 2000000
+	day15Part2MaxCoord         int64 = 4000000
+	day15Part2TuningMultiplier int64 = 4000000
+)
 
 func init() {
 	registry.Register(2022, 15, 1, solveDay15Part1)
+	registry.Register(2022, 15, 2, solveDay15Part2)
 }
 
 type day15Sensor struct {
@@ -95,6 +100,138 @@ func solveDay15Part1AtRow(ctx context.Context, input string, targetY int64) (str
 	}
 
 	return strconv.FormatInt(total, 10), nil
+}
+
+type day15RotatedBox struct {
+	uMin, uMax int64
+	vMin, vMax int64
+}
+
+func solveDay15Part2(ctx context.Context, input string) (string, error) {
+	return solveDay15Part2InBounds(ctx, input, day15Part2MaxCoord)
+}
+
+func solveDay15Part2InBounds(ctx context.Context, input string, maxCoord int64) (string, error) {
+	if maxCoord < 0 {
+		return "", fmt.Errorf("y2022 day15: maxCoord must be non-negative, got %d", maxCoord)
+	}
+
+	sensors, err := parseDay15Sensors(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	boxes := make([]day15RotatedBox, len(sensors))
+	uLimit := 2*maxCoord + 1
+	splits := make([]int64, 0, 2*len(sensors)+4)
+	splits = append(splits, 0, maxCoord, maxCoord+1, uLimit)
+
+	for i, s := range sensors {
+		uCenter := s.sx + s.sy
+		vCenter := s.sx - s.sy
+		box := day15RotatedBox{
+			uMin: uCenter - s.dist,
+			uMax: uCenter + s.dist,
+			vMin: vCenter - s.dist,
+			vMax: vCenter + s.dist,
+		}
+		boxes[i] = box
+		if box.uMin > 0 && box.uMin < uLimit {
+			splits = append(splits, box.uMin)
+		}
+		if box.uMax+1 > 0 && box.uMax+1 < uLimit {
+			splits = append(splits, box.uMax+1)
+		}
+	}
+
+	slices.Sort(splits)
+	splits = slices.Compact(splits)
+
+	for i := 0; i+1 < len(splits); i++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+
+		uStart := splits[i]
+		uEnd := splits[i+1] - 1
+
+		var candidates [2]int64
+		candidateCount := 1
+		if uEnd <= maxCoord {
+			candidates[0] = uEnd
+			if uEnd-1 >= uStart {
+				candidates[1] = uEnd - 1
+				candidateCount = 2
+			}
+		} else {
+			candidates[0] = uStart
+			if uStart+1 <= uEnd {
+				candidates[1] = uStart + 1
+				candidateCount = 2
+			}
+		}
+
+		for j := 0; j < candidateCount; j++ {
+			u := candidates[j]
+			if v, ok := findDay15UncoveredVAtU(u, maxCoord, boxes); ok {
+				x := (u + v) / 2
+				y := (u - v) / 2
+				tuningFreq := x*day15Part2TuningMultiplier + y
+				return strconv.FormatInt(tuningFreq, 10), nil
+			}
+		}
+	}
+
+	return "", fmt.Errorf("y2022 day15: no distress beacon position found in [0, %d]", maxCoord)
+}
+
+func findDay15UncoveredVAtU(u, maxCoord int64, boxes []day15RotatedBox) (int64, bool) {
+	vLow := max(-u, u-2*maxCoord)
+	vHigh := min(u, 2*maxCoord-u)
+	parity := u & 1
+
+	intervals := make([]day15Interval, 0, len(boxes))
+	for _, box := range boxes {
+		if u < box.uMin || u > box.uMax {
+			continue
+		}
+		lo := max(box.vMin, vLow)
+		hi := min(box.vMax, vHigh)
+		if lo&1 != parity {
+			lo++
+		}
+		if hi&1 != parity {
+			hi--
+		}
+		if lo <= hi {
+			intervals = append(intervals, day15Interval{start: lo, end: hi})
+		}
+	}
+
+	slices.SortFunc(intervals, func(a, b day15Interval) int {
+		if c := cmp.Compare(a.start, b.start); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.end, b.end)
+	})
+
+	cur := vLow
+	for _, iv := range intervals {
+		if iv.start > cur {
+			return cur, true
+		}
+		if iv.end+2 > cur {
+			cur = iv.end + 2
+			if cur > vHigh {
+				return 0, false
+			}
+		}
+	}
+
+	if cur <= vHigh {
+		return cur, true
+	}
+	return 0, false
 }
 
 // parseDay15Sensors parses sensor and closest-beacon reports into slice entries with Manhattan radii.
