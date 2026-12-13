@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2022, 5, 1, solveDay05Part1)
+	registry.Register(2022, 5, 2, solveDay05Part2)
 }
 
 type day05Move struct {
@@ -209,6 +210,14 @@ func parseDay05Input(ctx context.Context, input string) (day05Input, error) {
 }
 
 func solveDay05Part1(ctx context.Context, input string) (string, error) {
+	return solveDay05(ctx, input, false)
+}
+
+func solveDay05Part2(ctx context.Context, input string) (string, error) {
+	return solveDay05(ctx, input, true)
+}
+
+func solveDay05(ctx context.Context, input string, preserveOrder bool) (string, error) {
 	parsed, err := parseDay05Input(ctx, input)
 	if err != nil {
 		return "", err
@@ -227,6 +236,17 @@ func solveDay05Part1(ctx context.Context, input string) (string, error) {
 
 		if move.count > len(stacks[fromIdx]) {
 			return "", fmt.Errorf("y2022 day05: cannot move %d crates from stack %d (size %d)", move.count, move.from, len(stacks[fromIdx]))
+		}
+
+		if move.count == 0 || fromIdx == toIdx {
+			continue
+		}
+
+		if preserveOrder {
+			split := len(stacks[fromIdx]) - move.count
+			stacks[toIdx] = append(stacks[toIdx], stacks[fromIdx][split:]...)
+			stacks[fromIdx] = stacks[fromIdx][:split]
+			continue
 		}
 
 		for step := 0; step < move.count; step++ {
