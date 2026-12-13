@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2021, 22, 1, solveDay22Part1)
+	registry.Register(2021, 22, 2, solveDay22Part2)
 }
 
 var day22InitBounds = day22Cuboid{
@@ -44,32 +45,31 @@ func (c day22Cuboid) intersect(other day22Cuboid) (day22Cuboid, bool) {
 	return inter, true
 }
 
-func (c day22Cuboid) subtract(other day22Cuboid) []day22Cuboid {
+func (c day22Cuboid) appendSubtract(dst []day22Cuboid, other day22Cuboid) []day22Cuboid {
 	inter, ok := c.intersect(other)
 	if !ok {
-		return []day22Cuboid{c}
+		return append(dst, c)
 	}
 
-	rem := make([]day22Cuboid, 0, 6)
 	if c.x1 < inter.x1 {
-		rem = append(rem, day22Cuboid{c.x1, inter.x1 - 1, c.y1, c.y2, c.z1, c.z2})
+		dst = append(dst, day22Cuboid{c.x1, inter.x1 - 1, c.y1, c.y2, c.z1, c.z2})
 	}
 	if inter.x2 < c.x2 {
-		rem = append(rem, day22Cuboid{inter.x2 + 1, c.x2, c.y1, c.y2, c.z1, c.z2})
+		dst = append(dst, day22Cuboid{inter.x2 + 1, c.x2, c.y1, c.y2, c.z1, c.z2})
 	}
 	if c.y1 < inter.y1 {
-		rem = append(rem, day22Cuboid{inter.x1, inter.x2, c.y1, inter.y1 - 1, c.z1, c.z2})
+		dst = append(dst, day22Cuboid{inter.x1, inter.x2, c.y1, inter.y1 - 1, c.z1, c.z2})
 	}
 	if inter.y2 < c.y2 {
-		rem = append(rem, day22Cuboid{inter.x1, inter.x2, inter.y2 + 1, c.y2, c.z1, c.z2})
+		dst = append(dst, day22Cuboid{inter.x1, inter.x2, inter.y2 + 1, c.y2, c.z1, c.z2})
 	}
 	if c.z1 < inter.z1 {
-		rem = append(rem, day22Cuboid{inter.x1, inter.x2, inter.y1, inter.y2, c.z1, inter.z1 - 1})
+		dst = append(dst, day22Cuboid{inter.x1, inter.x2, inter.y1, inter.y2, c.z1, inter.z1 - 1})
 	}
 	if inter.z2 < c.z2 {
-		rem = append(rem, day22Cuboid{inter.x1, inter.x2, inter.y1, inter.y2, inter.z2 + 1, c.z2})
+		dst = append(dst, day22Cuboid{inter.x1, inter.x2, inter.y1, inter.y2, inter.z2 + 1, c.z2})
 	}
-	return rem
+	return dst
 }
 
 type day22Step struct {
@@ -160,6 +160,7 @@ func countDay22ActiveCubes(ctx context.Context, steps []day22Step, bounds *day22
 	}
 
 	var active []day22Cuboid
+	var next []day22Cuboid
 	iter := 0
 
 	for _, step := range steps {
@@ -172,7 +173,7 @@ func countDay22ActiveCubes(ctx context.Context, steps []day22Step, bounds *day22
 			c = clipped
 		}
 
-		next := make([]day22Cuboid, 0, len(active)+6)
+		next = next[:0]
 		for _, a := range active {
 			iter++
 			if iter&1023 == 0 {
@@ -180,12 +181,12 @@ func countDay22ActiveCubes(ctx context.Context, steps []day22Step, bounds *day22
 					return 0, err
 				}
 			}
-			next = append(next, a.subtract(c)...)
+			next = a.appendSubtract(next, c)
 		}
 		if step.on {
 			next = append(next, c)
 		}
-		active = next
+		active, next = next, active
 	}
 
 	var total int64
@@ -196,6 +197,14 @@ func countDay22ActiveCubes(ctx context.Context, steps []day22Step, bounds *day22
 }
 
 func solveDay22Part1(ctx context.Context, input string) (string, error) {
+	return solveDay22(ctx, input, &day22InitBounds)
+}
+
+func solveDay22Part2(ctx context.Context, input string) (string, error) {
+	return solveDay22(ctx, input, nil)
+}
+
+func solveDay22(ctx context.Context, input string, bounds *day22Cuboid) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -205,7 +214,7 @@ func solveDay22Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	total, err := countDay22ActiveCubes(ctx, steps, &day22InitBounds)
+	total, err := countDay22ActiveCubes(ctx, steps, bounds)
 	if err != nil {
 		return "", err
 	}
