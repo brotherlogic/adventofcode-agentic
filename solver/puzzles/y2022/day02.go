@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2022, 2, 1, solveDay02Part1)
+	registry.Register(2022, 2, 2, solveDay02Part2)
 }
 
 type day02Round struct {
@@ -65,7 +66,7 @@ func parseDay02Rounds(ctx context.Context, input string) ([]day02Round, error) {
 	return rounds, nil
 }
 
-func solveDay02Part1(ctx context.Context, input string) (string, error) {
+func solveDay02(ctx context.Context, input string, scoreRound func(opp, second int) int64) (string, error) {
 	rounds, err := parseDay02Rounds(ctx, input)
 	if err != nil {
 		return "", err
@@ -74,7 +75,19 @@ func solveDay02Part1(ctx context.Context, input string) (string, error) {
 	var total int64
 	for _, r := range rounds {
 		opp := int(r.opponent - 'A')
-		me := int(r.second - 'X')
+		sec := int(r.second - 'X')
+		next, ok := addInt64Checked(total, scoreRound(opp, sec))
+		if !ok {
+			return "", fmt.Errorf("y2022 day02: score overflow")
+		}
+		total = next
+	}
+
+	return strconv.FormatInt(total, 10), nil
+}
+
+func solveDay02Part1(ctx context.Context, input string) (string, error) {
+	return solveDay02(ctx, input, func(opp, me int) int64 {
 		shapeScore := int64(me + 1)
 
 		var outcomeScore int64
@@ -87,12 +100,15 @@ func solveDay02Part1(ctx context.Context, input string) (string, error) {
 			outcomeScore = 0
 		}
 
-		next, ok := addInt64Checked(total, shapeScore+outcomeScore)
-		if !ok {
-			return "", fmt.Errorf("y2022 day02: score overflow")
-		}
-		total = next
-	}
+		return shapeScore + outcomeScore
+	})
+}
 
-	return strconv.FormatInt(total, 10), nil
+func solveDay02Part2(ctx context.Context, input string) (string, error) {
+	return solveDay02(ctx, input, func(opp, desired int) int64 {
+		me := (opp + desired + 2) % 3
+		shapeScore := int64(me + 1)
+		outcomeScore := int64(desired * 3)
+		return shapeScore + outcomeScore
+	})
 }
