@@ -29,6 +29,13 @@ func TestDay11Part1Registered(t *testing.T) {
 	}
 }
 
+func TestDay11Part2Registered(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2023, Day: 11, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2023, 11, 2) solver to be registered")
+	}
+}
+
 func TestSolveDay11Part1Samples(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -125,6 +132,12 @@ func TestSolveDay11WithExpansionFactors(t *testing.T) {
 			input:           day11Sample,
 			expansionFactor: 100,
 			want:            "8410",
+		},
+		{
+			name:            "sample expanded factor 1000000",
+			input:           day11Sample,
+			expansionFactor: 1_000_000,
+			want:            "82000210",
 		},
 	}
 
@@ -256,6 +269,101 @@ func TestSolveDay11Part1Errors(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		_, err := solveDay11Part1(ctx, day11Sample)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got error %v, want context.Canceled", err)
+		}
+	})
+}
+
+func TestSolveDay11Part2Samples(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "official sample",
+			input: day11Sample,
+			want:  "82000210",
+		},
+		{
+			name: "crlf and blank lines",
+			input: "\r\n   \r\n" +
+				strings.ReplaceAll(day11Sample, "\n", "\r\n") +
+				"\r\n",
+			want: "82000210",
+		},
+		{
+			name:  "no galaxies",
+			input: "...\n...\n",
+			want:  "0",
+		},
+		{
+			name:  "single galaxy",
+			input: "...\n.#.\n...\n",
+			want:  "0",
+		},
+		{
+			name:  "two adjacent galaxies",
+			input: "##\n",
+			want:  "1",
+		},
+		{
+			name:  "two galaxies separated by empty row and empty col",
+			input: "#..\n...\n..#\n",
+			want:  "2000002",
+		},
+		{
+			name:  "multiple galaxies in same row and col with multiple empty gaps",
+			input: "#...#\n.....\n.....\n#...#\n",
+			want:  "20000008",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay11Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+
+			refGot, err := sumDay11NaiveReference(tc.input, 1_000_000)
+			if err != nil {
+				t.Fatalf("reference helper error: %v", err)
+			}
+			if got != refGot {
+				t.Fatalf("solver %q disagreed with naive reference %q", got, refGot)
+			}
+		})
+	}
+}
+
+func TestSolveDay11Part2Errors(t *testing.T) {
+	invalidCases := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace only", input: "  \n\t\r\n"},
+		{name: "ragged rows", input: "#..\n..\n"},
+		{name: "invalid character", input: "#.\n.X\n"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay11Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %q, got nil", tc.name)
+			}
+		})
+	}
+
+	t.Run("canceled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := solveDay11Part2(ctx, day11Sample)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("got error %v, want context.Canceled", err)
 		}
