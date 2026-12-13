@@ -8834,3 +8834,51 @@ func TestAllRegisters2023Day07Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "5905")
 	}
 }
+
+func TestAllRegisters2023Day08Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2023, Day: 8, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2023, 8, 1)")
+	}
+
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name: "sample 1",
+			input: "" +
+				"RL\n\n" +
+				"AAA = (BBB, CCC)\n" +
+				"BBB = (DDD, EEE)\n" +
+				"CCC = (ZZZ, GGG)\n" +
+				"DDD = (DDD, DDD)\n" +
+				"EEE = (EEE, EEE)\n" +
+				"GGG = (GGG, GGG)\n" +
+				"ZZZ = (ZZZ, ZZZ)\n",
+			want: "2",
+		},
+		{
+			name: "sample 2",
+			input: "" +
+				"LLR\n\n" +
+				"AAA = (BBB, BBB)\n" +
+				"BBB = (AAA, ZZZ)\n" +
+				"ZZZ = (ZZZ, ZZZ)\n",
+			want: "6",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
