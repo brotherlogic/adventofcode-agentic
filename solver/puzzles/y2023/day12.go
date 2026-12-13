@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2023, 12, 1, solveDay12Part1)
+	registry.Register(2023, 12, 2, solveDay12Part2)
 }
 
 type day12Row struct {
@@ -20,6 +21,14 @@ type day12Row struct {
 }
 
 func solveDay12Part1(ctx context.Context, input string) (string, error) {
+	return solveDay12(ctx, input, 1)
+}
+
+func solveDay12Part2(ctx context.Context, input string) (string, error) {
+	return solveDay12(ctx, input, 5)
+}
+
+func solveDay12(ctx context.Context, input string, copies int) (string, error) {
 	rows, err := parseDay12Rows(ctx, input)
 	if err != nil {
 		return "", err
@@ -33,7 +42,8 @@ func solveDay12Part1(ctx context.Context, input string) (string, error) {
 			}
 		}
 
-		ways, err := countDay12Arrangements(row.pattern, row.groups)
+		unfolded := unfoldDay12Row(row, copies)
+		ways, err := countDay12Arrangements(unfolded.pattern, unfolded.groups)
 		if err != nil {
 			return "", fmt.Errorf("y2023 day12: row %d: %w", i+1, err)
 		}
@@ -45,6 +55,29 @@ func solveDay12Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(total, 10), nil
+}
+
+func unfoldDay12Row(row day12Row, copies int) day12Row {
+	if copies <= 1 {
+		return row
+	}
+
+	var pb strings.Builder
+	pb.Grow(len(row.pattern)*copies + copies - 1)
+	groups := make([]int, 0, len(row.groups)*copies)
+
+	for c := 0; c < copies; c++ {
+		if c > 0 {
+			pb.WriteByte('?')
+		}
+		pb.WriteString(row.pattern)
+		groups = append(groups, row.groups...)
+	}
+
+	return day12Row{
+		pattern: pb.String(),
+		groups:  groups,
+	}
 }
 
 func parseDay12Rows(ctx context.Context, input string) ([]day12Row, error) {
