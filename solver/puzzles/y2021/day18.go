@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2021, 18, 1, solveDay18Part1)
+	registry.Register(2021, 18, 2, solveDay18Part2)
 }
 
 // day18Atom represents a regular number leaf in a snailfish number along with its pair nesting depth.
@@ -266,4 +267,37 @@ func solveDay18Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 	return strconv.FormatInt(mag, 10), nil
+}
+
+func solveDay18Part2(ctx context.Context, input string) (string, error) {
+	nums, err := parseDay18Homework(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	if len(nums) < 2 {
+		return "", fmt.Errorf("y2021 day18: part 2 requires at least 2 snailfish numbers, got %d", len(nums))
+	}
+
+	var maxMag int64
+	haveMax := false
+	for i := range nums {
+		for j := range nums {
+			if i == j {
+				continue
+			}
+			sum, err := day18Add(ctx, nums[i], nums[j])
+			if err != nil {
+				return "", err
+			}
+			mag, err := day18Magnitude(sum)
+			if err != nil {
+				return "", err
+			}
+			if !haveMax || mag > maxMag {
+				maxMag = mag
+				haveMax = true
+			}
+		}
+	}
+	return strconv.FormatInt(maxMag, 10), nil
 }
