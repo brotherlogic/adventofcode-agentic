@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2023, 16, 1, solveDay16Part1)
+	registry.Register(2023, 16, 2, solveDay16Part2)
 }
 
 type day16Dir uint8
@@ -46,6 +47,52 @@ func solveDay16Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(count), nil
+}
+
+func solveDay16Part2(ctx context.Context, input string) (string, error) {
+	grid, err := parseDay16Grid(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	rows := len(grid)
+	cols := len(grid[0])
+	visited := make([]uint8, rows*cols)
+	stack := make([]day16Beam, 0, 64)
+
+	best := 0
+	tryStart := func(r, c int, dir day16Dir) error {
+		var count int
+		var err error
+		count, stack, err = energizedDay16WithBuf(ctx, grid, r, c, dir, visited, stack)
+		if err != nil {
+			return err
+		}
+		if count > best {
+			best = count
+		}
+		return nil
+	}
+
+	for c := 0; c < cols; c++ {
+		if err := tryStart(0, c, day16DirDown); err != nil {
+			return "", err
+		}
+		if err := tryStart(rows-1, c, day16DirUp); err != nil {
+			return "", err
+		}
+	}
+
+	for r := 0; r < rows; r++ {
+		if err := tryStart(r, 0, day16DirRight); err != nil {
+			return "", err
+		}
+		if err := tryStart(r, cols-1, day16DirLeft); err != nil {
+			return "", err
+		}
+	}
+
+	return strconv.Itoa(best), nil
 }
 
 func parseDay16Grid(ctx context.Context, input string) ([][]byte, error) {
@@ -102,6 +149,15 @@ func energizedDay16(ctx context.Context, grid [][]byte, startR, startC int, star
 	cols := len(grid[0])
 	visited := make([]uint8, rows*cols)
 	stack := make([]day16Beam, 0, 64)
+	count, _, err := energizedDay16WithBuf(ctx, grid, startR, startC, startDir, visited, stack)
+	return count, err
+}
+
+func energizedDay16WithBuf(ctx context.Context, grid [][]byte, startR, startC int, startDir day16Dir, visited []uint8, stack []day16Beam) (int, []day16Beam, error) {
+	rows := len(grid)
+	cols := len(grid[0])
+	clear(visited)
+	stack = stack[:0]
 	energized := 0
 
 	push := func(r, c int, dir day16Dir) {
@@ -126,7 +182,7 @@ func energizedDay16(ctx context.Context, grid [][]byte, startR, startC int, star
 	for len(stack) > 0 {
 		if steps&1023 == 0 {
 			if err := ctx.Err(); err != nil {
-				return 0, err
+				return 0, stack, err
 			}
 		}
 		steps++
@@ -161,5 +217,5 @@ func energizedDay16(ctx context.Context, grid [][]byte, startR, startC int, star
 		}
 	}
 
-	return energized, nil
+	return energized, stack, nil
 }
