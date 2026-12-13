@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2021, 19, 1, solveDay19Part1)
+	registry.Register(2021, 19, 2, solveDay19Part2)
 }
 
 // day19Point represents a 3D integer coordinate in scanner or world space.
@@ -32,6 +33,19 @@ func (p day19Point) distSq(o day19Point) int64 {
 	dy := int64(p.y - o.y)
 	dz := int64(p.z - o.z)
 	return dx*dx + dy*dy + dz*dz
+}
+
+func day19AbsInt64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func (p day19Point) manhattanDist(o day19Point) int64 {
+	return day19AbsInt64(int64(p.x)-int64(o.x)) +
+		day19AbsInt64(int64(p.y)-int64(o.y)) +
+		day19AbsInt64(int64(p.z)-int64(o.z))
 }
 
 func (p day19Point) coords() [3]int {
@@ -362,4 +376,32 @@ func solveDay19Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 	return strconv.Itoa(len(beacons)), nil
+}
+
+func maxDay19ScannerDistance(positions map[int]day19Point) int64 {
+	pts := make([]day19Point, 0, len(positions))
+	for _, pt := range positions {
+		pts = append(pts, pt)
+	}
+	var maxDist int64
+	for i := 0; i < len(pts); i++ {
+		for j := i + 1; j < len(pts); j++ {
+			if d := pts[i].manhattanDist(pts[j]); d > maxDist {
+				maxDist = d
+			}
+		}
+	}
+	return maxDist
+}
+
+func solveDay19Part2(ctx context.Context, input string) (string, error) {
+	scanners, err := parseDay19Scanners(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	positions, _, err := alignDay19Scanners(ctx, scanners, 12)
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(maxDay19ScannerDistance(positions), 10), nil
 }

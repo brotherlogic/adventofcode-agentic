@@ -6837,13 +6837,8 @@ func TestAllRegisters2021Day18Part2(t *testing.T) {
 	}
 }
 
-func TestAllRegisters2021Day19Part1(t *testing.T) {
-	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 19, Part: 1})
-	if !ok || fn == nil {
-		t.Fatalf("expected importing solver/puzzles to register (2021, 19, 1)")
-	}
-
-	sample := strings.Join([]string{
+func day19SampleInput() string {
+	return strings.Join([]string{
 		"--- scanner 0 ---",
 		"404,-588,-901",
 		"528,-643,409",
@@ -6981,11 +6976,34 @@ func TestAllRegisters2021Day19Part1(t *testing.T) {
 		"-652,-548,-490",
 		"30,-46,-14",
 	}, "\n")
-	got, err := fn(context.Background(), sample)
+}
+
+func TestAllRegisters2021Day19Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 19, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2021, 19, 1)")
+	}
+
+	got, err := fn(context.Background(), day19SampleInput())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if got != "79" {
 		t.Fatalf("got %q, want %q", got, "79")
+	}
+}
+
+func TestAllRegisters2021Day19Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 19, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2021, 19, 2)")
+	}
+
+	got, err := fn(context.Background(), day19SampleInput())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "3621" {
+		t.Fatalf("got %q, want %q", got, "3621")
 	}
 }
