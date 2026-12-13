@@ -235,3 +235,305 @@ func TestSolveDay21Part1Errors(t *testing.T) {
 		}
 	})
 }
+
+func TestDay21Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2022, Day: 21, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2022, 21, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestSolveDay21Part2Sample(t *testing.T) {
+	got, err := solveDay21Part2(context.Background(), day21SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "301" {
+		t.Fatalf("got %q, want %q", got, "301")
+	}
+}
+
+func TestSolveDay21Part2OperationsAndEdgeCases(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "humn directly as left child of root",
+			input: "root: humn + target\ntarget: 42\nhumn: 0\n",
+			want:  "42",
+		},
+		{
+			name:  "humn directly as right child of root",
+			input: "root: target + humn\ntarget: -17\nhumn: 999\n",
+			want:  "-17",
+		},
+		{
+			name:  "humn on left of addition",
+			input: "root: a + b\na: humn + ten\nten: 10\nb: 25\nhumn: 0\n",
+			want:  "15",
+		},
+		{
+			name:  "humn on right of addition",
+			input: "root: a + b\na: ten + humn\nten: 10\nb: 25\nhumn: 0\n",
+			want:  "15",
+		},
+		{
+			name:  "humn on left of subtraction",
+			input: "root: a + b\na: humn - ten\nten: 10\nb: 25\nhumn: 0\n",
+			want:  "35",
+		},
+		{
+			name:  "humn on right of subtraction",
+			input: "root: a + b\na: ten - humn\nten: 10\nb: 25\nhumn: 0\n",
+			want:  "-15",
+		},
+		{
+			name:  "humn on left of multiplication",
+			input: "root: a + b\na: humn * three\nthree: 3\nb: 21\nhumn: 0\n",
+			want:  "7",
+		},
+		{
+			name:  "humn on right of multiplication",
+			input: "root: a + b\na: three * humn\nthree: 3\nb: 21\nhumn: 0\n",
+			want:  "7",
+		},
+		{
+			name:  "humn on left of division",
+			input: "root: a + b\na: humn / three\nthree: 3\nb: 7\nhumn: 0\n",
+			want:  "21",
+		},
+		{
+			name:  "humn in denominator of division",
+			input: "root: a + b\na: sixh / c\nsixh: 600\nc: humn - three\nthree: 3\nb: 150\nhumn: 0\n",
+			want:  "7",
+		},
+		{
+			name:  "negative solution",
+			input: "root: a + b\na: humn * two\ntwo: 2\nb: -100\nhumn: 1\n",
+			want:  "-50",
+		},
+		{
+			name: "values exceeding int64",
+			input: strings.Join([]string{
+				"root: a + b",
+				"a: humn - big",
+				"big: 9223372036854775807",
+				"b: 9223372036854775807",
+				"humn: 0",
+			}, "\n"),
+			want: "18446744073709551614",
+		},
+		{
+			name: "humn on both sides of root in linear DAG",
+			input: strings.Join([]string{
+				"root: a + b",
+				"a: humn + ten",
+				"ten: 10",
+				"b: two * humn",
+				"two: 2",
+				"humn: 0",
+			}, "\n"),
+			want: "10",
+		},
+		{
+			name: "humn in both operands of subtraction",
+			input: strings.Join([]string{
+				"root: a + target",
+				"a: sum - humn",
+				"sum: humn + humn",
+				"target: 55",
+				"humn: 0",
+			}, "\n"),
+			want: "55",
+		},
+		{
+			name: "humn with non-literal job in input is ignored",
+			input: strings.Join([]string{
+				"root: humn + val",
+				"humn: val + val",
+				"val: 19",
+			}, "\n"),
+			want: "19",
+		},
+		{
+			name: "intermediate fractions simplify to integer solution",
+			input: strings.Join([]string{
+				"root: a + ten",
+				"a: d * six",
+				"d: humn / three",
+				"three: 3",
+				"six: 6",
+				"ten: 10",
+				"humn: 1",
+			}, "\n"),
+			want: "5",
+		},
+		{
+			name: "rational constant coefficient",
+			input: strings.Join([]string{
+				"root: a + six",
+				"a: ratio * humn",
+				"ratio: three / two",
+				"three: 3",
+				"two: 2",
+				"six: 6",
+				"humn: 0",
+			}, "\n"),
+			want: "4",
+		},
+		{
+			name: "CRLF and extra whitespace",
+			input: "\r\n  root:   a + b  \r\n\r\n" +
+				"  a: humn + two  \r\n" +
+				"  two: 2\r\n" +
+				"  b: 10\r\n" +
+				"  humn: 0\r\n\r\n",
+			want: "8",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay21Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("deep linear chain", func(t *testing.T) {
+		const depth = 5000
+		var sb strings.Builder
+		sb.WriteString("root: m0 + target\n")
+		sb.WriteString("target: 6001\n")
+		sb.WriteString("z: 1\n")
+		for i := 0; i < depth; i++ {
+			fmt.Fprintf(&sb, "m%d: m%d + z\n", i, i+1)
+		}
+		fmt.Fprintf(&sb, "m%d: humn + z\n", depth)
+		sb.WriteString("humn: 0\n")
+
+		got, err := solveDay21Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error on deep chain: %v", err)
+		}
+		if got != "1000" {
+			t.Fatalf("got %q, want %q", got, "1000")
+		}
+	})
+}
+
+func TestSolveDay21Part2Errors(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty input",
+			input: "",
+		},
+		{
+			name:  "whitespace only",
+			input: "   \n\t\r\n  ",
+		},
+		{
+			name:  "missing root",
+			input: "aaaa: 5\nhumn: 1\n",
+		},
+		{
+			name:  "missing humn",
+			input: "root: a + b\na: 1\nb: 1\n",
+		},
+		{
+			name:  "literal root",
+			input: "root: 5\nhumn: 1\n",
+		},
+		{
+			name:  "humn unreachable unequal constants",
+			input: "root: a + b\na: 1\nb: 2\nhumn: 0\n",
+		},
+		{
+			name:  "humn unreachable equal constants",
+			input: "root: a + b\na: 5\nb: 5\nhumn: 0\n",
+		},
+		{
+			name:  "underdetermined root humn equals humn",
+			input: "root: humn + humn\nhumn: 5\n",
+		},
+		{
+			name:  "contradiction",
+			input: "root: a + b\na: humn + one\nb: humn + two\none: 1\ntwo: 2\nhumn: 0\n",
+		},
+		{
+			name:  "non-integer rational solution",
+			input: "root: a + b\na: humn * two\ntwo: 2\nb: 5\nhumn: 0\n",
+		},
+		{
+			name:  "division by zero in constant subtree",
+			input: "root: humn + bad\nbad: one / zero\none: 1\nzero: 0\nhumn: 0\n",
+		},
+		{
+			name: "removable singularity at candidate solution",
+			input: strings.Join([]string{
+				"root: a + b",
+				"a: zero * d",
+				"zero: 0",
+				"d: ten / e",
+				"ten: 10",
+				"e: humn - five",
+				"five: 5",
+				"b: humn - five",
+				"humn: 0",
+			}, "\n"),
+		},
+		{
+			name:  "nonlinear product of humn",
+			input: "root: a + b\na: humn * humn\nb: 9\nhumn: 0\n",
+		},
+		{
+			name:  "nonlinear reciprocal equation",
+			input: "root: a + humn\na: one / humn\none: 1\nhumn: 1\n",
+		},
+		{
+			name:  "direct cycle through root",
+			input: "root: root + humn\nhumn: 1\n",
+		},
+		{
+			name:  "indirect cycle",
+			input: "root: a + humn\na: b + c\nb: a + c\nc: 1\nhumn: 0\n",
+		},
+		{
+			name:  "undefined monkey referenced from root",
+			input: "root: missing + humn\nhumn: 0\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay21Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+
+	t.Run("cancelled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := solveDay21Part2(ctx, day21SampleInput)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	})
+}
