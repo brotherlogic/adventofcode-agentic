@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2022, 23, 1, solveDay23Part1)
+	registry.Register(2022, 23, 2, solveDay23Part2)
 }
 
 type day23Pos struct {
@@ -105,67 +106,157 @@ func parseDay23Elves(ctx context.Context, input string) ([]day23Pos, error) {
 	return elves, nil
 }
 
-func simulateDay23Rounds(ctx context.Context, initial []day23Pos, rounds int) ([]day23Pos, error) {
+func buildDay23Grid(elves []day23Pos, pad int) (grid []uint8, propOwner []int, elfGridIdx []int, offR, offC, rows, cols int) {
+	minR, maxR := elves[0].r, elves[0].r
+	minC, maxC := elves[0].c, elves[0].c
+	for _, p := range elves[1:] {
+		if p.r < minR {
+			minR = p.r
+		}
+		if p.r > maxR {
+			maxR = p.r
+		}
+		if p.c < minC {
+			minC = p.c
+		}
+		if p.c > maxC {
+			maxC = p.c
+		}
+	}
+
+	offR = minR - pad
+	offC = minC - pad
+	rows = (maxR - minR + 1) + 2*pad
+	cols = (maxC - minC + 1) + 2*pad
+	size := rows * cols
+
+	grid = make([]uint8, size)
+	propOwner = make([]int, size)
+	for i := range propOwner {
+		propOwner[i] = -1
+	}
+
+	elfGridIdx = make([]int, len(elves))
+	for i, p := range elves {
+		gi := (p.r-offR)*cols + (p.c - offC)
+		grid[gi] = 1
+		elfGridIdx[i] = gi
+	}
+	return grid, propOwner, elfGridIdx, offR, offC, rows, cols
+}
+
+func simulateDay23(ctx context.Context, initial []day23Pos, maxRounds int) ([]day23Pos, int, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	elves := make([]day23Pos, len(initial))
 	copy(elves, initial)
-
-	occupied := make(map[day23Pos]struct{}, len(elves))
-	for _, p := range elves {
-		occupied[p] = struct{}{}
+	if len(elves) == 0 {
+		return elves, 1, nil
 	}
 
-	for round := 0; round < rounds; round++ {
+	const pad = 64
+	grid, propOwner, elfGridIdx, offR, offC, rows, cols := buildDay23Grid(elves, pad)
+	proposedDests := make([]int, 0, len(elves))
+
+	for round := 0; maxRounds <= 0 || round < maxRounds; round++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
-		proposals := make(map[day23Pos]int, len(elves))
-		for idx, pos := range elves {
+		var dirOffsets [4]struct {
+			checkMask uint8
+			delta     int
+		}
+		for d := 0; d < 4; d++ {
+			rule := day23DirRules[(round+d)&3]
+			dirOffsets[d].checkMask = rule.checkMask
+			dirOffsets[d].delta = rule.dr*cols + rule.dc
+		}
+
+		for idx, gi := range elfGridIdx {
 			if idx&1023 == 0 {
 				if err := ctx.Err(); err != nil {
-					return nil, err
+					return nil, 0, err
 				}
 			}
 
-			var mask uint8
-			for k, d := range day23Neighbors {
-				if _, ok := occupied[day23Pos{r: pos.r + d.r, c: pos.c + d.c}]; ok {
-					mask |= 1 << uint(k)
-				}
-			}
+			mask := grid[gi-cols-1]*day23BitNW |
+				grid[gi-cols]*day23BitN |
+				grid[gi-cols+1]*day23BitNE |
+				grid[gi-1]*day23BitW |
+				grid[gi+1]*day23BitE |
+				grid[gi+cols-1]*day23BitSW |
+				grid[gi+cols]*day23BitS |
+				grid[gi+cols+1]*day23BitSE
 			if mask == 0 {
 				continue
 			}
 
 			for d := 0; d < 4; d++ {
-				rule := day23DirRules[(round+d)&3]
-				if mask&rule.checkMask == 0 {
-					dest := day23Pos{r: pos.r + rule.dr, c: pos.c + rule.dc}
-					if _, exists := proposals[dest]; exists {
-						proposals[dest] = -1
+				if mask&dirOffsets[d].checkMask == 0 {
+					destIdx := gi + dirOffsets[d].delta
+					if propOwner[destIdx] == -1 {
+						propOwner[destIdx] = idx
+						proposedDests = append(proposedDests, destIdx)
 					} else {
-						proposals[dest] = idx
+						propOwner[destIdx] = -2
 					}
 					break
 				}
 			}
 		}
 
-		for dest, elfIdx := range proposals {
+		moved := false
+		needGrow := false
+		for _, destIdx := range proposedDests {
+			elfIdx := propOwner[destIdx]
+			propOwner[destIdx] = -1
 			if elfIdx < 0 {
 				continue
 			}
-			delete(occupied, elves[elfIdx])
-			occupied[dest] = struct{}{}
-			elves[elfIdx] = dest
+
+			oldIdx := elfGridIdx[elfIdx]
+			grid[oldIdx] = 0
+			grid[destIdx] = 1
+			elfGridIdx[elfIdx] = destIdx
+
+			gr := destIdx / cols
+			gc := destIdx % cols
+			elves[elfIdx] = day23Pos{r: gr + offR, c: gc + offC}
+			moved = true
+
+			if gr < 2 || gr >= rows-2 || gc < 2 || gc >= cols-2 {
+				needGrow = true
+			}
+		}
+		proposedDests = proposedDests[:0]
+
+		if !moved {
+			return elves, round + 1, nil
+		}
+
+		if needGrow && (maxRounds <= 0 || round+1 < maxRounds) {
+			grid, propOwner, elfGridIdx, offR, offC, rows, cols = buildDay23Grid(elves, pad)
 		}
 	}
 
-	return elves, nil
+	return elves, 0, nil
+}
+
+func simulateDay23Rounds(ctx context.Context, initial []day23Pos, rounds int) ([]day23Pos, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if rounds <= 0 {
+		elves := make([]day23Pos, len(initial))
+		copy(elves, initial)
+		return elves, nil
+	}
+
+	elves, _, err := simulateDay23(ctx, initial, rounds)
+	return elves, err
 }
 
 func day23EmptyGround(elves []day23Pos) int {
@@ -205,4 +296,18 @@ func solveDay23Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(day23EmptyGround(after)), nil
+}
+
+func solveDay23Part2(ctx context.Context, input string) (string, error) {
+	elves, err := parseDay23Elves(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	_, round, err := simulateDay23(ctx, elves, 0)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(round), nil
 }

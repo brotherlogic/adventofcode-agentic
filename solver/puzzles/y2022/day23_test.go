@@ -200,3 +200,190 @@ func TestDay23Part1ContextCanceled(t *testing.T) {
 		t.Fatalf("got %v, want context.Canceled", err)
 	}
 }
+
+func assertDay23NoAdjacentElves(t *testing.T, elves []day23Pos) {
+	t.Helper()
+	occupied := make(map[day23Pos]struct{}, len(elves))
+	for _, p := range elves {
+		occupied[p] = struct{}{}
+	}
+	for _, p := range elves {
+		for _, d := range day23Neighbors {
+			if _, ok := occupied[day23Pos{r: p.r + d.r, c: p.c + d.c}]; ok {
+				t.Fatalf("elf at %+v still has adjacent elf at (%d, %d)", p, p.r+d.r, p.c+d.c)
+			}
+		}
+	}
+}
+
+func TestDay23Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2022, Day: 23, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2022, 23, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay23Part2LargeSample(t *testing.T) {
+	got, err := solveDay23Part2(context.Background(), day23LargeSampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "20" {
+		t.Fatalf("got %q, want %q", got, "20")
+	}
+
+	initial, err := parseDay23Elves(context.Background(), day23LargeSampleInput)
+	if err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+	after20, err := simulateDay23Rounds(context.Background(), initial, 20)
+	if err != nil {
+		t.Fatalf("unexpected simulation error: %v", err)
+	}
+	if len(after20) != 22 {
+		t.Fatalf("got %d elves, want 22", len(after20))
+	}
+	assertDay23NoAdjacentElves(t, after20)
+}
+
+func TestDay23Part2SmallSample(t *testing.T) {
+	got, err := solveDay23Part2(context.Background(), day23SmallSampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "4" {
+		t.Fatalf("got %q, want %q", got, "4")
+	}
+}
+
+func TestDay23Part2EdgeCases(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "single elf",
+			input: "#",
+			want:  "1",
+		},
+		{
+			name:  "already isolated elves",
+			input: "#.#\n...\n#.#",
+			want:  "1",
+		},
+		{
+			name:  "two vertically adjacent elves",
+			input: "#\n#",
+			want:  "2",
+		},
+		{
+			name:  "two horizontally adjacent elves",
+			input: "##",
+			want:  "4",
+		},
+		{
+			name:  "CRLF and surrounding blank lines",
+			input: "  \r\n\r\n" + strings.ReplaceAll(day23LargeSampleInput, "\n", "\r\n") + "\r\n  \r\n",
+			want:  "20",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay23Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay23Part2DenseClusterExpansion(t *testing.T) {
+	const size = 20
+	row := strings.Repeat("#", size)
+	rows := make([]string, size)
+	for i := range rows {
+		rows[i] = row
+	}
+	input := strings.Join(rows, "\n")
+
+	got, err := solveDay23Part2(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	initial, err := parseDay23Elves(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+	elves, stoppedRound, err := simulateDay23(context.Background(), initial, 0)
+	if err != nil {
+		t.Fatalf("unexpected simulation error: %v", err)
+	}
+	if stoppedRound <= 1 {
+		t.Fatalf("expected stoppedRound > 1 for dense %dx%d cluster, got %d", size, size, stoppedRound)
+	}
+	if len(elves) != size*size {
+		t.Fatalf("got %d elves, want %d", len(elves), size*size)
+	}
+	if got == "0" || got == "1" {
+		t.Fatalf("expected round > 1, got %q", got)
+	}
+	assertDay23NoAdjacentElves(t, elves)
+}
+
+func TestDay23Part2Errors(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty input",
+			input: "",
+		},
+		{
+			name:  "whitespace only",
+			input: " \n\t\r\n ",
+		},
+		{
+			name:  "no elves in grid",
+			input: "...\n...",
+		},
+		{
+			name:  "invalid character",
+			input: ".#.\n.X.",
+		},
+		{
+			name:  "blank line inside grid",
+			input: ".#.\n\n.#.",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay23Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestDay23Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay23Part2(ctx, day23LargeSampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+}
