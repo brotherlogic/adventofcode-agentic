@@ -12,9 +12,18 @@ import (
 
 func init() {
 	registry.Register(2023, 9, 1, solveDay09Part1)
+	registry.Register(2023, 9, 2, solveDay09Part2)
 }
 
 func solveDay09Part1(ctx context.Context, input string) (string, error) {
+	return solveDay09(ctx, input, extrapolateNextDay09)
+}
+
+func solveDay09Part2(ctx context.Context, input string) (string, error) {
+	return solveDay09(ctx, input, extrapolatePrevDay09)
+}
+
+func solveDay09(ctx context.Context, input string, extrapolate func([]int64) (int64, error)) (string, error) {
 	histories, err := parseDay09Histories(ctx, input)
 	if err != nil {
 		return "", err
@@ -28,12 +37,12 @@ func solveDay09Part1(ctx context.Context, input string) (string, error) {
 			}
 		}
 
-		next, err := extrapolateNextDay09(history)
+		val, err := extrapolate(history)
 		if err != nil {
 			return "", fmt.Errorf("y2023 day09: line %d: %w", i+1, err)
 		}
 
-		total, err = checkedAddInt64Day09(total, next)
+		total, err = checkedAddInt64Day09(total, val)
 		if err != nil {
 			return "", fmt.Errorf("y2023 day09: total sum: %w", err)
 		}
@@ -86,18 +95,7 @@ func extrapolateNextDay09(history []int64) (int64, error) {
 	copy(cur, history)
 
 	var next int64
-	for len(cur) > 0 {
-		allZero := true
-		for _, v := range cur {
-			if v != 0 {
-				allZero = false
-				break
-			}
-		}
-		if allZero {
-			break
-		}
-
+	for len(cur) > 0 && !allZeroDay09(cur) {
 		var err error
 		next, err = checkedAddInt64Day09(next, cur[len(cur)-1])
 		if err != nil {
@@ -107,17 +105,63 @@ func extrapolateNextDay09(history []int64) (int64, error) {
 			break
 		}
 
-		for i := 0; i < len(cur)-1; i++ {
-			diff, err := checkedSubInt64Day09(cur[i+1], cur[i])
-			if err != nil {
-				return 0, err
-			}
-			cur[i] = diff
+		cur, err = stepDifferencesDay09(cur)
+		if err != nil {
+			return 0, err
 		}
-		cur = cur[:len(cur)-1]
 	}
 
 	return next, nil
+}
+
+func extrapolatePrevDay09(history []int64) (int64, error) {
+	cur := make([]int64, len(history))
+	copy(cur, history)
+
+	firsts := make([]int64, 0, len(history))
+	for len(cur) > 0 && !allZeroDay09(cur) {
+		firsts = append(firsts, cur[0])
+		if len(cur) == 1 {
+			break
+		}
+
+		var err error
+		cur, err = stepDifferencesDay09(cur)
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	var prev int64
+	for i := len(firsts) - 1; i >= 0; i-- {
+		var err error
+		prev, err = checkedSubInt64Day09(firsts[i], prev)
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	return prev, nil
+}
+
+func allZeroDay09(seq []int64) bool {
+	for _, v := range seq {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func stepDifferencesDay09(cur []int64) ([]int64, error) {
+	for i := 0; i < len(cur)-1; i++ {
+		diff, err := checkedSubInt64Day09(cur[i+1], cur[i])
+		if err != nil {
+			return nil, err
+		}
+		cur[i] = diff
+	}
+	return cur[:len(cur)-1], nil
 }
 
 func checkedAddInt64Day09(a, b int64) (int64, error) {
