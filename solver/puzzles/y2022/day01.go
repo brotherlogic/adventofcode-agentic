@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,14 @@ import (
 
 func init() {
 	registry.Register(2022, 1, 1, solveDay01Part1)
+	registry.Register(2022, 1, 2, solveDay01Part2)
+}
+
+func addInt64Checked(a, b int64) (int64, bool) {
+	if (b > 0 && a > math.MaxInt64-b) || (b < 0 && a < math.MinInt64-b) {
+		return 0, false
+	}
+	return a + b, true
 }
 
 func parseDay01ElfTotals(ctx context.Context, input string) ([]int64, error) {
@@ -46,10 +55,11 @@ func parseDay01ElfTotals(ctx context.Context, input string) ([]int64, error) {
 		if err != nil {
 			return nil, fmt.Errorf("y2022 day01: invalid calorie value %q: %w", trimmed, err)
 		}
-		if (v > 0 && currentSum > math.MaxInt64-v) || (v < 0 && currentSum < math.MinInt64-v) {
+		next, ok := addInt64Checked(currentSum, v)
+		if !ok {
 			return nil, fmt.Errorf("y2022 day01: calorie sum overflow")
 		}
-		currentSum += v
+		currentSum = next
 		hasItems = true
 	}
 
@@ -78,4 +88,26 @@ func solveDay01Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(maxTotal, 10), nil
+}
+
+func solveDay01Part2(ctx context.Context, input string) (string, error) {
+	totals, err := parseDay01ElfTotals(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	if len(totals) < 3 {
+		return "", fmt.Errorf("y2022 day01: need at least 3 elves, got %d", len(totals))
+	}
+
+	slices.Sort(totals)
+	var sum int64
+	for _, v := range totals[len(totals)-3:] {
+		next, ok := addInt64Checked(sum, v)
+		if !ok {
+			return "", fmt.Errorf("y2022 day01: top three calorie sum overflow")
+		}
+		sum = next
+	}
+
+	return strconv.FormatInt(sum, 10), nil
 }
