@@ -13,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2023, 6, 1, solveDay06Part1)
+	registry.Register(2023, 6, 2, solveDay06Part2)
 }
 
 type day06Race struct {
@@ -45,9 +46,19 @@ func solveDay06Part1(ctx context.Context, input string) (string, error) {
 	return strconv.FormatInt(product, 10), nil
 }
 
-func parseDay06Races(ctx context.Context, input string) ([]day06Race, error) {
+func solveDay06Part2(ctx context.Context, input string) (string, error) {
+	race, err := parseDay06SingleRace(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	ways := day06CountWays(race.time, race.distance)
+	return strconv.FormatInt(ways, 10), nil
+}
+
+func splitDay06Lines(ctx context.Context, input string) (string, string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return "", "", err
 	}
 
 	var lines []string
@@ -59,14 +70,23 @@ func parseDay06Races(ctx context.Context, input string) ([]day06Race, error) {
 	}
 
 	if len(lines) != 2 {
-		return nil, fmt.Errorf("y2023 day06: expected 2 non-empty lines, got %d", len(lines))
+		return "", "", fmt.Errorf("y2023 day06: expected 2 non-empty lines, got %d", len(lines))
 	}
 
-	times, err := parseDay06Line(lines[0], "Time:")
+	return lines[0], lines[1], nil
+}
+
+func parseDay06Races(ctx context.Context, input string) ([]day06Race, error) {
+	timeLine, distLine, err := splitDay06Lines(ctx, input)
 	if err != nil {
 		return nil, err
 	}
-	distances, err := parseDay06Line(lines[1], "Distance:")
+
+	times, err := parseDay06Line(timeLine, "Time:")
+	if err != nil {
+		return nil, err
+	}
+	distances, err := parseDay06Line(distLine, "Distance:")
 	if err != nil {
 		return nil, err
 	}
@@ -82,6 +102,54 @@ func parseDay06Races(ctx context.Context, input string) ([]day06Race, error) {
 		}
 	}
 	return races, nil
+}
+
+func parseDay06SingleRace(ctx context.Context, input string) (day06Race, error) {
+	timeLine, distLine, err := splitDay06Lines(ctx, input)
+	if err != nil {
+		return day06Race{}, err
+	}
+
+	raceTime, err := parseDay06KerningLine(timeLine, "Time:")
+	if err != nil {
+		return day06Race{}, err
+	}
+	raceDistance, err := parseDay06KerningLine(distLine, "Distance:")
+	if err != nil {
+		return day06Race{}, err
+	}
+
+	return day06Race{
+		time:     raceTime,
+		distance: raceDistance,
+	}, nil
+}
+
+func parseDay06KerningLine(line, prefix string) (int64, error) {
+	rest, ok := strings.CutPrefix(line, prefix)
+	if !ok {
+		return 0, fmt.Errorf("y2023 day06: expected prefix %q in line %q", prefix, line)
+	}
+
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return 0, fmt.Errorf("y2023 day06: empty value list for %q", prefix)
+	}
+
+	for _, tok := range fields {
+		for i := 0; i < len(tok); i++ {
+			if tok[i] < '0' || tok[i] > '9' {
+				return 0, fmt.Errorf("y2023 day06: invalid digit token %q for %q", tok, prefix)
+			}
+		}
+	}
+
+	joined := strings.Join(fields, "")
+	v, err := strconv.ParseInt(joined, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("y2023 day06: invalid non-negative integer %q for %q: %w", joined, prefix, err)
+	}
+	return v, nil
 }
 
 func parseDay06Line(line, prefix string) ([]int64, error) {
