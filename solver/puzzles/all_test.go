@@ -8134,3 +8134,23 @@ func TestAllRegisters2022Day18Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "58")
 	}
 }
+
+func TestAllRegisters2022Day19Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2022, Day: 19, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2022, 19, 1)")
+	}
+
+	input := strings.Join([]string{
+		"Blueprint 1: Each ore robot costs 4 ore. Each clay robot costs 2 ore. Each obsidian robot costs 3 ore and 14 clay. Each geode robot costs 2 ore and 7 obsidian.",
+		"Blueprint 2: Each ore robot costs 2 ore. Each clay robot costs 3 ore. Each obsidian robot costs 3 ore and 8 clay. Each geode robot costs 3 ore and 12 obsidian.",
+	}, "\n")
+
+	got, err := fn(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "33" {
+		t.Fatalf("got %q, want %q", got, "33")
+	}
+}
