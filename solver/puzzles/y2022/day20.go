@@ -3,14 +3,21 @@ package y2022
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
+const (
+	day20DecryptionKey int64 = 811589153
+	day20Part2Rounds         = 10
+)
+
 func init() {
 	registry.Register(2022, 20, 1, solveDay20Part1)
+	registry.Register(2022, 20, 2, solveDay20Part2)
 }
 
 func parseDay20Input(ctx context.Context, input string) ([]int64, int, error) {
@@ -126,6 +133,12 @@ func day20Mix(ctx context.Context, vals []int64, zeroIdx int, rounds int) ([]int
 	return ordered, nil
 }
 
+func day20GroveCoordinates(ordered []int64) string {
+	n := len(ordered)
+	sum := ordered[1000%n] + ordered[2000%n] + ordered[3000%n]
+	return strconv.FormatInt(sum, 10)
+}
+
 func solveDay20Part1(ctx context.Context, input string) (string, error) {
 	vals, zeroIdx, err := parseDay20Input(ctx, input)
 	if err != nil {
@@ -137,7 +150,26 @@ func solveDay20Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	n := len(ordered)
-	sum := ordered[1000%n] + ordered[2000%n] + ordered[3000%n]
-	return strconv.FormatInt(sum, 10), nil
+	return day20GroveCoordinates(ordered), nil
+}
+
+func solveDay20Part2(ctx context.Context, input string) (string, error) {
+	vals, zeroIdx, err := parseDay20Input(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	for i, v := range vals {
+		if v > math.MaxInt64/day20DecryptionKey || v < math.MinInt64/day20DecryptionKey {
+			return "", fmt.Errorf("y2022 day20 part2: value %d overflows int64 when multiplied by decryption key", v)
+		}
+		vals[i] = v * day20DecryptionKey
+	}
+
+	ordered, err := day20Mix(ctx, vals, zeroIdx, day20Part2Rounds)
+	if err != nil {
+		return "", err
+	}
+
+	return day20GroveCoordinates(ordered), nil
 }
