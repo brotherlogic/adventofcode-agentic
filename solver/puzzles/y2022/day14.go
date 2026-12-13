@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2022, 14, 1, solveDay14Part1)
+	registry.Register(2022, 14, 2, solveDay14Part2)
 }
 
 type day14Point struct {
@@ -19,12 +20,24 @@ type day14Point struct {
 }
 
 func solveDay14Part1(ctx context.Context, input string) (string, error) {
+	return solveDay14(ctx, input, false)
+}
+
+func solveDay14Part2(ctx context.Context, input string) (string, error) {
+	return solveDay14(ctx, input, true)
+}
+
+func solveDay14(ctx context.Context, input string, hasFloor bool) (string, error) {
 	occupied, maxY, err := parseDay14Rocks(ctx, input)
 	if err != nil {
 		return "", err
 	}
 
 	source := day14Point{x: 500, y: 0}
+	floorY := maxY + 2
+	if hasFloor && source.y >= floorY {
+		return "0", nil
+	}
 	if _, blocked := occupied[source]; blocked {
 		return "0", nil
 	}
@@ -42,26 +55,28 @@ func solveDay14Part1(ctx context.Context, input string) (string, error) {
 		steps++
 
 		cur := path[len(path)-1]
-		if cur.y >= maxY {
+		if !hasFloor && cur.y >= maxY {
 			break
 		}
 
-		candidates := [3]day14Point{
-			{x: cur.x, y: cur.y + 1},
-			{x: cur.x - 1, y: cur.y + 1},
-			{x: cur.x + 1, y: cur.y + 1},
-		}
-
-		moved := false
-		for _, next := range candidates {
-			if _, blocked := occupied[next]; !blocked {
-				path = append(path, next)
-				moved = true
-				break
+		if !hasFloor || cur.y+1 < floorY {
+			candidates := [3]day14Point{
+				{x: cur.x, y: cur.y + 1},
+				{x: cur.x - 1, y: cur.y + 1},
+				{x: cur.x + 1, y: cur.y + 1},
 			}
-		}
-		if moved {
-			continue
+
+			moved := false
+			for _, next := range candidates {
+				if _, blocked := occupied[next]; !blocked {
+					path = append(path, next)
+					moved = true
+					break
+				}
+			}
+			if moved {
+				continue
+			}
 		}
 
 		occupied[cur] = struct{}{}
