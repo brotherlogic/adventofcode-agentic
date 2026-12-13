@@ -11,10 +11,19 @@ import (
 
 func init() {
 	registry.Register(2022, 6, 1, solveDay06Part1)
+	registry.Register(2022, 6, 2, solveDay06Part2)
 }
 
 func solveDay06Part1(ctx context.Context, input string) (string, error) {
 	pos, err := findDay06Marker(ctx, input, 4)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Itoa(pos), nil
+}
+
+func solveDay06Part2(ctx context.Context, input string) (string, error) {
+	pos, err := findDay06Marker(ctx, input, 14)
 	if err != nil {
 		return "", err
 	}
