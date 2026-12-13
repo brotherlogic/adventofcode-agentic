@@ -11,10 +11,15 @@ import (
 
 func init() {
 	registry.Register(2023, 13, 1, solveDay13Part1)
+	registry.Register(2023, 13, 2, solveDay13Part2)
 }
 
 func solveDay13Part1(ctx context.Context, input string) (string, error) {
 	return solveDay13(ctx, input, 0)
+}
+
+func solveDay13Part2(ctx context.Context, input string) (string, error) {
+	return solveDay13(ctx, input, 1)
 }
 
 func solveDay13(ctx context.Context, input string, targetDiffs int) (string, error) {
