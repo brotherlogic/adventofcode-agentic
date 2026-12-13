@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2021, 20, 1, solveDay20Part1)
+	registry.Register(2021, 20, 2, solveDay20Part2)
 }
 
 // day20Image represents a finite bounding box of pixels surrounded by an
@@ -203,4 +204,8 @@ func solveDay20(ctx context.Context, input string, steps int) (string, error) {
 
 func solveDay20Part1(ctx context.Context, input string) (string, error) {
 	return solveDay20(ctx, input, 2)
+}
+
+func solveDay20Part2(ctx context.Context, input string) (string, error) {
+	return solveDay20(ctx, input, 50)
 }
