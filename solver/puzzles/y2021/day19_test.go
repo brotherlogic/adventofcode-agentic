@@ -390,3 +390,115 @@ func TestSolveDay19Part1CanceledContext(t *testing.T) {
 		t.Fatalf("got error %v, want context.Canceled", err)
 	}
 }
+
+func TestDay19Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2021, Day: 19, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2021, 19, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay19ManhattanDist(t *testing.T) {
+	tests := []struct {
+		name string
+		a, b day19Point
+		want int64
+	}{
+		{
+			name: "sample_scanners_2_and_3",
+			a:    day19Point{x: 1105, y: -1205, z: 1229},
+			b:    day19Point{x: -92, y: -2380, z: -20},
+			want: 3621,
+		},
+		{
+			name: "identical_points",
+			a:    day19Point{x: 42, y: -17, z: 99},
+			b:    day19Point{x: 42, y: -17, z: 99},
+			want: 0,
+		},
+		{
+			name: "mixed_signs",
+			a:    day19Point{x: -10, y: 20, z: -30},
+			b:    day19Point{x: 15, y: -25, z: 35},
+			want: 135,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.a.manhattanDist(tc.b); got != tc.want {
+				t.Fatalf("%v.manhattanDist(%v) = %d, want %d", tc.a, tc.b, got, tc.want)
+			}
+			if got := tc.b.manhattanDist(tc.a); got != tc.want {
+				t.Fatalf("%v.manhattanDist(%v) = %d, want %d (symmetry)", tc.b, tc.a, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSolveDay19Part2Sample(t *testing.T) {
+	got, err := solveDay19Part2(context.Background(), day19SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "3621" {
+		t.Fatalf("got %q, want %q", got, "3621")
+	}
+}
+
+func TestSolveDay19Part2EdgeCases(t *testing.T) {
+	t.Run("single_scanner", func(t *testing.T) {
+		input := "--- scanner 0 ---\n1,2,3\n4,5,6\n"
+		got, err := solveDay19Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "0" {
+			t.Fatalf("got %q, want %q", got, "0")
+		}
+	})
+
+	t.Run("scanners_out_of_order", func(t *testing.T) {
+		blocks := strings.Split(strings.TrimSpace(day19SampleInput), "\n\n")
+		if len(blocks) != 5 {
+			t.Fatalf("expected 5 scanner blocks, got %d", len(blocks))
+		}
+		reordered := strings.Join([]string{blocks[3], blocks[1], blocks[4], blocks[0], blocks[2]}, "\n\n")
+		got, err := solveDay19Part2(context.Background(), reordered)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "3621" {
+			t.Fatalf("got %q, want %q", got, "3621")
+		}
+	})
+
+	t.Run("unalignable_scanners", func(t *testing.T) {
+		input := "--- scanner 0 ---\n0,0,0\n1,0,0\n\n--- scanner 1 ---\n100,200,300\n"
+		if _, err := solveDay19Part2(context.Background(), input); err == nil {
+			t.Fatalf("expected error for unalignable scanners, got nil")
+		}
+	})
+
+	t.Run("empty_input", func(t *testing.T) {
+		if _, err := solveDay19Part2(context.Background(), "   \n\t\n"); err == nil {
+			t.Fatalf("expected error for empty input, got nil")
+		}
+	})
+}
+
+func TestSolveDay19Part2CanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay19Part2(ctx, day19SampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want context.Canceled", err)
+	}
+}
