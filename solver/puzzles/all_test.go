@@ -7666,3 +7666,46 @@ func TestAllRegisters2022Day10Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "200")
 	}
 }
+
+func TestAllRegisters2022Day10Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2022, Day: 10, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2022, 10, 2)")
+	}
+
+	// Render "FFFFFFFF" across 240 CRT cycles:
+	// Row 0: ####. repeated 8 times (X starts at 1, resets to -1 for row 1).
+	// Rows 1,3,4,5: #.... repeated 8 times.
+	// Row 2: ###.. repeated 8 times.
+	var b strings.Builder
+	// Row 0 (cells 0..7): ####.
+	for c := 0; c < 7; c++ {
+		b.WriteString("addx 1\nnoop\naddx 4\n")
+	}
+	b.WriteString("addx 1\nnoop\naddx -38\n")
+	// Row 1 (cells 0..7): #....
+	for c := 0; c < 7; c++ {
+		b.WriteString("noop\nnoop\nnoop\naddx 5\n")
+	}
+	b.WriteString("noop\nnoop\nnoop\naddx -33\n")
+	// Row 2 (cells 0..7): ###..
+	for c := 0; c < 7; c++ {
+		b.WriteString("noop\nnoop\nnoop\naddx 5\n")
+	}
+	b.WriteString("noop\nnoop\nnoop\naddx -37\n")
+	// Rows 3..5 (cells 0..7): #....
+	for r := 3; r <= 5; r++ {
+		for c := 0; c < 7; c++ {
+			b.WriteString("noop\nnoop\nnoop\naddx 5\n")
+		}
+		b.WriteString("noop\nnoop\nnoop\naddx -35\n")
+	}
+
+	got, err := fn(context.Background(), b.String())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "FFFFFFFF" {
+		t.Fatalf("got %q, want %q", got, "FFFFFFFF")
+	}
+}
