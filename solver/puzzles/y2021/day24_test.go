@@ -476,12 +476,289 @@ func TestSolveDay24Part1ErrorsAndCancel(t *testing.T) {
 	}
 }
 
-func TestDay24Part1Registration(t *testing.T) {
-	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 24, Part: 1})
-	if !ok || fn == nil {
-		t.Fatalf("expected (2021, 24, 1) to be registered")
+func TestDay24Registration(t *testing.T) {
+	for _, part := range []int32{1, 2} {
+		fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 24, Part: part})
+		if !ok || fn == nil {
+			t.Fatalf("expected (2021, 24, %d) to be registered", part)
+		}
 	}
-	if _, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 24, Part: 2}); ok {
-		t.Fatalf("did not expect (2021, 24, 2) to be registered yet")
+}
+
+func TestSolveDay24Part2MonadTier1(t *testing.T) {
+	cases := []struct {
+		name   string
+		params [][3]int64
+		want   string
+	}{
+		{
+			name: "mixed nested and sequential 14-block MONAD",
+			params: [][3]int64{
+				{1, 11, 6},
+				{1, 13, 14},
+				{1, 15, 13},
+				{26, -7, 1},
+				{1, 11, 6},
+				{1, 10, 13},
+				{26, -12, 6},
+				{26, -6, 3},
+				{1, 14, 8},
+				{26, -8, 14},
+				{26, -11, 4},
+				{1, 12, 5},
+				{26, -9, 7},
+				{26, -1, 12},
+			},
+			want: "11171121114516",
+		},
+		{
+			name: "deeply nested 14-block MONAD",
+			params: [][3]int64{
+				{1, 12, 1},
+				{1, 13, 2},
+				{1, 14, 10},
+				{1, 15, 3},
+				{1, 10, 8},
+				{1, 11, 15},
+				{1, 12, 4},
+				{26, -12, 1},
+				{26, -7, 2},
+				{26, -8, 3},
+				{26, -5, 4},
+				{26, -15, 5},
+				{26, -2, 6},
+				{26, -9, 7},
+			},
+			want: "91631191911111",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input := buildTestMonad(tc.params)
+			got, err := solveDay24Part2(context.Background(), input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+
+			prog, err := parseDay24Program(input)
+			if err != nil {
+				t.Fatalf("parse failed: %v", err)
+			}
+			regs, err := runDay24ALU(prog, digitsFromString(t, got))
+			if err != nil {
+				t.Fatalf("ALU execution failed: %v", err)
+			}
+			if regs[day24RegZ] != 0 {
+				t.Fatalf("expected z == 0 for %q, got %d", got, regs[day24RegZ])
+			}
+
+			// Cross-check against Tier 2 generalized MONAD DFS.
+			_, rawBlocks := splitDay24Blocks(prog)
+			monadBlocks, ok := extractDay24MonadBlocks(rawBlocks)
+			if !ok {
+				t.Fatalf("expected MONAD block extraction to succeed")
+			}
+			dfsDigits, err := solveDay24MonadDFS(context.Background(), monadBlocks, false)
+			if err != nil {
+				t.Fatalf("Tier 2 DFS failed: %v", err)
+			}
+			if formatDay24Digits(dfsDigits) != tc.want {
+				t.Fatalf("Tier 2 DFS got %q, want %q", formatDay24Digits(dfsDigits), tc.want)
+			}
+		})
+	}
+}
+
+func TestSolveDay24Part2MonadUnsatisfiable(t *testing.T) {
+	// Block 13 forces d13 = d0 + 9, which has no solution for d0, d13 in 1..9.
+	params := [][3]int64{
+		{1, 11, 6},
+		{1, 13, 14},
+		{1, 15, 13},
+		{26, -7, 1},
+		{1, 11, 6},
+		{1, 10, 13},
+		{26, -12, 6},
+		{26, -6, 3},
+		{1, 14, 8},
+		{26, -8, 14},
+		{26, -11, 4},
+		{1, 12, 5},
+		{26, -9, 7},
+		{26, 3, 12},
+	}
+	input := buildTestMonad(params)
+	if _, err := solveDay24Part2(context.Background(), input); err == nil {
+		t.Fatalf("expected error for unsatisfiable MONAD program, got nil")
+	}
+}
+
+func TestSolveDay24Part2MonadTier2Fallback(t *testing.T) {
+	cases := []struct {
+		name   string
+		params [][3]int64
+		want   string
+	}{
+		{
+			name: "divZ 1 with addX < 10",
+			params: [][3]int64{
+				{1, 10, 3},
+				{1, 4, 2},
+				{26, 1, 1},
+			},
+			want: "185",
+		},
+		{
+			name: "addY > 16 and unbalanced pops",
+			params: [][3]int64{
+				{1, 10, 18},
+				{26, 0, 2},
+				{26, 0, 1},
+			},
+			want: "113",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input := buildTestMonad(tc.params)
+			prog, err := parseDay24Program(input)
+			if err != nil {
+				t.Fatalf("parse failed: %v", err)
+			}
+			_, rawBlocks := splitDay24Blocks(prog)
+			monadBlocks, ok := extractDay24MonadBlocks(rawBlocks)
+			if !ok {
+				t.Fatalf("expected MONAD block extraction to succeed")
+			}
+			if _, applicable, _ := solveDay24MonadStack(monadBlocks, false); applicable {
+				t.Fatalf("expected Tier 1 stack solver not to be applicable")
+			}
+
+			got, err := solveDay24Part2(context.Background(), input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+
+			regs, err := runDay24ALU(prog, digitsFromString(t, got))
+			if err != nil {
+				t.Fatalf("ALU execution failed: %v", err)
+			}
+			if regs[day24RegZ] != 0 {
+				t.Fatalf("expected z == 0 for %q, got %d", got, regs[day24RegZ])
+			}
+		})
+	}
+}
+
+func TestSolveDay24Part2GeneralTier3Fallback(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name: "custom non-MONAD 2-digit constraint",
+			input: strings.Join([]string{
+				"inp w",
+				"mul w 3",
+				"inp x",
+				"mul x -1",
+				"add w x",
+				"add z w",
+			}, "\n"),
+			want: "13",
+		},
+		{
+			name: "program with preamble and dead register writes",
+			input: strings.Join([]string{
+				"add z 5",
+				"add y 99",
+				"inp w",
+				"mul w -1",
+				"add z w",
+				"inp x",
+				"add y x",
+				"add z x",
+			}, "\n"),
+			want: "61",
+		},
+		{
+			name: "skips div-by-zero digit branch cleanly",
+			input: strings.Join([]string{
+				"inp w",
+				"add w -9",
+				"div z w",
+				"inp x",
+				"add z w",
+				"add z x",
+				"add z -1",
+			}, "\n"),
+			want: "19",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay24Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+
+			prog, err := parseDay24Program(tc.input)
+			if err != nil {
+				t.Fatalf("parse failed: %v", err)
+			}
+			regs, err := runDay24ALU(prog, digitsFromString(t, got))
+			if err != nil {
+				t.Fatalf("ALU execution failed: %v", err)
+			}
+			if regs[day24RegZ] != 0 {
+				t.Fatalf("expected z == 0 for %q, got %d", got, regs[day24RegZ])
+			}
+		})
+	}
+}
+
+func TestSolveDay24Part2ErrorsAndCancel(t *testing.T) {
+	invalidInputs := []struct {
+		name  string
+		input string
+	}{
+		{"empty", "   \n\t\n"},
+		{"unknown opcode", "noop w 1\n"},
+		{"inp wrong arity", "inp w 1\n"},
+		{"add wrong arity", "add w\n"},
+		{"invalid dest register", "inp a\n"},
+		{"invalid rhs token", "add w foo\n"},
+		{"zero inp instructions", "add z 1\n"},
+	}
+
+	for _, tc := range invalidInputs {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay24Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s input, got nil", tc.name)
+			}
+		})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	input := buildTestMonad([][3]int64{
+		{1, 11, 6},
+		{26, -1, 12},
+	})
+	if _, err := solveDay24Part2(ctx, input); err == nil {
+		t.Fatalf("expected context cancellation error, got nil")
 	}
 }
