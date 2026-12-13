@@ -261,3 +261,132 @@ func TestDay13Part1EdgeCases(t *testing.T) {
 		})
 	}
 }
+
+func TestDay13Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2022, Day: 13, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2022, 13, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay13Part2Sample(t *testing.T) {
+	got, err := solveDay13Part2(context.Background(), day13SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "140" {
+		t.Fatalf("got %q, want %q", got, "140")
+	}
+}
+
+func TestDay13Part2EdgeCases(t *testing.T) {
+	t.Run("CRLF and leading/trailing/multiple blank lines", func(t *testing.T) {
+		input := "\r\n\r\n" + strings.ReplaceAll(strings.ReplaceAll(day13SampleInput, "\n\n", "\n\n\n"), "\n", "\r\n") + "\r\n\r\n"
+		got, err := solveDay13Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "140" {
+			t.Fatalf("got %q, want %q", got, "140")
+		}
+	})
+
+	t.Run("no blank lines between packets", func(t *testing.T) {
+		input := strings.ReplaceAll(day13SampleInput, "\n\n", "\n")
+		got, err := solveDay13Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "140" {
+			t.Fatalf("got %q, want %q", got, "140")
+		}
+	})
+
+	boundaryCases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "single packet before both dividers",
+			input: "[1]",
+			want:  "6",
+		},
+		{
+			name:  "single packet between dividers",
+			input: "[4]",
+			want:  "3",
+		},
+		{
+			name:  "single packet after both dividers with multi-digit int",
+			input: "[10]",
+			want:  "2",
+		},
+	}
+
+	for _, tc := range boundaryCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay13Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("cancelled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := solveDay13Part2(ctx, day13SampleInput)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got err=%v, want context.Canceled", err)
+		}
+	})
+
+	errorCases := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty input",
+			input: "   \n\t\n",
+		},
+		{
+			name:  "unclosed bracket",
+			input: "[1,2",
+		},
+		{
+			name:  "trailing characters",
+			input: "[1]x",
+		},
+		{
+			name:  "non-list root",
+			input: "5",
+		},
+		{
+			name:  "trailing comma",
+			input: "[1,]",
+		},
+		{
+			name:  "invalid token",
+			input: "[a]",
+		},
+	}
+
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay13Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package y2022
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2022, 13, 1, solveDay13Part1)
+	registry.Register(2022, 13, 2, solveDay13Part2)
 }
 
 type day13Packet struct {
@@ -48,6 +50,93 @@ func solveDay13Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(sum), nil
+}
+
+type day13TaggedPacket struct {
+	pkt     day13Packet
+	divider int
+}
+
+func day13DividerPacket(val int) day13Packet {
+	return day13Packet{
+		list: []day13Packet{
+			{
+				list: []day13Packet{
+					{isInt: true, val: val},
+				},
+			},
+		},
+	}
+}
+
+func solveDay13Part2(ctx context.Context, input string) (string, error) {
+	packets, err := parseDay13Packets(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	tagged := make([]day13TaggedPacket, 0, len(packets)+2)
+	for _, pkt := range packets {
+		tagged = append(tagged, day13TaggedPacket{pkt: pkt})
+	}
+	tagged = append(tagged,
+		day13TaggedPacket{pkt: day13DividerPacket(2), divider: 1},
+		day13TaggedPacket{pkt: day13DividerPacket(6), divider: 2},
+	)
+
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	slices.SortStableFunc(tagged, func(a, b day13TaggedPacket) int {
+		return compareDay13Packets(a.pkt, b.pkt)
+	})
+
+	var pos2, pos6 int
+	for i, item := range tagged {
+		switch item.divider {
+		case 1:
+			pos2 = i + 1
+		case 2:
+			pos6 = i + 1
+		}
+	}
+
+	return strconv.Itoa(pos2 * pos6), nil
+}
+
+// parseDay13Packets parses all non-empty packet lines, ignoring blank lines.
+func parseDay13Packets(ctx context.Context, input string) ([]day13Packet, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	normalized := strings.ReplaceAll(input, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+
+	var packets []day13Packet
+	for i, raw := range lines {
+		if i&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		pkt, err := parseDay13Packet(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("y2022 day13: line %d: %w", i+1, err)
+		}
+		packets = append(packets, pkt)
+	}
+
+	if len(packets) == 0 {
+		return nil, fmt.Errorf("y2022 day13: empty input")
+	}
+
+	return packets, nil
 }
 
 // parseDay13Pairs parses blank-line-separated pairs of distress signal packets.
