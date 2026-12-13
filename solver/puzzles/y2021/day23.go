@@ -12,19 +12,33 @@ import (
 
 func init() {
 	registry.Register(2021, 23, 1, solveDay23Part1)
+	registry.Register(2021, 23, 2, solveDay23Part2)
 }
 
 var (
 	day23RoomHallway = [4]int{2, 4, 6, 8}
 	day23StepEnergy  = [5]int{0, 1, 10, 100, 1000}
-	day23GoalState   = day23State{
-		rooms: [4][2]uint8{{1, 1}, {2, 2}, {3, 3}, {4, 4}},
+	day23Part2Insert = [4][2]uint8{
+		{4, 4}, // D, D
+		{3, 2}, // C, B
+		{2, 1}, // B, A
+		{1, 3}, // A, C
 	}
 )
 
 type day23State struct {
 	hall  [11]uint8
-	rooms [4][2]uint8
+	rooms [4][4]uint8
+}
+
+func day23GoalState(depth int) day23State {
+	var goal day23State
+	for r := 0; r < 4; r++ {
+		for d := 0; d < depth; d++ {
+			goal.rooms[r][d] = uint8(r + 1)
+		}
+	}
+	return goal
 }
 
 type day23HeapItem struct {
@@ -80,7 +94,11 @@ func parseDay23Cell(ch byte) (uint8, error) {
 	}
 }
 
-func parseDay23Input(input string) (day23State, error) {
+func parseDay23State(input string, depth int) (day23State, error) {
+	if depth < 1 || depth > 4 {
+		return day23State{}, fmt.Errorf("y2021 day23: unsupported room depth %d", depth)
+	}
+
 	rawLines := strings.Split(strings.ReplaceAll(input, "\r\n", "\n"), "\n")
 	lines := make([]string, 0, len(rawLines))
 	for _, raw := range rawLines {
@@ -90,8 +108,9 @@ func parseDay23Input(input string) (day23State, error) {
 		}
 	}
 
-	if len(lines) != 5 {
-		return day23State{}, fmt.Errorf("y2021 day23: expected 5 non-empty lines, got %d", len(lines))
+	expectedLines := depth + 3
+	if len(lines) != expectedLines {
+		return day23State{}, fmt.Errorf("y2021 day23: expected %d non-empty lines, got %d", expectedLines, len(lines))
 	}
 	if lines[0] != "#############" {
 		return day23State{}, fmt.Errorf("y2021 day23: invalid top wall %q", lines[0])
@@ -107,16 +126,19 @@ func parseDay23Input(input string) (day23State, error) {
 			return day23State{}, fmt.Errorf("y2021 day23: invalid upper room border %q", lines[2])
 		}
 	}
-	if len(lines[3]) != 9 {
-		return day23State{}, fmt.Errorf("y2021 day23: invalid lower room line %q", lines[3])
-	}
-	for _, wallIdx := range [...]int{0, 2, 4, 6, 8} {
-		if lines[3][wallIdx] != '#' {
-			return day23State{}, fmt.Errorf("y2021 day23: invalid lower room border %q", lines[3])
+	for d := 1; d < depth; d++ {
+		row := lines[2+d]
+		if len(row) != 9 {
+			return day23State{}, fmt.Errorf("y2021 day23: invalid lower room line %q", row)
+		}
+		for _, wallIdx := range [...]int{0, 2, 4, 6, 8} {
+			if row[wallIdx] != '#' {
+				return day23State{}, fmt.Errorf("y2021 day23: invalid lower room border %q", row)
+			}
 		}
 	}
-	if lines[4] != "#########" {
-		return day23State{}, fmt.Errorf("y2021 day23: invalid bottom wall %q", lines[4])
+	if lines[depth+2] != "#########" {
+		return day23State{}, fmt.Errorf("y2021 day23: invalid bottom wall %q", lines[depth+2])
 	}
 
 	var st day23State
@@ -139,35 +161,62 @@ func parseDay23Input(input string) (day23State, error) {
 		if err != nil {
 			return day23State{}, err
 		}
-		bottom, err := parseDay23Cell(lines[3][1+2*r])
-		if err != nil {
-			return day23State{}, err
-		}
-		if top != 0 && bottom == 0 {
-			return day23State{}, fmt.Errorf("y2021 day23: floating amphipod in room %d", r)
-		}
 		st.rooms[r][0] = top
-		st.rooms[r][1] = bottom
 		counts[top]++
-		counts[bottom]++
+
+		seenAmph := top != 0
+		for d := 1; d < depth; d++ {
+			cell, err := parseDay23Cell(lines[2+d][1+2*r])
+			if err != nil {
+				return day23State{}, err
+			}
+			if seenAmph && cell == 0 {
+				return day23State{}, fmt.Errorf("y2021 day23: floating amphipod in room %d", r)
+			}
+			if cell != 0 {
+				seenAmph = true
+			}
+			st.rooms[r][d] = cell
+			counts[cell]++
+		}
 	}
 
 	for a := 1; a <= 4; a++ {
-		if counts[a] != 2 {
-			return day23State{}, fmt.Errorf("y2021 day23: expected 2 amphipods of type %c, got %d", 'A'+a-1, counts[a])
+		if counts[a] != depth {
+			return day23State{}, fmt.Errorf("y2021 day23: expected %d amphipods of type %c, got %d", depth, 'A'+a-1, counts[a])
 		}
 	}
 
 	return st, nil
 }
 
-func day23Heuristic(st day23State) int {
+func parseDay23Input(input string) (day23State, error) {
+	return parseDay23State(input, 2)
+}
+
+func unfoldDay23Part2(folded day23State) (day23State, error) {
+	out := day23State{hall: folded.hall}
+	for r := 0; r < 4; r++ {
+		if folded.rooms[r][1] == 0 {
+			return day23State{}, fmt.Errorf("y2021 day23: cannot unfold empty lower room %d", r)
+		}
+		out.rooms[r] = [4]uint8{
+			folded.rooms[r][0],
+			day23Part2Insert[r][0],
+			day23Part2Insert[r][1],
+			folded.rooms[r][1],
+		}
+	}
+	return out, nil
+}
+
+func day23Heuristic(st day23State, depth int) int {
 	h := 0
 
 	for r := 0; r < 4; r++ {
 		want := uint8(r + 1)
-		settledFrom := 2
-		for d := 1; d >= 0; d-- {
+		settledFrom := depth
+		for d := depth - 1; d >= 0; d-- {
 			if st.rooms[r][d] == want {
 				settledFrom = d
 			} else {
@@ -221,13 +270,13 @@ func day23HallwayPathClear(hall [11]uint8, from, to int) bool {
 	return true
 }
 
-func day23RoomTargetDepth(room [2]uint8, amph uint8) int {
-	for d := 0; d < 2; d++ {
+func day23RoomTargetDepth(room [4]uint8, amph uint8, depth int) int {
+	for d := 0; d < depth; d++ {
 		if room[d] != 0 && room[d] != amph {
 			return -1
 		}
 	}
-	for d := 1; d >= 0; d-- {
+	for d := depth - 1; d >= 0; d-- {
 		if room[d] == 0 {
 			return d
 		}
@@ -235,9 +284,9 @@ func day23RoomTargetDepth(room [2]uint8, amph uint8) int {
 	return -1
 }
 
-func day23RoomHasForeign(room [2]uint8, roomIdx int) bool {
+func day23RoomHasForeign(room [4]uint8, roomIdx, depth int) bool {
 	want := uint8(roomIdx + 1)
-	for d := 0; d < 2; d++ {
+	for d := 0; d < depth; d++ {
 		if room[d] != 0 && room[d] != want {
 			return true
 		}
@@ -245,13 +294,23 @@ func day23RoomHasForeign(room [2]uint8, roomIdx int) bool {
 	return false
 }
 
-func solveDay23MinEnergy(ctx context.Context, start day23State) (int, error) {
+func day23TopAmphipod(room [4]uint8, depth int) (int, uint8) {
+	for d := 0; d < depth; d++ {
+		if room[d] != 0 {
+			return d, room[d]
+		}
+	}
+	return -1, 0
+}
+
+func solveDay23MinEnergy(ctx context.Context, start day23State, depth int) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 
+	goal := day23GoalState(depth)
 	dist := map[day23State]int{start: 0}
-	pq := &day23MinHeap{{state: start, g: 0, f: day23Heuristic(start)}}
+	pq := &day23MinHeap{{state: start, g: 0, f: day23Heuristic(start, depth)}}
 	heap.Init(pq)
 
 	relax := func(next day23State, newG int) {
@@ -260,7 +319,7 @@ func solveDay23MinEnergy(ctx context.Context, start day23State) (int, error) {
 			heap.Push(pq, day23HeapItem{
 				state: next,
 				g:     newG,
-				f:     newG + day23Heuristic(next),
+				f:     newG + day23Heuristic(next, depth),
 			})
 		}
 	}
@@ -278,7 +337,7 @@ func solveDay23MinEnergy(ctx context.Context, start day23State) (int, error) {
 		if cur.g > dist[cur.state] {
 			continue
 		}
-		if cur.state == day23GoalState {
+		if cur.state == goal {
 			return cur.g, nil
 		}
 
@@ -290,7 +349,7 @@ func solveDay23MinEnergy(ctx context.Context, start day23State) (int, error) {
 				continue
 			}
 			destRoom := int(a) - 1
-			targetDepth := day23RoomTargetDepth(cur.state.rooms[destRoom], a)
+			targetDepth := day23RoomTargetDepth(cur.state.rooms[destRoom], a, depth)
 			if targetDepth < 0 {
 				continue
 			}
@@ -312,15 +371,7 @@ func solveDay23MinEnergy(ctx context.Context, start day23State) (int, error) {
 
 		// Forced-home move 2: top amphipod in a non-destination room moving directly home.
 		for r := 0; r < 4; r++ {
-			srcDepth := -1
-			var a uint8
-			if cur.state.rooms[r][0] != 0 {
-				srcDepth = 0
-				a = cur.state.rooms[r][0]
-			} else if cur.state.rooms[r][1] != 0 {
-				srcDepth = 1
-				a = cur.state.rooms[r][1]
-			}
+			srcDepth, a := day23TopAmphipod(cur.state.rooms[r], depth)
 			if srcDepth < 0 {
 				continue
 			}
@@ -328,7 +379,7 @@ func solveDay23MinEnergy(ctx context.Context, start day23State) (int, error) {
 			if destRoom == r {
 				continue
 			}
-			targetDepth := day23RoomTargetDepth(cur.state.rooms[destRoom], a)
+			targetDepth := day23RoomTargetDepth(cur.state.rooms[destRoom], a, depth)
 			if targetDepth < 0 {
 				continue
 			}
@@ -351,14 +402,12 @@ func solveDay23MinEnergy(ctx context.Context, start day23State) (int, error) {
 
 		// Room -> hallway moves for rooms still containing a foreign amphipod.
 		for r := 0; r < 4; r++ {
-			if !day23RoomHasForeign(cur.state.rooms[r], r) {
+			if !day23RoomHasForeign(cur.state.rooms[r], r, depth) {
 				continue
 			}
-			srcDepth := 0
-			a := cur.state.rooms[r][0]
-			if a == 0 {
-				srcDepth = 1
-				a = cur.state.rooms[r][1]
+			srcDepth, a := day23TopAmphipod(cur.state.rooms[r], depth)
+			if srcDepth < 0 {
+				continue
 			}
 			startHall := day23RoomHallway[r]
 
@@ -403,7 +452,26 @@ func solveDay23Part1(ctx context.Context, input string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	energy, err := solveDay23MinEnergy(ctx, start)
+	energy, err := solveDay23MinEnergy(ctx, start, 2)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Itoa(energy), nil
+}
+
+func solveDay23Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	folded, err := parseDay23Input(input)
+	if err != nil {
+		return "", err
+	}
+	start, err := unfoldDay23Part2(folded)
+	if err != nil {
+		return "", err
+	}
+	energy, err := solveDay23MinEnergy(ctx, start, 4)
 	if err != nil {
 		return "", err
 	}
