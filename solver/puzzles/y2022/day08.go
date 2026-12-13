@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2022, 8, 1, solveDay08Part1)
+	registry.Register(2022, 8, 2, solveDay08Part2)
 }
 
 func solveDay08Part1(ctx context.Context, input string) (string, error) {
@@ -51,6 +52,56 @@ func solveDay08Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(count), nil
+}
+
+func solveDay08Part2(ctx context.Context, input string) (string, error) {
+	grid, err := parseDay08Grid(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	rows := len(grid)
+	cols := len(grid[0])
+	var best int64
+
+	for r := 1; r < rows-1; r++ {
+		if r&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		for c := 1; c < cols-1; c++ {
+			if score := scenicScore(grid, rows, cols, r, c); score > best {
+				best = score
+			}
+		}
+	}
+
+	return strconv.FormatInt(best, 10), nil
+}
+
+// scenicScore computes the product of viewing distances in all four cardinal directions.
+func scenicScore(grid [][]int, rows, cols, r, c int) int64 {
+	if r == 0 || r == rows-1 || c == 0 || c == cols-1 {
+		return 0
+	}
+	return viewingDistance(grid, rows, cols, r, c, -1, 0) *
+		viewingDistance(grid, rows, cols, r, c, 1, 0) *
+		viewingDistance(grid, rows, cols, r, c, 0, -1) *
+		viewingDistance(grid, rows, cols, r, c, 0, 1)
+}
+
+// viewingDistance counts trees visible from (r, c) along (dr, dc) until an edge or blocking tree.
+func viewingDistance(grid [][]int, rows, cols, r, c, dr, dc int) int64 {
+	height := grid[r][c]
+	var dist int64
+	for nr, nc := r+dr, c+dc; nr >= 0 && nr < rows && nc >= 0 && nc < cols; nr, nc = nr+dr, nc+dc {
+		dist++
+		if grid[nr][nc] >= height {
+			break
+		}
+	}
+	return dist
 }
 
 // markVisibleLine sweeps along a single row or column direction and marks trees taller than all predecessors.
