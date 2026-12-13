@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2022, 9, 1, solveDay09Part1)
+	registry.Register(2022, 9, 2, solveDay09Part2)
 }
 
 type day09Point struct {
@@ -22,12 +23,20 @@ type day09Move struct {
 }
 
 func solveDay09Part1(ctx context.Context, input string) (string, error) {
+	return solveDay09(ctx, input, 2)
+}
+
+func solveDay09Part2(ctx context.Context, input string) (string, error) {
+	return solveDay09(ctx, input, 10)
+}
+
+func solveDay09(ctx context.Context, input string, knotCount int) (string, error) {
 	moves, err := parseDay09Moves(ctx, input)
 	if err != nil {
 		return "", err
 	}
 
-	count, err := simulateDay09Rope(ctx, moves, 2)
+	count, err := simulateDay09Rope(ctx, moves, knotCount)
 	if err != nil {
 		return "", err
 	}
