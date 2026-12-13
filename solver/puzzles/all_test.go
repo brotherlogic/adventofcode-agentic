@@ -8002,3 +8002,23 @@ func TestAllRegisters2022Day15Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "16000004000000")
 	}
 }
+
+func TestAllRegisters2022Day16Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2022, Day: 16, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2022, 16, 1)")
+	}
+
+	input := strings.Join([]string{
+		"Valve AA has flow rate=0; tunnel leads to valve BB",
+		"Valve BB has flow rate=5; tunnel leads to valve AA",
+	}, "\n")
+
+	got, err := fn(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "140" {
+		t.Fatalf("got %q, want %q", got, "140")
+	}
+}
