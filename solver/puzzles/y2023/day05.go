@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -13,6 +14,7 @@ import (
 
 func init() {
 	registry.Register(2023, 5, 1, solveDay05Part1)
+	registry.Register(2023, 5, 2, solveDay05Part2)
 }
 
 type day05Range struct {
@@ -63,6 +65,162 @@ func solveDay05Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(minLoc, 10), nil
+}
+
+// day05Interval represents an inclusive integer range [start, end], avoiding
+// exclusive-end overflow at math.MaxInt64.
+type day05Interval struct {
+	start int64
+	end   int64
+}
+
+func solveDay05Part2(ctx context.Context, input string) (string, error) {
+	almanac, err := parseDay05Almanac(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	intervals, err := parseDay05SeedIntervals(almanac.seeds)
+	if err != nil {
+		return "", fmt.Errorf("y2023 day05: %w", err)
+	}
+
+	for _, m := range almanac.maps {
+		intervals, err = m.mapIntervals(ctx, intervals)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	if len(intervals) == 0 {
+		return "", fmt.Errorf("y2023 day05: empty seed intervals")
+	}
+
+	minLoc := intervals[0].start
+	for _, iv := range intervals[1:] {
+		if iv.start < minLoc {
+			minLoc = iv.start
+		}
+	}
+
+	return strconv.FormatInt(minLoc, 10), nil
+}
+
+func parseDay05SeedIntervals(seeds []int64) ([]day05Interval, error) {
+	if len(seeds)%2 != 0 {
+		return nil, fmt.Errorf("odd number of seed range values: %d", len(seeds))
+	}
+
+	intervals := make([]day05Interval, 0, len(seeds)/2)
+	for i := 0; i < len(seeds); i += 2 {
+		start, length := seeds[i], seeds[i+1]
+		if length <= 0 {
+			return nil, fmt.Errorf("invalid seed range length %d", length)
+		}
+		if start > math.MaxInt64-(length-1) {
+			return nil, fmt.Errorf("seed range overflow")
+		}
+		intervals = append(intervals, day05Interval{
+			start: start,
+			end:   start + (length - 1),
+		})
+	}
+
+	return coalesceDay05Intervals(intervals), nil
+}
+
+func coalesceDay05Intervals(intervals []day05Interval) []day05Interval {
+	if len(intervals) <= 1 {
+		return intervals
+	}
+
+	slices.SortFunc(intervals, func(a, b day05Interval) int {
+		if a.start != b.start {
+			if a.start < b.start {
+				return -1
+			}
+			return 1
+		}
+		if a.end < b.end {
+			return -1
+		}
+		if a.end > b.end {
+			return 1
+		}
+		return 0
+	})
+
+	merged := make([]day05Interval, 0, len(intervals))
+	cur := intervals[0]
+	for _, next := range intervals[1:] {
+		if next.start <= cur.end || (cur.end < math.MaxInt64 && next.start == cur.end+1) {
+			if next.end > cur.end {
+				cur.end = next.end
+			}
+			continue
+		}
+		merged = append(merged, cur)
+		cur = next
+	}
+	merged = append(merged, cur)
+	return merged
+}
+
+func (m day05Map) mapIntervals(ctx context.Context, intervals []day05Interval) ([]day05Interval, error) {
+	unmapped := intervals
+	mapped := make([]day05Interval, 0, len(intervals))
+
+	for _, r := range m.ranges {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		rStart := r.srcStart
+		rEnd := r.srcStart + (r.length - 1)
+		nextUnmapped := make([]day05Interval, 0, len(unmapped))
+
+		for i, iv := range unmapped {
+			if i&1023 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+
+			if iv.end < rStart || iv.start > rEnd {
+				nextUnmapped = append(nextUnmapped, iv)
+				continue
+			}
+
+			ovStart := max(iv.start, rStart)
+			ovEnd := min(iv.end, rEnd)
+
+			if iv.start < ovStart {
+				nextUnmapped = append(nextUnmapped, day05Interval{
+					start: iv.start,
+					end:   ovStart - 1,
+				})
+			}
+			if ovEnd < iv.end {
+				nextUnmapped = append(nextUnmapped, day05Interval{
+					start: ovEnd + 1,
+					end:   iv.end,
+				})
+			}
+
+			mapped = append(mapped, day05Interval{
+				start: r.dstStart + (ovStart - rStart),
+				end:   r.dstStart + (ovEnd - rStart),
+			})
+		}
+
+		unmapped = nextUnmapped
+		if len(unmapped) == 0 {
+			break
+		}
+	}
+
+	result := append(mapped, unmapped...)
+	return coalesceDay05Intervals(result), nil
 }
 
 func parseDay05Almanac(ctx context.Context, input string) (day05Almanac, error) {
