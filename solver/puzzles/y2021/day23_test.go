@@ -112,17 +112,16 @@ func (h *day23OracleHeap) Pop() any {
 	return item
 }
 
-// plainDijkstraDay23Part1 solves Day 23 Part 1 without heuristic or forced-home pruning
+// plainDijkstraDay23 solves Day 23 for a given room depth without heuristic or forced-home pruning
 // to serve as an independent reference oracle in tests.
-func plainDijkstraDay23Part1(t *testing.T, input string) string {
+func plainDijkstraDay23(t *testing.T, start day23State, depth int) int {
 	t.Helper()
-	start, err := parseDay23Input(input)
-	if err != nil {
-		t.Fatalf("parse failed: %v", err)
-	}
 
-	goal := day23State{
-		rooms: [4][2]uint8{{1, 1}, {2, 2}, {3, 3}, {4, 4}},
+	var goal day23State
+	for r := 0; r < 4; r++ {
+		for d := 0; d < depth; d++ {
+			goal.rooms[r][d] = uint8(r + 1)
+		}
 	}
 	roomHall := [4]int{2, 4, 6, 8}
 	stepCost := [5]int{0, 1, 10, 100, 1000}
@@ -161,7 +160,7 @@ func plainDijkstraDay23Part1(t *testing.T, input string) string {
 			continue
 		}
 		if cur.state == goal {
-			return strconv.Itoa(cur.cost)
+			return cur.cost
 		}
 
 		// Hallway -> destination room moves.
@@ -171,43 +170,65 @@ func plainDijkstraDay23Part1(t *testing.T, input string) string {
 				continue
 			}
 			destRoom := int(a) - 1
-			if cur.state.rooms[destRoom][0] != 0 {
+			targetDepth := -1
+			foreign := false
+			for d := 0; d < depth; d++ {
+				if cur.state.rooms[destRoom][d] != 0 && cur.state.rooms[destRoom][d] != a {
+					foreign = true
+					break
+				}
+			}
+			if foreign {
 				continue
 			}
-			if cur.state.rooms[destRoom][1] != 0 && cur.state.rooms[destRoom][1] != a {
+			for d := depth - 1; d >= 0; d-- {
+				if cur.state.rooms[destRoom][d] == 0 {
+					targetDepth = d
+					break
+				}
+			}
+			if targetDepth < 0 {
 				continue
 			}
 			destHall := roomHall[destRoom]
 			if !pathClear(cur.state.hall, h, destHall) {
 				continue
 			}
-			depth := 1
-			if cur.state.rooms[destRoom][1] == a {
-				depth = 0
-			}
 			steps := h - destHall
 			if steps < 0 {
 				steps = -steps
 			}
-			steps += depth + 1
+			steps += targetDepth + 1
 			next := cur.state
 			next.hall[h] = 0
-			next.rooms[destRoom][depth] = a
+			next.rooms[destRoom][targetDepth] = a
 			relax(next, cur.cost+steps*stepCost[a])
 		}
 
 		// Room -> hallway moves (for any room with an amphipod not yet permanently settled).
 		for r := 0; r < 4; r++ {
 			want := uint8(r + 1)
-			r0, r1 := cur.state.rooms[r][0], cur.state.rooms[r][1]
-			if (r0 == 0 && r1 == 0) || (r0 == 0 && r1 == want) || (r0 == want && r1 == want) {
+			hasForeign := false
+			for d := 0; d < depth; d++ {
+				if cur.state.rooms[r][d] != 0 && cur.state.rooms[r][d] != want {
+					hasForeign = true
+					break
+				}
+			}
+			if !hasForeign {
 				continue
 			}
-			srcDepth := 0
-			a := r0
-			if a == 0 {
-				srcDepth = 1
-				a = r1
+			srcDepth := -1
+			var a uint8
+			for d := 0; d < depth; d++ {
+				if cur.state.rooms[r][d] != 0 {
+					srcDepth = d
+					a = cur.state.rooms[r][d]
+					break
+				}
+			}
+			if srcDepth < 0 {
+				continue
 			}
 			startHall := roomHall[r]
 			for p := startHall - 1; p >= 0; p-- {
@@ -239,8 +260,17 @@ func plainDijkstraDay23Part1(t *testing.T, input string) string {
 		}
 	}
 
-	t.Fatalf("oracle found no solution for input:\n%s", input)
-	return ""
+	t.Fatalf("oracle found no solution")
+	return 0
+}
+
+func plainDijkstraDay23Part1(t *testing.T, input string) string {
+	t.Helper()
+	start, err := parseDay23Input(input)
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+	return strconv.Itoa(plainDijkstraDay23(t, start, 2))
 }
 
 func TestSolveDay23Part1MatchesPlainDijkstra(t *testing.T) {
@@ -433,16 +463,345 @@ func TestSolveDay23Part1CanceledContext(t *testing.T) {
 }
 
 func TestDay23RegistryRegistration(t *testing.T) {
-	fn, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 23, Part: 1})
-	if !ok || fn == nil {
+	fn1, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 23, Part: 1})
+	if !ok || fn1 == nil {
 		t.Fatal("expected (2021, 23, 1) to be registered")
 	}
 
-	got, err := fn(context.Background(), day23SampleInput)
+	got1, err := fn1(context.Background(), day23SampleInput)
+	if err != nil {
+		t.Fatalf("part 1 unexpected error: %v", err)
+	}
+	if got1 != "12521" {
+		t.Fatalf("part 1 got %q, want %q", got1, "12521")
+	}
+
+	fn2, ok := registry.Default().Lookup(registry.Key{Year: 2021, Day: 23, Part: 2})
+	if !ok || fn2 == nil {
+		t.Fatal("expected (2021, 23, 2) to be registered")
+	}
+
+	got2, err := fn2(context.Background(), day23SampleInput)
+	if err != nil {
+		t.Fatalf("part 2 unexpected error: %v", err)
+	}
+	if got2 != "44169" {
+		t.Fatalf("part 2 got %q, want %q", got2, "44169")
+	}
+}
+
+func TestSolveDay23Part2Sample(t *testing.T) {
+	got, err := solveDay23Part2(context.Background(), day23SampleInput)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != "12521" {
-		t.Fatalf("got %q, want %q", got, "12521")
+	if got != "44169" {
+		t.Fatalf("got %q, want %q", got, "44169")
+	}
+}
+
+func TestSolveDay23Part2IntermediateStates(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  int
+	}{
+		{
+			name: "already solved depth 4",
+			input: strings.Join([]string{
+				"#############",
+				"#...........#",
+				"###A#B#C#D###",
+				"  #A#B#C#D#",
+				"  #A#B#C#D#",
+				"  #A#B#C#D#",
+				"  #########",
+			}, "\n"),
+			want: 0,
+		},
+		{
+			name: "final single D move from hallway 10",
+			input: strings.Join([]string{
+				"#############",
+				"#..........D#",
+				"###A#B#C#.###",
+				"  #A#B#C#D#",
+				"  #A#B#C#D#",
+				"  #A#B#C#D#",
+				"  #########",
+			}, "\n"),
+			want: 3000,
+		},
+		{
+			name: "final A and D in hallway",
+			input: strings.Join([]string{
+				"#############",
+				"#.........AD#",
+				"###.#B#C#.###",
+				"  #A#B#C#D#",
+				"  #A#B#C#D#",
+				"  #A#B#C#D#",
+				"  #########",
+			}, "\n"),
+			want: 3008,
+		},
+		{
+			name: "after first D move from unfolded sample",
+			input: strings.Join([]string{
+				"#############",
+				"#..........D#",
+				"###B#C#B#.###",
+				"  #D#C#B#A#",
+				"  #D#B#A#C#",
+				"  #A#D#C#A#",
+				"  #########",
+			}, "\n"),
+			want: 41169,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			start, err := parseDay23State(tc.input, 4)
+			if err != nil {
+				t.Fatalf("parseDay23State failed: %v", err)
+			}
+			got, err := solveDay23MinEnergy(context.Background(), start, 4)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSolveDay23Part2MatchesPlainDijkstra(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{
+			name: "already organized depth 4",
+			input: strings.Join([]string{
+				"#############",
+				"#...........#",
+				"###A#B#C#D###",
+				"  #A#B#C#D#",
+				"  #A#B#C#D#",
+				"  #A#B#C#D#",
+				"  #########",
+			}, "\n"),
+		},
+		{
+			name: "near-solved with hallway amphipods",
+			input: strings.Join([]string{
+				"#############",
+				"#AA.D.....AD#",
+				"###.#B#C#.###",
+				"  #.#B#C#.#",
+				"  #.#B#C#D#",
+				"  #A#B#C#D#",
+				"  #########",
+			}, "\n"),
+		},
+		{
+			name: "small multi-room swaps",
+			input: strings.Join([]string{
+				"#############",
+				"#...........#",
+				"###B#A#D#C###",
+				"  #A#B#C#D#",
+				"  #A#B#C#D#",
+				"  #A#B#C#D#",
+				"  #########",
+			}, "\n"),
+		},
+		{
+			name: "own-type blocking foreign amphipod below in depth 4",
+			input: strings.Join([]string{
+				"#############",
+				"#...........#",
+				"###A#B#C#D###",
+				"  #B#A#C#D#",
+				"  #A#B#D#C#",
+				"  #A#B#C#D#",
+				"  #########",
+			}, "\n"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			start, err := parseDay23State(tc.input, 4)
+			if err != nil {
+				t.Fatalf("parseDay23State failed: %v", err)
+			}
+			got, err := solveDay23MinEnergy(context.Background(), start, 4)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			want := plainDijkstraDay23(t, start, 4)
+			if got != want {
+				t.Fatalf("got %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestSolveDay23Part2WhitespaceAndCRLF(t *testing.T) {
+	input := "\r\n  #############  \r\n" +
+		"\r\n  #...........#\r\n" +
+		"###B#C#B#D###  \r\n" +
+		"    #A#D#C#A#\r\n" +
+		"  #########  \r\n\r\n"
+
+	got, err := solveDay23Part2(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "44169" {
+		t.Fatalf("got %q, want %q", got, "44169")
+	}
+}
+
+func TestSolveDay23Part2InvalidInputs(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace only", input: "  \n\t\r\n  "},
+		{
+			name: "too few lines (4)",
+			input: strings.Join([]string{
+				"#############",
+				"#...........#",
+				"###B#C#B#D###",
+				"  #########",
+			}, "\n"),
+		},
+		{
+			name: "6 lines",
+			input: strings.Join([]string{
+				"#############",
+				"#...........#",
+				"###B#C#B#D###",
+				"  #A#D#C#A#",
+				"  #A#D#C#A#",
+				"  #########",
+			}, "\n"),
+		},
+		{
+			name: "7 lines (already unfolded)",
+			input: strings.Join([]string{
+				"#############",
+				"#...........#",
+				"###B#C#B#D###",
+				"  #D#C#B#A#",
+				"  #D#B#A#C#",
+				"  #A#D#C#A#",
+				"  #########",
+			}, "\n"),
+		},
+		{
+			name: "malformed top wall",
+			input: strings.Join([]string{
+				"############",
+				"#...........#",
+				"###B#C#B#D###",
+				"  #A#D#C#A#",
+				"  #########",
+			}, "\n"),
+		},
+		{
+			name: "malformed room border",
+			input: strings.Join([]string{
+				"#############",
+				"#...........#",
+				"##.B#C#B#D###",
+				"  #A#D#C#A#",
+				"  #########",
+			}, "\n"),
+		},
+		{
+			name: "malformed bottom wall",
+			input: strings.Join([]string{
+				"#############",
+				"#...........#",
+				"###B#C#B#D###",
+				"  #A#D#C#A#",
+				"  ########.",
+			}, "\n"),
+		},
+		{
+			name: "invalid character",
+			input: strings.Join([]string{
+				"#############",
+				"#...........#",
+				"###B#C#B#E###",
+				"  #A#D#C#A#",
+				"  #########",
+			}, "\n"),
+		},
+		{
+			name: "wrong amphipod counts",
+			input: strings.Join([]string{
+				"#############",
+				"#...........#",
+				"###A#C#B#D###",
+				"  #A#D#C#A#",
+				"  #########",
+			}, "\n"),
+		},
+		{
+			name: "amphipod standing on room entrance in hallway",
+			input: strings.Join([]string{
+				"#############",
+				"#..A........#",
+				"###B#C#B#D###",
+				"  #.#D#C#A#",
+				"  #########",
+			}, "\n"),
+		},
+		{
+			name: "floating amphipod in room",
+			input: strings.Join([]string{
+				"#############",
+				"#A..........#",
+				"###B#C#B#D###",
+				"  #.#D#C#A#",
+				"  #########",
+			}, "\n"),
+		},
+		{
+			name: "empty room cannot unfold without floating amphipods",
+			input: strings.Join([]string{
+				"#############",
+				"#AA.........#",
+				"###.#B#C#D###",
+				"  #.#B#C#D#",
+				"  #########",
+			}, "\n"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay23Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s input", tc.name)
+			}
+		})
+	}
+}
+
+func TestSolveDay23Part2CanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay23Part2(ctx, day23SampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want context.Canceled", err)
 	}
 }
