@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2024, 2, 1, solveDay02Part1)
+	registry.Register(2024, 2, 2, solveDay02Part2)
 }
 
 func parseDay02Reports(ctx context.Context, input string) ([][]int64, error) {
@@ -54,13 +55,23 @@ func parseDay02Reports(ctx context.Context, input string) ([][]int64, error) {
 }
 
 func isReportSafe(levels []int64) bool {
-	if len(levels) < 2 {
-		return true
-	}
+	return isReportSafeSkipping(levels, -1)
+}
 
+func isReportSafeSkipping(levels []int64, skip int) bool {
+	hasPrev := false
+	var prev int64
 	dir := 0
-	for i := 1; i < len(levels); i++ {
-		prev, curr := levels[i-1], levels[i]
+
+	for i, curr := range levels {
+		if i == skip {
+			continue
+		}
+		if !hasPrev {
+			prev = curr
+			hasPrev = true
+			continue
+		}
 		if curr == prev {
 			return false
 		}
@@ -83,12 +94,25 @@ func isReportSafe(levels []int64) bool {
 		if diff < 1 || diff > 3 {
 			return false
 		}
+		prev = curr
 	}
 
 	return true
 }
 
-func solveDay02Part1(ctx context.Context, input string) (string, error) {
+func isReportSafeWithDampener(levels []int64) bool {
+	if isReportSafeSkipping(levels, -1) {
+		return true
+	}
+	for skip := range levels {
+		if isReportSafeSkipping(levels, skip) {
+			return true
+		}
+	}
+	return false
+}
+
+func countSafeReports(ctx context.Context, input string, safeFn func([]int64) bool) (string, error) {
 	reports, err := parseDay02Reports(ctx, input)
 	if err != nil {
 		return "", err
@@ -102,10 +126,18 @@ func solveDay02Part1(ctx context.Context, input string) (string, error) {
 			}
 		}
 
-		if isReportSafe(report) {
+		if safeFn(report) {
 			safe++
 		}
 	}
 
 	return strconv.Itoa(safe), nil
+}
+
+func solveDay02Part1(ctx context.Context, input string) (string, error) {
+	return countSafeReports(ctx, input, isReportSafe)
+}
+
+func solveDay02Part2(ctx context.Context, input string) (string, error) {
+	return countSafeReports(ctx, input, isReportSafeWithDampener)
 }
