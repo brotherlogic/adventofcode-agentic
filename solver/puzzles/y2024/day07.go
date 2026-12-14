@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2024, 7, 1, solveDay07Part1)
+	registry.Register(2024, 7, 2, solveDay07Part2)
 }
 
 type day07Equation struct {
@@ -73,12 +74,35 @@ func parseDay07Input(ctx context.Context, input string) ([]day07Equation, error)
 	return eqs, nil
 }
 
-func canMakeDay07Part1(ctx context.Context, nums []uint64, target uint64) (bool, error) {
+const day07MaxPow10 uint64 = 10_000_000_000_000_000_000
+
+// day07ConcatScale returns the smallest power of 10 strictly greater than n,
+// or 0 when 10^20 overflows uint64 (n >= 10^19).
+func day07ConcatScale(n uint64) uint64 {
+	if n >= day07MaxPow10 {
+		return 0
+	}
+	scale := uint64(10)
+	for n >= scale {
+		scale *= 10
+	}
+	return scale
+}
+
+func canMakeDay07(ctx context.Context, nums []uint64, target uint64, allowConcat bool) (bool, error) {
 	if len(nums) == 0 {
 		return false, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
+	}
+
+	var scales []uint64
+	if allowConcat {
+		scales = make([]uint64, len(nums))
+		for i := 1; i < len(nums); i++ {
+			scales[i] = day07ConcatScale(nums[i])
+		}
 	}
 
 	steps := 0
@@ -107,6 +131,23 @@ func canMakeDay07Part1(ctx context.Context, nums []uint64, target uint64) (bool,
 			}
 		}
 
+		if allowConcat {
+			scale := scales[idx]
+			if scale == 0 {
+				if rem == n {
+					ok, err := dfs(idx-1, 0)
+					if err != nil || ok {
+						return ok, err
+					}
+				}
+			} else if rem%scale == n {
+				ok, err := dfs(idx-1, rem/scale)
+				if err != nil || ok {
+					return ok, err
+				}
+			}
+		}
+
 		if rem >= n {
 			return dfs(idx-1, rem-n)
 		}
@@ -117,7 +158,15 @@ func canMakeDay07Part1(ctx context.Context, nums []uint64, target uint64) (bool,
 	return dfs(len(nums)-1, target)
 }
 
-func solveDay07Part1(ctx context.Context, input string) (string, error) {
+func canMakeDay07Part1(ctx context.Context, nums []uint64, target uint64) (bool, error) {
+	return canMakeDay07(ctx, nums, target, false)
+}
+
+func canMakeDay07Part2(ctx context.Context, nums []uint64, target uint64) (bool, error) {
+	return canMakeDay07(ctx, nums, target, true)
+}
+
+func solveDay07(ctx context.Context, input string, allowConcat bool) (string, error) {
 	eqs, err := parseDay07Input(ctx, input)
 	if err != nil {
 		return "", err
@@ -131,7 +180,7 @@ func solveDay07Part1(ctx context.Context, input string) (string, error) {
 			}
 		}
 
-		ok, err := canMakeDay07Part1(ctx, eq.nums, eq.target)
+		ok, err := canMakeDay07(ctx, eq.nums, eq.target, allowConcat)
 		if err != nil {
 			return "", err
 		}
@@ -145,4 +194,12 @@ func solveDay07Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatUint(sum, 10), nil
+}
+
+func solveDay07Part1(ctx context.Context, input string) (string, error) {
+	return solveDay07(ctx, input, false)
+}
+
+func solveDay07Part2(ctx context.Context, input string) (string, error) {
+	return solveDay07(ctx, input, true)
 }
