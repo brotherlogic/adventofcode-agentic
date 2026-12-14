@@ -3,6 +3,7 @@ package y2023
 import (
 	"context"
 	"errors"
+	"math/big"
 	"strings"
 	"testing"
 )
@@ -191,5 +192,179 @@ func TestDay24Part1CanceledContext(t *testing.T) {
 
 	if _, err := solveDay24Part1(ctx, day24SampleInput); !errors.Is(err, context.Canceled) {
 		t.Fatalf("solveDay24Part1: got %v, want context.Canceled", err)
+	}
+}
+
+func TestDay24Part2Sample(t *testing.T) {
+	ctx := context.Background()
+
+	got, err := solveDay24Part2(ctx, day24SampleInput)
+	if err != nil {
+		t.Fatalf("solveDay24Part2 failed: %v", err)
+	}
+	if got != "47" {
+		t.Fatalf("got %q, want %q", got, "47")
+	}
+
+	stones, err := parseDay24Input(ctx, day24SampleInput)
+	if err != nil {
+		t.Fatalf("parseDay24Input failed: %v", err)
+	}
+	rock, err := findDay24Rock(ctx, stones)
+	if err != nil {
+		t.Fatalf("findDay24Rock failed: %v", err)
+	}
+
+	want := map[string]*big.Int{
+		"px": big.NewInt(24),
+		"py": big.NewInt(13),
+		"pz": big.NewInt(10),
+		"vx": big.NewInt(-3),
+		"vy": big.NewInt(1),
+		"vz": big.NewInt(2),
+	}
+	actual := map[string]*big.Int{
+		"px": rock.px,
+		"py": rock.py,
+		"pz": rock.pz,
+		"vx": rock.vx,
+		"vy": rock.vy,
+		"vz": rock.vz,
+	}
+	for k, w := range want {
+		if actual[k] == nil || actual[k].Cmp(w) != 0 {
+			t.Fatalf("%s: got %v, want %v", k, actual[k], w)
+		}
+	}
+
+	// Verify CRLF line endings and extra whitespace around delimiters.
+	crlfInput := strings.ReplaceAll(day24SampleInput, "\n", "\r\n")
+	crlfInput = strings.ReplaceAll(crlfInput, ",", " , ")
+	crlfInput = strings.ReplaceAll(crlfInput, "@", "  @  ")
+	gotCRLF, err := solveDay24Part2(ctx, "\r\n"+crlfInput+"\r\n")
+	if err != nil {
+		t.Fatalf("solveDay24Part2 CRLF failed: %v", err)
+	}
+	if gotCRLF != "47" {
+		t.Fatalf("CRLF got %q, want %q", gotCRLF, "47")
+	}
+}
+
+func TestDay24Part2LargeCoordinatesAndEdgeCases(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name: "large_15_digit_coordinates",
+			input: "" +
+				"-322000000000005, 439000000000010, -159000000000003 @ 10, -5, 3\n" +
+				"-280000000000005, 447500000000010, -257500000000003 @ -20, 15, 7\n" +
+				"-362900000000005, 433300000000010, -266500000000003 @ 5, 25, -11\n" +
+				"-300000000000005, 597400000000010, -415000000000003 @ -12, -13, 19\n",
+			want: "2",
+		},
+		{
+			name: "leading_duplicates_t0_and_shared_velocity",
+			input: "" +
+				"-100, -200, -300 @ 5, 10, -2\n" +
+				"-100, -200, -300 @ 5, 10, -2\n" +
+				"-100, -200, -300 @ 5, -3, 7\n" +
+				"-92, -214, -284 @ 1, 4, -1\n" +
+				"-65, -220, -280 @ -2, 1, 3\n" +
+				"-121, -179, -265 @ 8, -6, 2\n",
+			want: "-600",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay24Part2(ctx, tc.input)
+			if err != nil {
+				t.Fatalf("solveDay24Part2 failed: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDay24Part2Errors(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: "   \n\n  "},
+		{name: "missing_at", input: "1, 2, 3, 4, 5, 6"},
+		{name: "extra_at", input: "1, 2, 3 @ 4, 5, 6 @ 7"},
+		{name: "wrong_pos_count", input: "1, 2 @ 4, 5, 6"},
+		{name: "wrong_vel_count", input: "1, 2, 3 @ 4, 5"},
+		{name: "non_integer", input: "1, two, 3 @ 4, 5, 6"},
+		{
+			name: "fewer_than_three_stones",
+			input: "" +
+				"19, 13, 30 @ -2, 1, -2\n" +
+				"18, 19, 22 @ -1, -1, -2\n",
+		},
+		{
+			name: "underdetermined_identical_stones",
+			input: "" +
+				"19, 13, 30 @ -2, 1, -2\n" +
+				"19, 13, 30 @ -2, 1, -2\n" +
+				"19, 13, 30 @ -2, 1, -2\n",
+		},
+		{
+			name: "inconsistent_extra_stone",
+			input: day24SampleInput +
+				"0, 0, 0 @ 1, 1, 1\n",
+		},
+		{
+			name: "past_collision_negative_time",
+			input: "" +
+				"12, 22, 32 @ 0, 1, 2\n" +
+				"18, 28, 38 @ -1, 0, 1\n" +
+				"5, 35, 45 @ 2, -1, 0\n" +
+				"14, 18, 20 @ 3, 1, -2\n",
+		},
+		{
+			name: "non_integer_rock_trajectory",
+			input: "" +
+				"0, -1, -2 @ 1, 2, 4\n" +
+				"-4, 3, -9 @ 3, -2, 6\n" +
+				"3, -10, 5 @ -1, 4, -2\n" +
+				"-17, 0, -7 @ 5, 0, 2\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay24Part2(ctx, tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestDay24Part2CanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	stones := []day24Hailstone{
+		{px: 19, py: 13, pz: 30, vx: -2, vy: 1, vz: -2},
+		{px: 18, py: 19, pz: 22, vx: -1, vy: -1, vz: -2},
+		{px: 20, py: 25, pz: 34, vx: -2, vy: -2, vz: -4},
+	}
+	if _, err := findDay24Rock(ctx, stones); !errors.Is(err, context.Canceled) {
+		t.Fatalf("findDay24Rock: got %v, want context.Canceled", err)
+	}
+
+	if _, err := solveDay24Part2(ctx, day24SampleInput); !errors.Is(err, context.Canceled) {
+		t.Fatalf("solveDay24Part2: got %v, want context.Canceled", err)
 	}
 }
