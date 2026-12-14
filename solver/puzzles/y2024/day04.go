@@ -10,13 +10,10 @@ import (
 
 func init() {
 	registry.Register(2024, 4, 1, solveDay04Part1)
+	registry.Register(2024, 4, 2, solveDay04Part2)
 }
 
-func solveDay04Part1(ctx context.Context, input string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-
+func parseDay04Grid(input string) []string {
 	rawLines := strings.Split(input, "\n")
 	grid := make([]string, 0, len(rawLines))
 	for _, raw := range rawLines {
@@ -25,6 +22,15 @@ func solveDay04Part1(ctx context.Context, input string) (string, error) {
 			grid = append(grid, line)
 		}
 	}
+	return grid
+}
+
+func solveDay04Part1(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	grid := parseDay04Grid(input)
 
 	const target = "XMAS"
 	dirs := [8][2]int{
@@ -55,6 +61,39 @@ func solveDay04Part1(ctx context.Context, input string) (string, error) {
 				if matched {
 					count++
 				}
+			}
+		}
+	}
+
+	return strconv.FormatInt(count, 10), nil
+}
+
+func isMASDiagonal(a, b byte) bool {
+	return (a == 'M' && b == 'S') || (a == 'S' && b == 'M')
+}
+
+func solveDay04Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	grid := parseDay04Grid(input)
+
+	var count int64
+	for r := 1; r+1 < len(grid); r++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		for c := 1; c+1 < len(grid[r]); c++ {
+			if grid[r][c] != 'A' {
+				continue
+			}
+			if c+1 >= len(grid[r-1]) || c+1 >= len(grid[r+1]) {
+				continue
+			}
+			if isMASDiagonal(grid[r-1][c-1], grid[r+1][c+1]) &&
+				isMASDiagonal(grid[r-1][c+1], grid[r+1][c-1]) {
+				count++
 			}
 		}
 	}
