@@ -58,6 +58,7 @@ type hookGitHubClient struct {
 	removeLabelFn func(ctx context.Context, issueNumber int64, label string) error
 	addAssigneeFn func(ctx context.Context, issueNumber int64, assignee string) error
 	closeFn       func(ctx context.Context, issueNumber int64) error
+	listOpenFn    func(ctx context.Context) ([]*github.Issue, error)
 }
 
 func (h *hookGitHubClient) CreateIssue(ctx context.Context, req github.CreateIssueRequest) (int64, error) {
@@ -107,6 +108,13 @@ func (h *hookGitHubClient) CloseIssue(ctx context.Context, issueNumber int64) er
 		return h.closeFn(ctx, issueNumber)
 	}
 	return h.FakeClient.CloseIssue(ctx, issueNumber)
+}
+
+func (h *hookGitHubClient) ListOpenIssues(ctx context.Context) ([]*github.Issue, error) {
+	if h.listOpenFn != nil {
+		return h.listOpenFn(ctx)
+	}
+	return h.FakeClient.ListOpenIssues(ctx)
 }
 
 type hookStore struct {

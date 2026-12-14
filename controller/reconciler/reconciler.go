@@ -134,6 +134,8 @@ type Reconciler struct {
 	solutions             *pb.StoredSolutionsMap
 	dryRunAutoClaimLogged map[string]struct{}
 	needsLabelRepair      map[int64]bool
+	lastSweepAt           time.Time
+	orphanState           map[int64]orphanCleanupState
 
 	snapMu            sync.RWMutex
 	activeIssue       *pb.StoredActiveIssue
@@ -204,6 +206,7 @@ func New(deps Deps, cfg Config) *Reconciler {
 		solutions:             &pb.StoredSolutionsMap{Entries: make(map[string]*pb.VerifiedSolution)},
 		dryRunAutoClaimLogged: make(map[string]struct{}),
 		needsLabelRepair:      make(map[int64]bool),
+		orphanState:           make(map[int64]orphanCleanupState),
 		solutionsSnap:         make(map[string]SolutionSummary),
 		orphanedSnap:          make(map[string]int32),
 	}
@@ -349,19 +352,25 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) error {
 		return err
 	}
 	if sessionState != pb.SessionState_SESSION_STATE_VALID {
+		r.maybeSweepOrphansLocked(ctx, false)
 		return nil
 	}
 
+	var reconcileErr error
 	active := r.activeIssueSnapshot()
 	if active == nil {
-		_, err := r.ensureOrPostNextLocked(ctx)
-		if errors.Is(err, vault.ErrSessionExpired) || errors.Is(err, vault.ErrSessionUnconfigured) {
-			return nil
+		_, reconcileErr = r.ensureOrPostNextLocked(ctx)
+		if errors.Is(reconcileErr, vault.ErrSessionExpired) || errors.Is(reconcileErr, vault.ErrSessionUnconfigured) {
+			reconcileErr = nil
 		}
-		return err
+	} else {
+		reconcileErr = r.reconcileActiveIssueLocked(ctx, active)
 	}
 
-	return r.reconcileActiveIssueLocked(ctx, active)
+	if ctx.Err() == nil {
+		r.maybeSweepOrphansLocked(ctx, false)
+	}
+	return reconcileErr
 }
 
 // PostNextProblem ensures the next eligible puzzle has an active GitHub issue
@@ -846,8 +855,7 @@ func (r *Reconciler) reconcileActiveIssueLocked(ctx context.Context, active *pb.
 		if err := r.closeAndClearActiveLocked(ctx, active.GetIssueId()); err != nil {
 			return err
 		}
-		_, err := r.ensureOrPostNextLocked(ctx)
-		return err
+		return r.advanceAndSweepOrphansLocked(ctx)
 	}
 
 	iss, err := r.deps.GitHub.GetIssue(ctx, active.GetIssueId())
@@ -1119,8 +1127,7 @@ func (r *Reconciler) submitLiveAnswerLocked(ctx context.Context, active *pb.Stor
 		if err := r.closeAndClearActiveLocked(ctx, active.GetIssueId()); err != nil {
 			return err
 		}
-		_, err := r.ensureOrPostNextLocked(ctx)
-		return err
+		return r.advanceAndSweepOrphansLocked(ctx)
 
 	case aoc.OutcomeAlreadySolved:
 		if err := r.deps.Vault.ResyncYear(ctx, y); err != nil {
@@ -1135,8 +1142,7 @@ func (r *Reconciler) submitLiveAnswerLocked(ctx context.Context, active *pb.Stor
 		if err := r.closeAndClearActiveLocked(ctx, active.GetIssueId()); err != nil {
 			return err
 		}
-		_, err := r.ensureOrPostNextLocked(ctx)
-		return err
+		return r.advanceAndSweepOrphansLocked(ctx)
 
 	case aoc.OutcomeRateLimited:
 		wait := res.WaitDuration
@@ -1430,6 +1436,14 @@ func (r *Reconciler) closeAndClearActiveLocked(ctx context.Context, issueID int6
 	}
 	delete(r.needsLabelRepair, issueID)
 	return r.clearActiveIssueLocked(ctx)
+}
+
+func (r *Reconciler) advanceAndSweepOrphansLocked(ctx context.Context) error {
+	_, err := r.ensureOrPostNextLocked(ctx)
+	if ctx.Err() == nil {
+		r.maybeSweepOrphansLocked(ctx, true)
+	}
+	return err
 }
 
 func (r *Reconciler) updateActivePhaseLocked(ctx context.Context, active *pb.StoredActiveIssue, phase pb.ActiveIssuePhase) error {
