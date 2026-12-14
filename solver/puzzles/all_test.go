@@ -9545,3 +9545,34 @@ func TestAllRegisters2023Day20Part1(t *testing.T) {
 		t.Fatalf("sample 2 got %q, want %q", got2, "11687500")
 	}
 }
+
+func TestAllRegisters2023Day20Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2023, Day: 20, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2023, 20, 2)")
+	}
+
+	sample := "" +
+		"broadcaster -> c0_b0, c1_b0\n" +
+		"%c0_b0 -> c0_b1, c0_con\n" +
+		"%c0_b1 -> c0_b2\n" +
+		"%c0_b2 -> c0_b3\n" +
+		"%c0_b3 -> c0_con\n" +
+		"&c0_con -> c0_inv, c0_b0, c0_b1, c0_b2\n" +
+		"&c0_inv -> final\n" +
+		"%c1_b0 -> c1_b1, c1_con\n" +
+		"%c1_b1 -> c1_b2, c1_con\n" +
+		"%c1_b2 -> c1_b3, c1_con\n" +
+		"%c1_b3 -> c1_con\n" +
+		"&c1_con -> c1_inv, c1_b0\n" +
+		"&c1_inv -> final\n" +
+		"&final -> rx\n"
+
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "45" {
+		t.Fatalf("got %q, want %q", got, "45")
+	}
+}
