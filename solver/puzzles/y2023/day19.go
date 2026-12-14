@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2023, 19, 1, solveDay19Part1)
+	registry.Register(2023, 19, 2, solveDay19Part2)
 }
 
 type day19Rule struct {
@@ -123,21 +124,86 @@ func parseDay19Input(ctx context.Context, input string) (map[string]day19Workflo
 	if len(parts) == 0 {
 		return nil, nil, fmt.Errorf("y2023 day19: missing parts section")
 	}
+	if err := validateDay19Workflows(workflows); err != nil {
+		return nil, nil, err
+	}
+
+	return workflows, parts, nil
+}
+
+func parseDay19Workflows(ctx context.Context, input string) (map[string]day19Workflow, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	normalized := strings.ReplaceAll(input, "\r\n", "\n")
+	rawLines := strings.Split(normalized, "\n")
+
+	workflows := make(map[string]day19Workflow)
+	inWorkflows := false
+
+	for i, rawLine := range rawLines {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			if inWorkflows {
+				break
+			}
+			continue
+		}
+
+		if !inWorkflows {
+			if strings.HasPrefix(line, "{") {
+				return nil, fmt.Errorf("y2023 day19: missing workflows section")
+			}
+			inWorkflows = true
+		}
+
+		if strings.HasPrefix(line, "{") {
+			return nil, fmt.Errorf("y2023 day19: missing blank-line separator before parts")
+		}
+
+		name, wf, err := parseDay19WorkflowLine(line)
+		if err != nil {
+			return nil, err
+		}
+		if _, exists := workflows[name]; exists {
+			return nil, fmt.Errorf("y2023 day19: duplicate workflow %q", name)
+		}
+		workflows[name] = wf
+	}
+
+	if len(workflows) == 0 {
+		return nil, fmt.Errorf("y2023 day19: empty workflows section")
+	}
+	if err := validateDay19Workflows(workflows); err != nil {
+		return nil, err
+	}
+
+	return workflows, nil
+}
+
+func validateDay19Workflows(workflows map[string]day19Workflow) error {
 	if _, ok := workflows["in"]; !ok {
-		return nil, nil, fmt.Errorf("y2023 day19: missing %q workflow", "in")
+		return fmt.Errorf("y2023 day19: missing %q workflow", "in")
 	}
 
 	for name, wf := range workflows {
 		for _, r := range wf.rules {
 			if r.target != "A" && r.target != "R" {
 				if _, ok := workflows[r.target]; !ok {
-					return nil, nil, fmt.Errorf("y2023 day19: workflow %q references unknown target %q", name, r.target)
+					return fmt.Errorf("y2023 day19: workflow %q references unknown target %q", name, r.target)
 				}
 			}
 		}
 	}
 
-	return workflows, parts, nil
+	return nil
 }
 
 func parseDay19WorkflowLine(line string) (string, day19Workflow, error) {
@@ -304,4 +370,140 @@ func evaluateDay19Part(workflows map[string]day19Workflow, part day19Part) (bool
 			return false, fmt.Errorf("y2023 day19: no matching rule in workflow %q", curr)
 		}
 	}
+}
+
+type day19Interval struct {
+	lo, hi int64
+}
+
+type day19Range [4]day19Interval
+
+func solveDay19Part2(ctx context.Context, input string) (string, error) {
+	workflows, err := parseDay19Workflows(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	initial := day19Range{
+		{lo: 1, hi: 4000},
+		{lo: 1, hi: 4000},
+		{lo: 1, hi: 4000},
+		{lo: 1, hi: 4000},
+	}
+	visiting := make(map[string]bool, len(workflows))
+	steps := 0
+
+	total, err := countDay19Accepted(ctx, workflows, "in", initial, visiting, &steps)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(total, 10), nil
+}
+
+func day19RangeVolume(r day19Range) int64 {
+	vol := int64(1)
+	for _, iv := range r {
+		if iv.lo > iv.hi {
+			return 0
+		}
+		vol *= iv.hi - iv.lo + 1
+	}
+	return vol
+}
+
+func countDay19Accepted(
+	ctx context.Context,
+	workflows map[string]day19Workflow,
+	name string,
+	cur day19Range,
+	visiting map[string]bool,
+	steps *int,
+) (int64, error) {
+	if *steps&255 == 0 {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	*steps++
+
+	if name == "A" {
+		return day19RangeVolume(cur), nil
+	}
+	if name == "R" {
+		return 0, nil
+	}
+	if visiting[name] {
+		return 0, fmt.Errorf("y2023 day19: workflow cycle detected at %q", name)
+	}
+
+	wf, ok := workflows[name]
+	if !ok {
+		return 0, fmt.Errorf("y2023 day19: unknown workflow %q", name)
+	}
+
+	visiting[name] = true
+	defer delete(visiting, name)
+
+	var total int64
+	remaining := true
+
+	for _, r := range wf.rules {
+		if !r.hasCond {
+			n, err := countDay19Accepted(ctx, workflows, r.target, cur, visiting, steps)
+			if err != nil {
+				return 0, err
+			}
+			total += n
+			remaining = false
+			break
+		}
+
+		if r.op == '<' {
+			if cur[r.cat].lo < r.val {
+				match := cur
+				if r.val-1 < match[r.cat].hi {
+					match[r.cat].hi = r.val - 1
+				}
+				n, err := countDay19Accepted(ctx, workflows, r.target, match, visiting, steps)
+				if err != nil {
+					return 0, err
+				}
+				total += n
+			}
+			if r.val > cur[r.cat].lo {
+				cur[r.cat].lo = r.val
+			}
+			if cur[r.cat].lo > cur[r.cat].hi {
+				remaining = false
+				break
+			}
+			continue
+		}
+
+		if cur[r.cat].hi > r.val {
+			match := cur
+			if r.val+1 > match[r.cat].lo {
+				match[r.cat].lo = r.val + 1
+			}
+			n, err := countDay19Accepted(ctx, workflows, r.target, match, visiting, steps)
+			if err != nil {
+				return 0, err
+			}
+			total += n
+		}
+		if r.val < cur[r.cat].hi {
+			cur[r.cat].hi = r.val
+		}
+		if cur[r.cat].lo > cur[r.cat].hi {
+			remaining = false
+			break
+		}
+	}
+
+	if remaining {
+		return 0, fmt.Errorf("y2023 day19: no matching rule in workflow %q", name)
+	}
+
+	return total, nil
 }
