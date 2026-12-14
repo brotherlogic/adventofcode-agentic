@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2023, 18, 1, solveDay18Part1)
+	registry.Register(2023, 18, 2, solveDay18Part2)
 }
 
 type day18Step struct {
@@ -19,7 +20,15 @@ type day18Step struct {
 }
 
 func solveDay18Part1(ctx context.Context, input string) (string, error) {
-	steps, err := parseDay18Part1(ctx, input)
+	return solveDay18WithParser(ctx, input, parseDay18Part1)
+}
+
+func solveDay18Part2(ctx context.Context, input string) (string, error) {
+	return solveDay18WithParser(ctx, input, parseDay18Part2)
+}
+
+func solveDay18WithParser(ctx context.Context, input string, parser func(context.Context, string) ([]day18Step, error)) (string, error) {
+	steps, err := parser(ctx, input)
 	if err != nil {
 		return "", err
 	}
@@ -33,6 +42,68 @@ func solveDay18Part1(ctx context.Context, input string) (string, error) {
 }
 
 func parseDay18Part1(ctx context.Context, input string) ([]day18Step, error) {
+	return parseDay18Lines(ctx, input, func(fields []string, lineNum int) (day18Step, error) {
+		if len(fields[0]) != 1 {
+			return day18Step{}, fmt.Errorf("y2023 day18: invalid direction %q on line %d",
+				fields[0], lineNum)
+		}
+		dir := fields[0][0]
+		switch dir {
+		case 'U', 'D', 'L', 'R':
+		default:
+			return day18Step{}, fmt.Errorf("y2023 day18: unknown direction %q on line %d",
+				fields[0], lineNum)
+		}
+
+		dist, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || dist <= 0 {
+			return day18Step{}, fmt.Errorf("y2023 day18: invalid distance %q on line %d",
+				fields[1], lineNum)
+		}
+
+		if !isValidDay18Color(fields[2]) {
+			return day18Step{}, fmt.Errorf("y2023 day18: invalid color code %q on line %d",
+				fields[2], lineNum)
+		}
+
+		return day18Step{dir: dir, dist: dist}, nil
+	})
+}
+
+func parseDay18Part2(ctx context.Context, input string) ([]day18Step, error) {
+	return parseDay18Lines(ctx, input, func(fields []string, lineNum int) (day18Step, error) {
+		color := fields[2]
+		if !isValidDay18Color(color) {
+			return day18Step{}, fmt.Errorf("y2023 day18: invalid color code %q on line %d",
+				color, lineNum)
+		}
+
+		dist, err := strconv.ParseInt(color[2:7], 16, 64)
+		if err != nil || dist <= 0 {
+			return day18Step{}, fmt.Errorf("y2023 day18: invalid hex distance in %q on line %d",
+				color, lineNum)
+		}
+
+		var dir byte
+		switch color[7] {
+		case '0':
+			dir = 'R'
+		case '1':
+			dir = 'D'
+		case '2':
+			dir = 'L'
+		case '3':
+			dir = 'U'
+		default:
+			return day18Step{}, fmt.Errorf("y2023 day18: invalid hex direction %q in %q on line %d",
+				color[7], color, lineNum)
+		}
+
+		return day18Step{dir: dir, dist: dist}, nil
+	})
+}
+
+func parseDay18Lines(ctx context.Context, input string, parseStep func([]string, int) (day18Step, error)) ([]day18Step, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -58,30 +129,11 @@ func parseDay18Part1(ctx context.Context, input string) ([]day18Step, error) {
 				len(steps)+1, len(fields))
 		}
 
-		if len(fields[0]) != 1 {
-			return nil, fmt.Errorf("y2023 day18: invalid direction %q on line %d",
-				fields[0], len(steps)+1)
+		step, err := parseStep(fields, len(steps)+1)
+		if err != nil {
+			return nil, err
 		}
-		dir := fields[0][0]
-		switch dir {
-		case 'U', 'D', 'L', 'R':
-		default:
-			return nil, fmt.Errorf("y2023 day18: unknown direction %q on line %d",
-				fields[0], len(steps)+1)
-		}
-
-		dist, err := strconv.ParseInt(fields[1], 10, 64)
-		if err != nil || dist <= 0 {
-			return nil, fmt.Errorf("y2023 day18: invalid distance %q on line %d",
-				fields[1], len(steps)+1)
-		}
-
-		if !isValidDay18Color(fields[2]) {
-			return nil, fmt.Errorf("y2023 day18: invalid color code %q on line %d",
-				fields[2], len(steps)+1)
-		}
-
-		steps = append(steps, day18Step{dir: dir, dist: dist})
+		steps = append(steps, step)
 	}
 
 	if len(steps) == 0 {
@@ -136,7 +188,7 @@ func digLagoonAreaDay18(ctx context.Context, steps []day18Step) (int64, error) {
 			ny -= step.dist
 		}
 
-		twiceArea += x*ny - nx*y
+		twiceArea += x*(ny-y) - (nx-x)*y
 		perimeter += step.dist
 		x, y = nx, ny
 	}
@@ -149,5 +201,5 @@ func digLagoonAreaDay18(ctx context.Context, steps []day18Step) (int64, error) {
 		twiceArea = -twiceArea
 	}
 
-	return (twiceArea+perimeter)/2 + 1, nil
+	return twiceArea/2 + perimeter/2 + 1, nil
 }
