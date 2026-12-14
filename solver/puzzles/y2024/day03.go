@@ -10,6 +10,7 @@ import (
 
 func init() {
 	registry.Register(2024, 3, 1, solveDay03Part1)
+	registry.Register(2024, 3, 2, solveDay03Part2)
 }
 
 func parseDay03Digits(s string, pos int) (int64, int, bool) {
@@ -61,6 +62,63 @@ func solveDay03Part1(ctx context.Context, input string) (string, error) {
 
 		sum += x * y
 		i = pos + 1
+	}
+
+	return strconv.FormatInt(sum, 10), nil
+}
+
+func solveDay03Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	var sum int64
+	enabled := true
+	iters := 0
+	for i := 0; i < len(input); {
+		if iters&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		iters++
+
+		switch input[i] {
+		case 'd':
+			if strings.HasPrefix(input[i:], "do()") {
+				enabled = true
+				i += 4
+				continue
+			}
+			if strings.HasPrefix(input[i:], "don't()") {
+				enabled = false
+				i += 7
+				continue
+			}
+			i++
+		case 'm':
+			if enabled && strings.HasPrefix(input[i:], "mul(") {
+				afterPrefix := i + 4
+				x, pos, ok := parseDay03Digits(input, afterPrefix)
+				if !ok || pos >= len(input) || input[pos] != ',' {
+					i = afterPrefix
+					continue
+				}
+
+				y, pos, ok := parseDay03Digits(input, pos+1)
+				if !ok || pos >= len(input) || input[pos] != ')' {
+					i = afterPrefix
+					continue
+				}
+
+				sum += x * y
+				i = pos + 1
+				continue
+			}
+			i++
+		default:
+			i++
+		}
 	}
 
 	return strconv.FormatInt(sum, 10), nil
