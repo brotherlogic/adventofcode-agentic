@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2024, 5, 1, solveDay05Part1)
+	registry.Register(2024, 5, 2, solveDay05Part2)
 }
 
 func parseDay05Input(ctx context.Context, input string) (map[int]map[int]struct{}, [][]int, error) {
@@ -104,6 +105,83 @@ func solveDay05Part1(ctx context.Context, input string) (string, error) {
 		if len(update) > 0 && isDay05UpdateValid(update, rules) {
 			sum += int64(update[len(update)/2])
 		}
+	}
+
+	return strconv.FormatInt(sum, 10), nil
+}
+
+func orderDay05Update(update []int, rules map[int]map[int]struct{}) ([]int, error) {
+	n := len(update)
+	if n <= 1 {
+		out := make([]int, n)
+		copy(out, update)
+		return out, nil
+	}
+
+	adj := make([][]int, n)
+	indeg := make([]int, n)
+	for i := 0; i < n; i++ {
+		afterSet := rules[update[i]]
+		if afterSet == nil {
+			continue
+		}
+		for j := 0; j < n; j++ {
+			if i == j || update[i] == update[j] {
+				continue
+			}
+			if _, ok := afterSet[update[j]]; ok {
+				adj[i] = append(adj[i], j)
+				indeg[j]++
+			}
+		}
+	}
+
+	queue := make([]int, 0, n)
+	for i := 0; i < n; i++ {
+		if indeg[i] == 0 {
+			queue = append(queue, i)
+		}
+	}
+
+	ordered := make([]int, 0, n)
+	for head := 0; head < len(queue); head++ {
+		u := queue[head]
+		ordered = append(ordered, update[u])
+		for _, v := range adj[u] {
+			indeg[v]--
+			if indeg[v] == 0 {
+				queue = append(queue, v)
+			}
+		}
+	}
+
+	if len(ordered) != n {
+		return nil, fmt.Errorf("y2024 day05: cyclic ordering rules in update")
+	}
+	return ordered, nil
+}
+
+func solveDay05Part2(ctx context.Context, input string) (string, error) {
+	rules, updates, err := parseDay05Input(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	var sum int64
+	for i, update := range updates {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		if len(update) == 0 || isDay05UpdateValid(update, rules) {
+			continue
+		}
+		ordered, err := orderDay05Update(update, rules)
+		if err != nil {
+			return "", err
+		}
+		sum += int64(ordered[len(ordered)/2])
 	}
 
 	return strconv.FormatInt(sum, 10), nil
