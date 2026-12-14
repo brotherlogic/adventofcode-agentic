@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2024, 8, 1, solveDay08Part1)
+	registry.Register(2024, 8, 2, solveDay08Part2)
 }
 
 type day08Pos struct {
@@ -79,7 +80,20 @@ func parseDay08Input(ctx context.Context, input string) (*day08Map, error) {
 	}, nil
 }
 
-func solveDay08Part1(ctx context.Context, input string) (string, error) {
+func day08GCD(a, b int) int {
+	if a < 0 {
+		a = -a
+	}
+	if b < 0 {
+		b = -b
+	}
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+func countDay08Antinodes(ctx context.Context, input string, markPair func(a, b day08Pos, mark func(r, c int) bool)) (string, error) {
 	m, err := parseDay08Input(ctx, input)
 	if err != nil {
 		return "", err
@@ -91,15 +105,16 @@ func solveDay08Part1(ctx context.Context, input string) (string, error) {
 
 	seen := make([]bool, m.rows*m.cols)
 	count := 0
-	mark := func(r, c int) {
+	mark := func(r, c int) bool {
 		if r < 0 || r >= m.rows || c < 0 || c >= m.cols {
-			return
+			return false
 		}
 		idx := r*m.cols + c
 		if !seen[idx] {
 			seen[idx] = true
 			count++
 		}
+		return true
 	}
 
 	pairs := 0
@@ -116,12 +131,32 @@ func solveDay08Part1(ctx context.Context, input string) (string, error) {
 				}
 				pairs++
 
-				a, b := positions[i], positions[j]
-				mark(2*a.row-b.row, 2*a.col-b.col)
-				mark(2*b.row-a.row, 2*b.col-a.col)
+				markPair(positions[i], positions[j], mark)
 			}
 		}
 	}
 
 	return strconv.Itoa(count), nil
+}
+
+func solveDay08Part1(ctx context.Context, input string) (string, error) {
+	return countDay08Antinodes(ctx, input, func(a, b day08Pos, mark func(r, c int) bool) {
+		mark(2*a.row-b.row, 2*a.col-b.col)
+		mark(2*b.row-a.row, 2*b.col-a.col)
+	})
+}
+
+func solveDay08Part2(ctx context.Context, input string) (string, error) {
+	return countDay08Antinodes(ctx, input, func(a, b day08Pos, mark func(r, c int) bool) {
+		dr := b.row - a.row
+		dc := b.col - a.col
+		g := day08GCD(dr, dc)
+		sr := dr / g
+		sc := dc / g
+
+		for r, c := a.row, a.col; mark(r, c); r, c = r+sr, c+sc {
+		}
+		for r, c := a.row-sr, a.col-sc; mark(r, c); r, c = r-sr, c-sc {
+		}
+	})
 }
