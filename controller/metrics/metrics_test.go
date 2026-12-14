@@ -572,13 +572,23 @@ type fakeReconcilerMetricsProvider struct {
 func (f *fakeReconcilerMetricsProvider) Set(snap ReconcilerMetricsSnapshot) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.snap = snap
+	f.snap = ReconcilerMetricsSnapshot{
+		HasActiveIssue:        snap.HasActiveIssue,
+		ActiveIssueAgeSeconds: snap.ActiveIssueAgeSeconds,
+		ActiveIssueStalled:    snap.ActiveIssueStalled,
+		OrphanedByReason:      maps.Clone(snap.OrphanedByReason),
+	}
 }
 
 func (f *fakeReconcilerMetricsProvider) ReconcilerMetricsSnapshot() ReconcilerMetricsSnapshot {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	return f.snap
+	return ReconcilerMetricsSnapshot{
+		HasActiveIssue:        f.snap.HasActiveIssue,
+		ActiveIssueAgeSeconds: f.snap.ActiveIssueAgeSeconds,
+		ActiveIssueStalled:    f.snap.ActiveIssueStalled,
+		OrphanedByReason:      maps.Clone(f.snap.OrphanedByReason),
+	}
 }
 
 func TestCollector_ActiveIssueAge_NilProviderAndInactive(t *testing.T) {
@@ -717,6 +727,237 @@ aoc_agentic_active_issue_age_seconds 0
 		t.Fatalf("Gather(fnColl) error = %v", err)
 	}
 	assertSingleGauge(t, fnFamilies, "aoc_agentic_active_issue_age_seconds", 7.25)
+}
+
+func TestCollector_ActiveIssueStalled(t *testing.T) {
+	clk := newTestClock(time.Unix(1700000000, 0).UTC())
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, clk.Now)
+
+	for _, tc := range []struct {
+		name string
+		coll *Collector
+		want float64
+	}{
+		{
+			name: "default_no_provider",
+			coll: NewCollector(tracker, "v1.0.0"),
+			want: 0,
+		},
+		{
+			name: "explicit_nil_provider",
+			coll: NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(nil)),
+			want: 0,
+		},
+		{
+			name: "inactive_ignores_stalled_true",
+			coll: NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(
+				ReconcilerMetricsProviderFunc(func() ReconcilerMetricsSnapshot {
+					return ReconcilerMetricsSnapshot{
+						HasActiveIssue:     false,
+						ActiveIssueStalled: true,
+					}
+				}),
+			)),
+			want: 0,
+		},
+		{
+			name: "active_not_stalled",
+			coll: NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(
+				ReconcilerMetricsProviderFunc(func() ReconcilerMetricsSnapshot {
+					return ReconcilerMetricsSnapshot{
+						HasActiveIssue:     true,
+						ActiveIssueStalled: false,
+					}
+				}),
+			)),
+			want: 0,
+		},
+		{
+			name: "active_and_stalled",
+			coll: NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(
+				ReconcilerMetricsProviderFunc(func() ReconcilerMetricsSnapshot {
+					return ReconcilerMetricsSnapshot{
+						HasActiveIssue:     true,
+						ActiveIssueStalled: true,
+					}
+				}),
+			)),
+			want: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			if err := reg.Register(tc.coll); err != nil {
+				t.Fatalf("Register() error = %v", err)
+			}
+			families, err := reg.Gather()
+			if err != nil {
+				t.Fatalf("Gather() error = %v", err)
+			}
+			assertSingleGauge(t, families, "aoc_agentic_active_issue_stalled", tc.want)
+		})
+	}
+
+	provider := &fakeReconcilerMetricsProvider{}
+	provider.Set(ReconcilerMetricsSnapshot{
+		HasActiveIssue:     true,
+		ActiveIssueStalled: false,
+	})
+	dynReg := prometheus.NewRegistry()
+	if err := dynReg.Register(NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(provider))); err != nil {
+		t.Fatalf("Register(dyn) error = %v", err)
+	}
+	families, err := dynReg.Gather()
+	if err != nil {
+		t.Fatalf("Gather(dyn) error = %v", err)
+	}
+	mf := findMetricFamily(t, families, "aoc_agentic_active_issue_stalled")
+	if mf == nil {
+		t.Fatalf("expected aoc_agentic_active_issue_stalled metric family")
+	}
+
+	compareStalled := func(want int) {
+		t.Helper()
+		expected := fmt.Sprintf(`
+# HELP %s %s
+# TYPE %s gauge
+aoc_agentic_active_issue_stalled %d
+`, "aoc_agentic_active_issue_stalled", mf.GetHelp(), "aoc_agentic_active_issue_stalled", want)
+		if err := testutil.GatherAndCompare(dynReg, strings.NewReader(expected), "aoc_agentic_active_issue_stalled"); err != nil {
+			t.Fatalf("GatherAndCompare(stalled=%d) error = %v", want, err)
+		}
+	}
+
+	compareStalled(0)
+	provider.Set(ReconcilerMetricsSnapshot{
+		HasActiveIssue:     true,
+		ActiveIssueStalled: true,
+	})
+	compareStalled(1)
+	provider.Set(ReconcilerMetricsSnapshot{
+		HasActiveIssue:     false,
+		ActiveIssueStalled: true,
+	})
+	compareStalled(0)
+}
+
+func TestCollector_OrphanedIssues_DeterministicOrderAndNoStaleSeries(t *testing.T) {
+	clk := newTestClock(time.Unix(1700000000, 0).UTC())
+	tracker := state.NewTracker(state.DefaultStalenessThreshold, clk.Now)
+
+	// Nil / unset provider emits no aoc_agentic_orphaned_issues_total series.
+	for _, tc := range []struct {
+		name string
+		coll *Collector
+	}{
+		{name: "no_provider", coll: NewCollector(tracker, "v1.0.0")},
+		{name: "nil_provider", coll: NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(nil))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			if err := reg.Register(tc.coll); err != nil {
+				t.Fatalf("Register() error = %v", err)
+			}
+			families, err := reg.Gather()
+			if err != nil {
+				t.Fatalf("Gather() error = %v", err)
+			}
+			if mf := findMetricFamily(t, families, "aoc_agentic_orphaned_issues_total"); mf != nil {
+				t.Fatalf("expected no aoc_agentic_orphaned_issues_total series, got %v", mf.GetMetric())
+			}
+		})
+	}
+
+	provider := &fakeReconcilerMetricsProvider{}
+	provider.Set(ReconcilerMetricsSnapshot{
+		HasActiveIssue: false,
+		OrphanedByReason: map[string]int32{
+			"untracked":      2,
+			"duplicate":      1,
+			"held":           3,
+			" solved_orphan ": 1,
+			"solved_orphan":  2,
+			"ignored_zero":   0,
+			"ignored_neg":    -4,
+			"":               1,
+			"   ":            2,
+			"unknown":        1,
+		},
+	})
+
+	collector := NewCollector(tracker, "v1.0.0", WithReconcilerMetricsProvider(provider))
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(collector); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather() error = %v", err)
+	}
+	mf := findMetricFamily(t, families, "aoc_agentic_orphaned_issues_total")
+	if mf == nil {
+		t.Fatalf("expected aoc_agentic_orphaned_issues_total metric family")
+	}
+
+	wantOrder := []struct {
+		reason string
+		count  float64
+	}{
+		{reason: "duplicate", count: 1},
+		{reason: "held", count: 3},
+		{reason: "solved_orphan", count: 3},
+		{reason: "unknown", count: 4},
+		{reason: "untracked", count: 2},
+	}
+	if len(mf.GetMetric()) != len(wantOrder) {
+		t.Fatalf("expected %d aoc_agentic_orphaned_issues_total series, got %d (%v)", len(wantOrder), len(mf.GetMetric()), mf.GetMetric())
+	}
+	for i, w := range wantOrder {
+		m := mf.GetMetric()[i]
+		if len(m.GetLabel()) != 1 || m.GetLabel()[0].GetName() != "reason" || m.GetLabel()[0].GetValue() != w.reason {
+			t.Fatalf("series[%d] labels = %v, want reason=%q", i, m.GetLabel(), w.reason)
+		}
+		if got := m.GetGauge().GetValue(); got != w.count {
+			t.Fatalf("series[%d] reason=%q value = %v, want %v", i, w.reason, got, w.count)
+		}
+	}
+
+	// Clearing some reasons removes stale series cleanly.
+	provider.Set(ReconcilerMetricsSnapshot{
+		HasActiveIssue: true,
+		OrphanedByReason: map[string]int32{
+			"held":      1,
+			"untracked": 2,
+		},
+	})
+	expectedReduced := fmt.Sprintf(`
+# HELP %s %s
+# TYPE %s gauge
+aoc_agentic_orphaned_issues_total{reason="held"} 1
+aoc_agentic_orphaned_issues_total{reason="untracked"} 2
+`, "aoc_agentic_orphaned_issues_total", mf.GetHelp(), "aoc_agentic_orphaned_issues_total")
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(expectedReduced), "aoc_agentic_orphaned_issues_total"); err != nil {
+		t.Fatalf("GatherAndCompare(reduced) error = %v", err)
+	}
+
+	// Empty and non-positive-only maps emit no series.
+	for _, zeroSnap := range []map[string]int32{
+		{},
+		{"duplicate": 0, "held": -1},
+	} {
+		provider.Set(ReconcilerMetricsSnapshot{
+			HasActiveIssue:   false,
+			OrphanedByReason: zeroSnap,
+		})
+		zeroFamilies, err := reg.Gather()
+		if err != nil {
+			t.Fatalf("Gather(zero orphan %v) error = %v", zeroSnap, err)
+		}
+		if gotMF := findMetricFamily(t, zeroFamilies, "aoc_agentic_orphaned_issues_total"); gotMF != nil {
+			t.Fatalf("expected no aoc_agentic_orphaned_issues_total series for %v, got %v", zeroSnap, gotMF.GetMetric())
+		}
+	}
 }
 
 func TestRecorder_SubmissionsAndSolveDuration(t *testing.T) {
@@ -925,6 +1166,12 @@ func TestCollectorAndRecorder_ConcurrentUse(t *testing.T) {
 					recProvider.Set(ReconcilerMetricsSnapshot{
 						HasActiveIssue:        i%2 == 0,
 						ActiveIssueAgeSeconds: float64(i + 1),
+						ActiveIssueStalled:    i%4 == 0,
+						OrphanedByReason: map[string]int32{
+							"duplicate":     int32(i % 2),
+							"solved_orphan": int32((id + i) % 3),
+							"held":          int32(i % 3),
+						},
 					})
 				case 1:
 					recorder.RecordSubmission("correct")
