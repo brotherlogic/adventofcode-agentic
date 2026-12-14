@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2024, 11, 1, solveDay11Part1)
+	registry.Register(2024, 11, 2, solveDay11Part2)
 }
 
 func parseDay11Stones(ctx context.Context, input string) ([]uint64, error) {
@@ -136,16 +137,24 @@ func countDay11Stones(ctx context.Context, stones []uint64, blinks int) (uint64,
 	return total, nil
 }
 
-func solveDay11Part1(ctx context.Context, input string) (string, error) {
+func solveDay11(ctx context.Context, input string, blinks int) (string, error) {
 	stones, err := parseDay11Stones(ctx, input)
 	if err != nil {
 		return "", err
 	}
 
-	total, err := countDay11Stones(ctx, stones, 25)
+	total, err := countDay11Stones(ctx, stones, blinks)
 	if err != nil {
 		return "", err
 	}
 
 	return strconv.FormatUint(total, 10), nil
+}
+
+func solveDay11Part1(ctx context.Context, input string) (string, error) {
+	return solveDay11(ctx, input, 25)
+}
+
+func solveDay11Part2(ctx context.Context, input string) (string, error) {
+	return solveDay11(ctx, input, 75)
 }
