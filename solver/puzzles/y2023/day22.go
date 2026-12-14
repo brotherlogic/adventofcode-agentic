@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2023, 22, 1, solveDay22Part1)
+	registry.Register(2023, 22, 2, solveDay22Part2)
 }
 
 type day22Brick struct {
@@ -29,6 +30,11 @@ type day22TopCell struct {
 	id       int
 }
 
+type day22SupportGraph struct {
+	supports       [][]int // supports[u] = deduplicated list of bricks directly resting on u
+	supporterCount []int   // supporterCount[v] = number of distinct bricks directly supporting v
+}
+
 // solveDay22Part1 settles the falling 3D sand bricks and counts how many bricks
 // can be safely disintegrated individually without causing any other brick to fall.
 func solveDay22Part1(ctx context.Context, input string) (string, error) {
@@ -43,6 +49,22 @@ func solveDay22Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(safeCount), nil
+}
+
+// solveDay22Part2 settles the falling 3D sand bricks and sums how many other bricks
+// would fall in a chain reaction when each brick is disintegrated individually.
+func solveDay22Part2(ctx context.Context, input string) (string, error) {
+	bricks, err := parseDay22Input(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	total, err := sumDay22ChainReactions(ctx, bricks)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatInt(total, 10), nil
 }
 
 func parseDay22Point(s string) (int, int, int, error) {
@@ -138,9 +160,9 @@ func parseDay22Input(ctx context.Context, input string) ([]day22Brick, error) {
 	return bricks, nil
 }
 
-func countDay22SafeBricks(ctx context.Context, bricks []day22Brick) (int, error) {
+func buildDay22SupportGraph(ctx context.Context, bricks []day22Brick) (*day22SupportGraph, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	sorted := make([]day22Brick, len(bricks))
@@ -172,13 +194,14 @@ func countDay22SafeBricks(ctx context.Context, bricks []day22Brick) (int, error)
 	for i := range seenSupporter {
 		seenSupporter[i] = -1
 	}
-	essential := make([]bool, len(sorted))
+	supports := make([][]int, len(sorted))
+	supporterCount := make([]int, len(sorted))
 
 	cellOps := 0
 	for i, b := range sorted {
 		if i&255 == 0 {
 			if err := ctx.Err(); err != nil {
-				return 0, err
+				return nil, err
 			}
 		}
 
@@ -188,7 +211,7 @@ func countDay22SafeBricks(ctx context.Context, bricks []day22Brick) (int, error)
 				cellOps++
 				if cellOps&1023 == 0 {
 					if err := ctx.Err(); err != nil {
-						return 0, err
+						return nil, err
 					}
 				}
 				cell, ok := top[day22XY{x, y}]
@@ -198,7 +221,7 @@ func countDay22SafeBricks(ctx context.Context, bricks []day22Brick) (int, error)
 				// Because bricks are processed in z1-ascending order, any earlier
 				// brick sharing (x, y) overlaps iff its initial z2 reaches b.z1.
 				if cell.initZ2 >= b.z1 {
-					return 0, fmt.Errorf("y2023 day22: overlapping bricks in snapshot")
+					return nil, fmt.Errorf("y2023 day22: overlapping bricks in snapshot")
 				}
 				if cell.settledZ > maxZ {
 					maxZ = cell.settledZ
@@ -209,17 +232,14 @@ func countDay22SafeBricks(ctx context.Context, bricks []day22Brick) (int, error)
 		newZ1 := maxZ + 1
 		newZ2 := newZ1 + (b.z2 - b.z1)
 
-		supporterCount := 0
-		soleSupporter := -1
-
 		for x := b.x1; x <= b.x2; x++ {
 			for y := b.y1; y <= b.y2; y++ {
 				xy := day22XY{x, y}
 				if maxZ > 0 {
 					if cell, ok := top[xy]; ok && cell.settledZ == maxZ && seenSupporter[cell.id] != i {
 						seenSupporter[cell.id] = i
-						supporterCount++
-						soleSupporter = cell.id
+						supporterCount[i]++
+						supports[cell.id] = append(supports[cell.id], i)
 					}
 				}
 				top[xy] = day22TopCell{
@@ -229,17 +249,77 @@ func countDay22SafeBricks(ctx context.Context, bricks []day22Brick) (int, error)
 				}
 			}
 		}
+	}
 
-		if supporterCount == 1 {
-			essential[soleSupporter] = true
-		}
+	return &day22SupportGraph{
+		supports:       supports,
+		supporterCount: supporterCount,
+	}, nil
+}
+
+func countDay22SafeBricks(ctx context.Context, bricks []day22Brick) (int, error) {
+	graph, err := buildDay22SupportGraph(ctx, bricks)
+	if err != nil {
+		return 0, err
 	}
 
 	safe := 0
-	for _, isEssential := range essential {
-		if !isEssential {
+	for u := range graph.supports {
+		essential := false
+		for _, v := range graph.supports[u] {
+			if graph.supporterCount[v] == 1 {
+				essential = true
+				break
+			}
+		}
+		if !essential {
 			safe++
 		}
 	}
 	return safe, nil
+}
+
+func sumDay22ChainReactions(ctx context.Context, bricks []day22Brick) (int64, error) {
+	graph, err := buildDay22SupportGraph(ctx, bricks)
+	if err != nil {
+		return 0, err
+	}
+
+	n := len(graph.supports)
+	remaining := make([]int, n)
+	queue := make([]int, 0, n)
+	var total int64
+
+	for start := 0; start < n; start++ {
+		if start&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+		triggersFall := false
+		for _, v := range graph.supports[start] {
+			if graph.supporterCount[v] == 1 {
+				triggersFall = true
+				break
+			}
+		}
+		if !triggersFall {
+			continue
+		}
+
+		copy(remaining, graph.supporterCount)
+		queue = append(queue[:0], start)
+		for head := 0; head < len(queue); head++ {
+			u := queue[head]
+			for _, v := range graph.supports[u] {
+				remaining[v]--
+				if remaining[v] == 0 {
+					total++
+					queue = append(queue, v)
+				}
+			}
+		}
+	}
+
+	return total, nil
 }
