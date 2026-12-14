@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2023, 17, 1, solveDay17Part1)
+	registry.Register(2023, 17, 2, solveDay17Part2)
 }
 
 type day17State struct {
@@ -70,6 +71,20 @@ func solveDay17Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	loss, err := minHeatLossDay17(ctx, grid, 1, 3)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(loss), nil
+}
+
+func solveDay17Part2(ctx context.Context, input string) (string, error) {
+	grid, err := parseDay17Grid(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	loss, err := minHeatLossDay17(ctx, grid, 4, 10)
 	if err != nil {
 		return "", err
 	}
