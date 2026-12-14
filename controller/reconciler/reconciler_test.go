@@ -3551,3 +3551,361 @@ func TestReconcilerTransientUnimplementedDuringRollout(t *testing.T) {
 		}
 	})
 }
+
+func TestOrphanSweepConfigDefaultsAndHoldLabels(t *testing.T) {
+	if DefaultOrphanSweepInterval != 5*time.Minute {
+		t.Fatalf("DefaultOrphanSweepInterval = %v, want 5m", DefaultOrphanSweepInterval)
+	}
+	if DefaultStaleIssueThreshold != time.Hour {
+		t.Fatalf("DefaultStaleIssueThreshold = %v, want 1h", DefaultStaleIssueThreshold)
+	}
+	if DefaultOrphanCloseCooldown != 15*time.Minute {
+		t.Fatalf("DefaultOrphanCloseCooldown = %v, want 15m", DefaultOrphanCloseCooldown)
+	}
+
+	wantHoldDefaults := []string{
+		"seraphine-bug-analysis",
+		"seraphine-bug",
+		"seraphine-needs-requirements",
+		"seraphine-needs-implementation-plan",
+		"seraphine-break-down-issue",
+		"seraphine-ready-to-implement",
+	}
+	gotDefaults := DefaultHoldLabels()
+	if !slices.Equal(gotDefaults, wantHoldDefaults) {
+		t.Fatalf("DefaultHoldLabels() = %v, want %v", gotDefaults, wantHoldDefaults)
+	}
+	// DefaultHoldLabels must return a fresh slice on every call.
+	gotDefaults[0] = "mutated"
+	if !slices.Equal(DefaultHoldLabels(), wantHoldDefaults) {
+		t.Fatalf("DefaultHoldLabels() mutated across calls: got %v", DefaultHoldLabels())
+	}
+
+	env := newTestEnv(t, true)
+
+	t.Run("defaults_applied_for_unset_or_non_positive", func(t *testing.T) {
+		rec := env.newReconciler(true, func(c *Config) {
+			c.OrphanSweepInterval = -1 * time.Second
+			c.StaleIssueThreshold = 0
+			c.OrphanCloseCooldown = -5 * time.Minute
+			c.HoldLabels = nil
+		})
+		if rec.cfg.OrphanSweepInterval != DefaultOrphanSweepInterval {
+			t.Fatalf("OrphanSweepInterval = %v, want %v", rec.cfg.OrphanSweepInterval, DefaultOrphanSweepInterval)
+		}
+		if rec.cfg.StaleIssueThreshold != DefaultStaleIssueThreshold {
+			t.Fatalf("StaleIssueThreshold = %v, want %v", rec.cfg.StaleIssueThreshold, DefaultStaleIssueThreshold)
+		}
+		if rec.cfg.OrphanCloseCooldown != DefaultOrphanCloseCooldown {
+			t.Fatalf("OrphanCloseCooldown = %v, want %v", rec.cfg.OrphanCloseCooldown, DefaultOrphanCloseCooldown)
+		}
+		if !slices.Equal(rec.cfg.HoldLabels, wantHoldDefaults) {
+			t.Fatalf("HoldLabels = %v, want %v", rec.cfg.HoldLabels, wantHoldDefaults)
+		}
+
+		for _, lbl := range wantHoldDefaults {
+			if !rec.hasHoldLabel([]string{lbl}) {
+				t.Fatalf("expected hasHoldLabel(%q) = true", lbl)
+			}
+			if !rec.hasHoldLabel([]string{"  " + strings.ToUpper(lbl) + "  "}) {
+				t.Fatalf("expected case-insensitive trimmed hasHoldLabel(%q) = true", lbl)
+			}
+		}
+		if !rec.hasHoldLabel([]string{DefaultStuckLabel}) {
+			t.Fatalf("expected hasHoldLabel(%q) = true", DefaultStuckLabel)
+		}
+		if !rec.hasHoldLabel([]string{"  StUcK "}) {
+			t.Fatalf("expected case-insensitive trimmed hasHoldLabel(%q) = true", "  StUcK ")
+		}
+		for _, nonHold := range []string{DefaultSolverLabel, "enhancement", "", "   "} {
+			if rec.hasHoldLabel([]string{nonHold}) {
+				t.Fatalf("expected hasHoldLabel(%q) = false", nonHold)
+			}
+		}
+		if rec.hasHoldLabel(nil) {
+			t.Fatalf("expected hasHoldLabel(nil) = false")
+		}
+		if !rec.hasHoldLabel([]string{"enhancement", "Seraphine-Ready-To-Implement"}) {
+			t.Fatalf("expected hasHoldLabel to return true when any label matches")
+		}
+	})
+
+	t.Run("explicit_positive_and_custom_hold_labels_omitting_stuck_and_immutable_after_new", func(t *testing.T) {
+		custom := []string{"  Custom-Hold ", "Needs-Triage", "  "}
+		rec := env.newReconciler(true, func(c *Config) {
+			c.OrphanSweepInterval = 2 * time.Minute
+			c.StaleIssueThreshold = 30 * time.Minute
+			c.OrphanCloseCooldown = 10 * time.Minute
+			c.StuckLabel = "  Custom-Stuck  "
+			c.HoldLabels = custom
+		})
+		// Mutate caller slice after New to ensure holdLabelSet and cfg.HoldLabels are isolated.
+		custom[0] = "other-label"
+
+		if rec.cfg.OrphanSweepInterval != 2*time.Minute {
+			t.Fatalf("OrphanSweepInterval = %v, want 2m", rec.cfg.OrphanSweepInterval)
+		}
+		if rec.cfg.StaleIssueThreshold != 30*time.Minute {
+			t.Fatalf("StaleIssueThreshold = %v, want 30m", rec.cfg.StaleIssueThreshold)
+		}
+		if rec.cfg.OrphanCloseCooldown != 10*time.Minute {
+			t.Fatalf("OrphanCloseCooldown = %v, want 10m", rec.cfg.OrphanCloseCooldown)
+		}
+		if !rec.hasHoldLabel([]string{"CUSTOM-HOLD"}) {
+			t.Fatalf("expected custom-hold to match even after caller slice mutation")
+		}
+		if rec.hasHoldLabel([]string{"other-label"}) {
+			t.Fatalf("did not expect mutated caller label to be in holdLabelSet")
+		}
+		if !rec.hasHoldLabel([]string{"needs-triage"}) {
+			t.Fatalf("expected needs-triage to match")
+		}
+		if !rec.hasHoldLabel([]string{"custom-stuck"}) {
+			t.Fatalf("expected custom StuckLabel to always be unioned into holdLabelSet")
+		}
+		for _, def := range wantHoldDefaults {
+			if rec.hasHoldLabel([]string{def}) {
+				t.Fatalf("custom HoldLabels should override defaults, unexpected match for %q", def)
+			}
+		}
+		if rec.hasHoldLabel([]string{""}) {
+			t.Fatalf("blank entries in HoldLabels must not match empty labels")
+		}
+	})
+
+	t.Run("non_nil_empty_hold_labels_overrides_defaults_but_keeps_stuck", func(t *testing.T) {
+		rec := env.newReconciler(true, func(c *Config) {
+			c.HoldLabels = []string{}
+		})
+		if rec.cfg.HoldLabels == nil || len(rec.cfg.HoldLabels) != 0 {
+			t.Fatalf("HoldLabels = %#v, want non-nil empty slice", rec.cfg.HoldLabels)
+		}
+		for _, def := range wantHoldDefaults {
+			if rec.hasHoldLabel([]string{def}) {
+				t.Fatalf("non-nil empty HoldLabels should override default %q", def)
+			}
+		}
+		if !rec.hasHoldLabel([]string{DefaultStuckLabel}) {
+			t.Fatalf("expected StuckLabel %q to remain matched when HoldLabels is empty", DefaultStuckLabel)
+		}
+		if !rec.hasHoldLabel([]string{"STUCK"}) {
+			t.Fatalf("expected case-insensitive StuckLabel match when HoldLabels is empty")
+		}
+	})
+}
+
+func TestMetricsSnapshotActiveIssueStalled(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("no_active_issue_is_not_stalled", func(t *testing.T) {
+		env := newTestEnv(t, true)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		snap := env.rec.MetricsSnapshot()
+		if snap.HasActiveIssue || snap.ActiveIssueStalled {
+			t.Fatalf("MetricsSnapshot() = %+v, want HasActiveIssue=false ActiveIssueStalled=false", snap)
+		}
+	})
+
+	t.Run("lifecycle_coding_to_waiting_for_deploy_restart_and_exit", func(t *testing.T) {
+		env := newTestEnv(t, true)
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		id := resp.GetActiveIssue().GetIssueId()
+
+		// In CODING phase, even well past StaleIssueThreshold, stalled must be false.
+		env.clock.Advance(2 * time.Hour)
+		if snap := env.rec.MetricsSnapshot(); !snap.HasActiveIssue || snap.ActiveIssueStalled {
+			t.Fatalf("MetricsSnapshot(CODING after 2h) = %+v, want HasActiveIssue=true ActiveIssueStalled=false", snap)
+		}
+
+		// Transition to WAITING_FOR_DEPLOY by removing solver label with unregistered solver.
+		if err := env.gh.RemoveLabel(ctx, id, DefaultSolverLabel); err != nil {
+			t.Fatalf("RemoveLabel() error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(waiting_for_deploy) error = %v", err)
+		}
+		st, _, _ := env.rec.Status()
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY {
+			t.Fatalf("phase = %v, want WAITING_FOR_DEPLOY", st.GetPhase())
+		}
+
+		// Below threshold (59m59s): not stalled.
+		env.clock.Advance(time.Hour - time.Second)
+		if snap := env.rec.MetricsSnapshot(); snap.ActiveIssueStalled {
+			t.Fatalf("MetricsSnapshot(59m59s) = %+v, want ActiveIssueStalled=false", snap)
+		}
+
+		// Exactly at threshold (1h): stalled.
+		env.clock.Advance(time.Second)
+		if snap := env.rec.MetricsSnapshot(); !snap.ActiveIssueStalled {
+			t.Fatalf("MetricsSnapshot(1h) = %+v, want ActiveIssueStalled=true", snap)
+		}
+
+		// Restart persistence via Hydrate on a fresh Reconciler.
+		restarted := env.newReconciler(true)
+		if err := restarted.Hydrate(ctx); err != nil {
+			t.Fatalf("restarted.Hydrate() error = %v", err)
+		}
+		if snap := restarted.MetricsSnapshot(); !snap.HasActiveIssue || !snap.ActiveIssueStalled {
+			t.Fatalf("restarted.MetricsSnapshot() = %+v, want HasActiveIssue=true ActiveIssueStalled=true", snap)
+		}
+
+		// Re-applying solver label moves phase out of WAITING_FOR_DEPLOY back to CODING -> stalled=false.
+		if err := env.gh.AddLabel(ctx, id, DefaultSolverLabel); err != nil {
+			t.Fatalf("AddLabel() error = %v", err)
+		}
+		if err := restarted.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("restarted.ReconcileOnce(back to CODING) error = %v", err)
+		}
+		if snap := restarted.MetricsSnapshot(); !snap.HasActiveIssue || snap.ActiveIssueStalled {
+			t.Fatalf("restarted.MetricsSnapshot(back to CODING) = %+v, want HasActiveIssue=true ActiveIssueStalled=false", snap)
+		}
+	})
+
+	t.Run("fallback_to_opened_at_and_missing_timestamps", func(t *testing.T) {
+		env := newTestEnv(t, true)
+		opened := env.clock.Now().Unix()
+
+		st := &pb.StoredActiveIssue{
+			IssueId:       42,
+			Puzzle:        &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+			OpenedAtUnix:  opened,
+			Phase:         pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY,
+			UpdatedAtUnix: 0,
+		}
+		raw, err := proto.Marshal(st)
+		if err != nil {
+			t.Fatalf("proto.Marshal() error = %v", err)
+		}
+		if err := env.st.Write(ctx, vault.KeyActiveIssue, raw); err != nil {
+			t.Fatalf("st.Write() error = %v", err)
+		}
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		env.clock.Advance(59 * time.Minute)
+		if snap := env.rec.MetricsSnapshot(); snap.ActiveIssueStalled {
+			t.Fatalf("MetricsSnapshot(59m fallback) = %+v, want ActiveIssueStalled=false", snap)
+		}
+		env.clock.Advance(time.Minute)
+		if snap := env.rec.MetricsSnapshot(); !snap.ActiveIssueStalled {
+			t.Fatalf("MetricsSnapshot(60m fallback) = %+v, want ActiveIssueStalled=true", snap)
+		}
+
+		// Both UpdatedAtUnix and OpenedAtUnix <= 0 must return ActiveIssueStalled=false.
+		stZero := &pb.StoredActiveIssue{
+			IssueId:       43,
+			Puzzle:        &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+			OpenedAtUnix:  0,
+			Phase:         pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY,
+			UpdatedAtUnix: 0,
+		}
+		rawZero, err := proto.Marshal(stZero)
+		if err != nil {
+			t.Fatalf("proto.Marshal() error = %v", err)
+		}
+		if err := env.st.Write(ctx, vault.KeyActiveIssue, rawZero); err != nil {
+			t.Fatalf("st.Write() error = %v", err)
+		}
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate(zero timestamps) error = %v", err)
+		}
+		if snap := env.rec.MetricsSnapshot(); !snap.HasActiveIssue || snap.ActiveIssueStalled {
+			t.Fatalf("MetricsSnapshot(both timestamps <= 0) = %+v, want HasActiveIssue=true ActiveIssueStalled=false", snap)
+		}
+	})
+}
+
+func TestMetricsSnapshotOrphanedByReasonDefensiveCopyAndRace(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, true)
+	env.seedValidCookie(t)
+	if err := env.rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+
+	env.rec.snapMu.Lock()
+	env.rec.orphanedSnap = map[string]int32{
+		"solved_orphan": 2,
+		"duplicate":     1,
+	}
+	env.rec.snapMu.Unlock()
+
+	// Without active issue, OrphanedByReason must still be populated and defensively copied.
+	snapNoActive := env.rec.MetricsSnapshot()
+	if snapNoActive.HasActiveIssue || snapNoActive.ActiveIssueStalled {
+		t.Fatalf("MetricsSnapshot(no active) = %+v, want HasActiveIssue=false ActiveIssueStalled=false", snapNoActive)
+	}
+	wantMap := map[string]int32{"solved_orphan": 2, "duplicate": 1}
+	if !reflect.DeepEqual(snapNoActive.OrphanedByReason, wantMap) {
+		t.Fatalf("OrphanedByReason(no active) = %v, want %v", snapNoActive.OrphanedByReason, wantMap)
+	}
+	snapNoActive.OrphanedByReason["solved_orphan"] = 999
+	snapNoActive.OrphanedByReason["injected"] = 42
+
+	snapVerify := env.rec.MetricsSnapshot()
+	if !reflect.DeepEqual(snapVerify.OrphanedByReason, wantMap) {
+		t.Fatalf("OrphanedByReason mutated internal snapshot: got %v, want %v", snapVerify.OrphanedByReason, wantMap)
+	}
+
+	// With active issue, OrphanedByReason must also be defensively copied.
+	if _, err := env.rec.PostNextProblem(ctx); err != nil {
+		t.Fatalf("PostNextProblem() error = %v", err)
+	}
+	snapActive := env.rec.MetricsSnapshot()
+	if !snapActive.HasActiveIssue {
+		t.Fatalf("expected HasActiveIssue=true")
+	}
+	if !reflect.DeepEqual(snapActive.OrphanedByReason, wantMap) {
+		t.Fatalf("OrphanedByReason(active) = %v, want %v", snapActive.OrphanedByReason, wantMap)
+	}
+	snapActive.OrphanedByReason["duplicate"] = 777
+	if got := env.rec.MetricsSnapshot().OrphanedByReason; !reflect.DeepEqual(got, wantMap) {
+		t.Fatalf("OrphanedByReason(active) mutated internal snapshot: got %v, want %v", got, wantMap)
+	}
+
+	// Concurrent reads and writes under -race.
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				env.rec.snapMu.Lock()
+				env.rec.orphanedSnap = map[string]int32{
+					"solved_orphan": int32((id + i) % 5),
+					"held":          int32(i % 3),
+				}
+				env.rec.snapMu.Unlock()
+			}
+		}(w)
+	}
+	for r := 0; r < 4; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				s1 := env.rec.MetricsSnapshot()
+				if s1.OrphanedByReason != nil {
+					s1.OrphanedByReason["tamper"] = 1
+				}
+				s2 := env.rec.ReconcilerMetricsSnapshot()
+				if s2.OrphanedByReason != nil {
+					s2.OrphanedByReason["tamper"] = 2
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}

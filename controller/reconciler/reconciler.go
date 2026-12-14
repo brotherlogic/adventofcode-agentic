@@ -41,9 +41,28 @@ const (
 	DefaultMaxWrongAnswerRetries = 5
 	// DefaultMaxRuntimeRetries is the default runtime/timeout retry budget per attempt cycle.
 	DefaultMaxRuntimeRetries = 3
+	// DefaultOrphanSweepInterval is the default periodic orphan issue audit sweep interval.
+	DefaultOrphanSweepInterval = 5 * time.Minute
+	// DefaultStaleIssueThreshold is the default elapsed time in WAITING_FOR_DEPLOY before flagging a stall.
+	DefaultStaleIssueThreshold = time.Hour
+	// DefaultOrphanCloseCooldown is the default in-memory suppression TTL after closing an orphan issue.
+	DefaultOrphanCloseCooldown = 15 * time.Minute
 	// AutoClaimBuildVersion is recorded in VerifiedSolution for final-day Part 2 auto-claims.
 	AutoClaimBuildVersion = "auto-claim"
 )
+
+// DefaultHoldLabels returns a fresh slice of the default workflow hold labels
+// protected from orphan auto-close.
+func DefaultHoldLabels() []string {
+	return []string{
+		"seraphine-bug-analysis",
+		"seraphine-bug",
+		"seraphine-needs-requirements",
+		"seraphine-needs-implementation-plan",
+		"seraphine-break-down-issue",
+		"seraphine-ready-to-implement",
+	}
+}
 
 var _ metrics.ReconcilerMetricsProvider = (*Reconciler)(nil)
 
@@ -67,6 +86,10 @@ type Config struct {
 	StuckLabel            string
 	MaxWrongAnswerRetries int
 	MaxRuntimeRetries     int
+	OrphanSweepInterval   time.Duration
+	StaleIssueThreshold   time.Duration
+	OrphanCloseCooldown   time.Duration
+	HoldLabels            []string
 	Now                   func() time.Time
 	Logger                *slog.Logger
 	Recorder              *metrics.Recorder
@@ -102,8 +125,9 @@ type DashboardSnapshot struct {
 // Reconciler drives the single-active-issue lifecycle, dry-run/live AoC
 // submission, crash/drift recovery, and final-day Part 2 auto-claim.
 type Reconciler struct {
-	deps Deps
-	cfg  Config
+	deps         Deps
+	cfg          Config
+	holdLabelSet map[string]struct{}
 
 	reconcileMu           sync.Mutex
 	hydrated              bool
@@ -116,6 +140,7 @@ type Reconciler struct {
 	activeRetry       activeRetrySnapshot
 	nextSubmitAllowed time.Time
 	solutionsSnap     map[string]SolutionSummary
+	orphanedSnap      map[string]int32
 }
 
 // New constructs a Reconciler with default configuration applied for unset fields.
@@ -141,6 +166,20 @@ func New(deps Deps, cfg Config) *Reconciler {
 	if cfg.MaxRuntimeRetries <= 0 {
 		cfg.MaxRuntimeRetries = DefaultMaxRuntimeRetries
 	}
+	if cfg.OrphanSweepInterval <= 0 {
+		cfg.OrphanSweepInterval = DefaultOrphanSweepInterval
+	}
+	if cfg.StaleIssueThreshold <= 0 {
+		cfg.StaleIssueThreshold = DefaultStaleIssueThreshold
+	}
+	if cfg.OrphanCloseCooldown <= 0 {
+		cfg.OrphanCloseCooldown = DefaultOrphanCloseCooldown
+	}
+	if cfg.HoldLabels == nil {
+		cfg.HoldLabels = DefaultHoldLabels()
+	} else {
+		cfg.HoldLabels = slices.Clone(cfg.HoldLabels)
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -148,14 +187,39 @@ func New(deps Deps, cfg Config) *Reconciler {
 		cfg.Logger = slog.Default()
 	}
 
+	holdLabelSet := make(map[string]struct{}, len(cfg.HoldLabels)+1)
+	for _, lbl := range cfg.HoldLabels {
+		if norm := strings.ToLower(strings.TrimSpace(lbl)); norm != "" {
+			holdLabelSet[norm] = struct{}{}
+		}
+	}
+	if norm := strings.ToLower(strings.TrimSpace(cfg.StuckLabel)); norm != "" {
+		holdLabelSet[norm] = struct{}{}
+	}
+
 	return &Reconciler{
 		deps:                  deps,
 		cfg:                   cfg,
+		holdLabelSet:          holdLabelSet,
 		solutions:             &pb.StoredSolutionsMap{Entries: make(map[string]*pb.VerifiedSolution)},
 		dryRunAutoClaimLogged: make(map[string]struct{}),
 		needsLabelRepair:      make(map[int64]bool),
 		solutionsSnap:         make(map[string]SolutionSummary),
+		orphanedSnap:          make(map[string]int32),
 	}
+}
+
+func (r *Reconciler) hasHoldLabel(labels []string) bool {
+	for _, lbl := range labels {
+		norm := strings.ToLower(strings.TrimSpace(lbl))
+		if norm == "" {
+			continue
+		}
+		if _, ok := r.holdLabelSet[norm]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Hydrate loads persisted active issue state, verified solutions, and submit
@@ -448,18 +512,42 @@ func (r *Reconciler) DashboardSnapshot() DashboardSnapshot {
 	}
 }
 
-// MetricsSnapshot returns a lock-safe active issue snapshot for Prometheus scraping.
+// MetricsSnapshot returns a lock-safe active issue and orphan audit snapshot
+// for Prometheus scraping.
 func (r *Reconciler) MetricsSnapshot() metrics.ReconcilerMetricsSnapshot {
 	r.snapMu.RLock()
 	defer r.snapMu.RUnlock()
 
-	if r.activeIssue == nil {
-		return metrics.ReconcilerMetricsSnapshot{}
+	orphaned := make(map[string]int32, len(r.orphanedSnap))
+	for reason, count := range r.orphanedSnap {
+		orphaned[reason] = count
 	}
-	age := max(r.cfg.Now().Sub(time.Unix(r.activeIssue.GetOpenedAtUnix(), 0)).Seconds(), 0)
+
+	if r.activeIssue == nil {
+		return metrics.ReconcilerMetricsSnapshot{
+			OrphanedByReason: orphaned,
+		}
+	}
+
+	now := r.cfg.Now()
+	age := max(now.Sub(time.Unix(r.activeIssue.GetOpenedAtUnix(), 0)).Seconds(), 0)
+
+	stalled := false
+	if r.activeIssue.GetPhase() == pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY {
+		sinceUnix := r.activeIssue.GetUpdatedAtUnix()
+		if sinceUnix <= 0 {
+			sinceUnix = r.activeIssue.GetOpenedAtUnix()
+		}
+		if sinceUnix > 0 && now.Sub(time.Unix(sinceUnix, 0)) >= r.cfg.StaleIssueThreshold {
+			stalled = true
+		}
+	}
+
 	return metrics.ReconcilerMetricsSnapshot{
 		HasActiveIssue:        true,
 		ActiveIssueAgeSeconds: age,
+		ActiveIssueStalled:    stalled,
+		OrphanedByReason:      orphaned,
 	}
 }
 
