@@ -51,6 +51,20 @@ func formatAlreadySolvedComment(year, day, part int32, buildVersion string) stri
 	return fmt.Sprintf("Puzzle **%d Day %d Part %d** is already solved on Advent of Code (`ALREADY_SOLVED`, build `%s`); star calendar resynced and closing issue.", year, day, part, sanitizeVersion(buildVersion))
 }
 
+func formatSolvedOrphanCloseComment(year, day, part int32) string {
+	return fmt.Sprintf(
+		"Closing orphaned issue for **%d Day %d Part %d** (`%s`): puzzle is already solved in the controller star calendar.",
+		year, day, part, OrphanReasonSolved,
+	)
+}
+
+func formatDuplicateOrphanCloseComment(year, day, part int32, canonicalIssueID int64) string {
+	return fmt.Sprintf(
+		"Closing duplicate issue for **%d Day %d Part %d** (`%s`): tracked by canonical issue #%d.",
+		year, day, part, OrphanReasonDuplicate, canonicalIssueID,
+	)
+}
+
 func formatIncorrectComment(year, day, part int32, outcome aoc.SubmitOutcome, buildVersion string, durationMs int64, cooldown time.Duration) string {
 	return fmt.Sprintf(
 		"Submission for **%d Day %d Part %d** did not pass (`%s`).\n- Build version: `%s`\n- Solve duration: `%dms`\n- Cooldown applied: `%s`\n\nLeaving issue open for manual follow-up.",

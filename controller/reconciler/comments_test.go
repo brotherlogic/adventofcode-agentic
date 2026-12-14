@@ -345,3 +345,35 @@ func TestFormatIssueBody(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatOrphanCloseComments(t *testing.T) {
+	t.Run("solved_orphan", func(t *testing.T) {
+		got := formatSolvedOrphanCloseComment(2019, 12, 2)
+		for _, want := range []string{"2019 Day 12 Part 2", OrphanReasonSolved} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("solved orphan comment missing %q:\n%s", want, got)
+			}
+		}
+		lower := strings.ToLower(got)
+		for _, forbidden := range []string{"session=", "cookie", "authorization", "token", "puzzle input", "--- day"} {
+			if strings.Contains(lower, forbidden) {
+				t.Fatalf("solved orphan comment leaked forbidden token %q:\n%s", forbidden, got)
+			}
+		}
+	})
+
+	t.Run("duplicate_orphan", func(t *testing.T) {
+		got := formatDuplicateOrphanCloseComment(2020, 3, 1, 456)
+		for _, want := range []string{"2020 Day 3 Part 1", OrphanReasonDuplicate, "#456"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("duplicate orphan comment missing %q:\n%s", want, got)
+			}
+		}
+		lower := strings.ToLower(got)
+		for _, forbidden := range []string{"session=", "cookie", "authorization", "token", "puzzle input", "--- day"} {
+			if strings.Contains(lower, forbidden) {
+				t.Fatalf("duplicate orphan comment leaked forbidden token %q:\n%s", forbidden, got)
+			}
+		}
+	})
+}
