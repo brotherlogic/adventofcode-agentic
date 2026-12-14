@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2024, 10, 1, solveDay10Part1)
+	registry.Register(2024, 10, 2, solveDay10Part2)
 }
 
 type day10Grid struct {
@@ -139,6 +140,78 @@ func solveDay10Part1(ctx context.Context, input string) (string, error) {
 					visited[right] = gen
 					queue = append(queue, right)
 				}
+			}
+		}
+	}
+
+	return strconv.FormatInt(total, 10), nil
+}
+
+func solveDay10Part2(ctx context.Context, input string) (string, error) {
+	grid, err := parseDay10Grid(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	if grid.rows == 0 || len(grid.trailheads) == 0 {
+		return "0", nil
+	}
+
+	ways := make([]int64, grid.rows*grid.cols)
+	var byHeight [10][]int
+	for idx, h := range grid.heights {
+		if h == 0 {
+			ways[idx] = 1
+		} else if h >= 1 && h <= 9 {
+			byHeight[h] = append(byHeight[h], idx)
+		}
+	}
+
+	var total int64
+	for h := int8(1); h <= 9; h++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+
+		prevHeight := h - 1
+		for i, idx := range byHeight[h] {
+			if i&1023 == 0 {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+			}
+
+			r := idx / grid.cols
+			c := idx % grid.cols
+			var sum int64
+
+			if r > 0 {
+				up := idx - grid.cols
+				if grid.heights[up] == prevHeight {
+					sum += ways[up]
+				}
+			}
+			if r+1 < grid.rows {
+				down := idx + grid.cols
+				if grid.heights[down] == prevHeight {
+					sum += ways[down]
+				}
+			}
+			if c > 0 {
+				left := idx - 1
+				if grid.heights[left] == prevHeight {
+					sum += ways[left]
+				}
+			}
+			if c+1 < grid.cols {
+				right := idx + 1
+				if grid.heights[right] == prevHeight {
+					sum += ways[right]
+				}
+			}
+
+			ways[idx] = sum
+			if h == 9 {
+				total += sum
 			}
 		}
 	}
