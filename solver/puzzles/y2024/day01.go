@@ -14,6 +14,7 @@ import (
 
 func init() {
 	registry.Register(2024, 1, 1, solveDay01Part1)
+	registry.Register(2024, 1, 2, solveDay01Part2)
 }
 
 func parseDay01Lists(ctx context.Context, input string) ([]int64, []int64, error) {
@@ -98,4 +99,51 @@ func solveDay01Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatUint(total, 10), nil
+}
+
+func solveDay01Part2(ctx context.Context, input string) (string, error) {
+	left, right, err := parseDay01Lists(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	counts := make(map[int64]int64, len(right))
+	for i, v := range right {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		counts[v]++
+	}
+
+	var total int64
+	for i, v := range left {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		c := counts[v]
+		if c == 0 {
+			continue
+		}
+
+		if (v > 0 && v > math.MaxInt64/c) || (v < 0 && v < math.MinInt64/c) {
+			return "", fmt.Errorf("y2024 day01: similarity score term overflow")
+		}
+		term := v * c
+
+		if (term > 0 && total > math.MaxInt64-term) || (term < 0 && total < math.MinInt64-term) {
+			return "", fmt.Errorf("y2024 day01: similarity score sum overflow")
+		}
+		total += term
+	}
+
+	return strconv.FormatInt(total, 10), nil
 }
