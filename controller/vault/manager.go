@@ -755,6 +755,14 @@ func (m *Manager) IsPuzzleSolved(year, day, part int32) bool {
 	return m.calendars[year].GetDayStars()[day] >= part
 }
 
+// HasHydratedCalendars reports whether pstore hydration completed and at least
+// one year's star calendar is loaded in memory (zero network or pstore I/O).
+func (m *Manager) HasHydratedCalendars() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.hydrated && len(m.calendars) > 0
+}
+
 // ParkPuzzle validates and persists a stuck entry to KeyStuck before updating
 // in-memory state.
 func (m *Manager) ParkPuzzle(ctx context.Context, entry *pb.StuckEntry) error {

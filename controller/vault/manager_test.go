@@ -32,6 +32,10 @@ type faultStore struct {
 	getKeysErr   error
 	keyReadErrs  map[string]error
 	keyWriteErrs map[string]error
+	readCalls    atomic.Int64
+	writeCalls   atomic.Int64
+	deleteCalls  atomic.Int64
+	getKeysCalls atomic.Int64
 }
 
 func newFaultStore() *faultStore {
@@ -81,6 +85,7 @@ func (s *faultStore) setKeyWriteErr(key string, err error) {
 }
 
 func (s *faultStore) Read(ctx context.Context, key string) ([]byte, error) {
+	s.readCalls.Add(1)
 	s.mu.Lock()
 	err := s.readErr
 	if kerr, ok := s.keyReadErrs[key]; ok {
@@ -94,6 +99,7 @@ func (s *faultStore) Read(ctx context.Context, key string) ([]byte, error) {
 }
 
 func (s *faultStore) Write(ctx context.Context, key string, val []byte) error {
+	s.writeCalls.Add(1)
 	s.mu.Lock()
 	err := s.writeErr
 	if kerr, ok := s.keyWriteErrs[key]; ok {
@@ -106,7 +112,13 @@ func (s *faultStore) Write(ctx context.Context, key string, val []byte) error {
 	return s.MemoryStore.Write(ctx, key, val)
 }
 
+func (s *faultStore) Delete(ctx context.Context, key string) error {
+	s.deleteCalls.Add(1)
+	return s.MemoryStore.Delete(ctx, key)
+}
+
 func (s *faultStore) GetKeys(ctx context.Context, prefix string) ([]string, error) {
+	s.getKeysCalls.Add(1)
 	s.mu.Lock()
 	err := s.getKeysErr
 	s.mu.Unlock()
@@ -114,6 +126,10 @@ func (s *faultStore) GetKeys(ctx context.Context, prefix string) ([]string, erro
 		return nil, err
 	}
 	return s.MemoryStore.GetKeys(ctx, prefix)
+}
+
+func (s *faultStore) totalCalls() int64 {
+	return s.readCalls.Load() + s.writeCalls.Load() + s.deleteCalls.Load() + s.getKeysCalls.Load()
 }
 
 type faultGitHub struct {
@@ -2146,4 +2162,137 @@ func TestManagerDashboardSnapshotConcurrentSafety(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestManagerHasHydratedCalendars(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+
+	totalAoCCalls := func(c *hookAoCClient) int {
+		return c.EventsCalls() + c.StarsCalls() + c.SpecCalls() + c.InputCalls()
+	}
+
+	// 1. Pre-hydration: returns false even when calendars exist in pstore, with zero I/O.
+	seededStore := newFaultStore()
+	seededAoC := newHookAoCClient()
+	seededGH := newFaultGitHub()
+	calBytes, err := proto.Marshal(&pb.StoredStarCalendar{
+		Year:           2015,
+		DayStars:       map[int32]int32{1: 1},
+		TotalStars:     1,
+		LastSyncedUnix: now.Unix(),
+	})
+	if err != nil {
+		t.Fatalf("proto.Marshal calendar: %v", err)
+	}
+	if err := seededStore.Write(ctx, KeyCalendar(2015), calBytes); err != nil {
+		t.Fatalf("seed calendar in pstore: %v", err)
+	}
+
+	seededMgr := NewManager(seededStore, seededAoC, seededGH, func() time.Time { return now })
+	storeBefore := seededStore.totalCalls()
+	aocBefore := totalAoCCalls(seededAoC)
+	if seededMgr.HasHydratedCalendars() {
+		t.Errorf("pre-hydration HasHydratedCalendars() = true, want false")
+	}
+	if seededStore.totalCalls() != storeBefore {
+		t.Errorf("pre-hydration HasHydratedCalendars() made %d store calls, want 0", seededStore.totalCalls()-storeBefore)
+	}
+	if totalAoCCalls(seededAoC) != aocBefore {
+		t.Errorf("pre-hydration HasHydratedCalendars() made %d AoC calls, want 0", totalAoCCalls(seededAoC)-aocBefore)
+	}
+
+	// 2. Post-hydration with zero calendars stored: returns false with zero I/O.
+	emptyStore := newFaultStore()
+	emptyAoC := newHookAoCClient()
+	emptyMgr := NewManager(emptyStore, emptyAoC, newFaultGitHub(), func() time.Time { return now })
+	if err := emptyMgr.Hydrate(ctx); err != nil {
+		t.Fatalf("emptyMgr.Hydrate: %v", err)
+	}
+	storeBefore = emptyStore.totalCalls()
+	aocBefore = totalAoCCalls(emptyAoC)
+	if emptyMgr.HasHydratedCalendars() {
+		t.Errorf("post-hydration empty store HasHydratedCalendars() = true, want false")
+	}
+	if emptyStore.totalCalls() != storeBefore {
+		t.Errorf("post-hydration empty HasHydratedCalendars() made %d store calls, want 0", emptyStore.totalCalls()-storeBefore)
+	}
+	if totalAoCCalls(emptyAoC) != aocBefore {
+		t.Errorf("post-hydration empty HasHydratedCalendars() made %d AoC calls, want 0", totalAoCCalls(emptyAoC)-aocBefore)
+	}
+
+	// 3. Post-hydration with at least one persisted calendar: returns true with zero I/O.
+	if err := seededMgr.Hydrate(ctx); err != nil {
+		t.Fatalf("seededMgr.Hydrate: %v", err)
+	}
+	storeBefore = seededStore.totalCalls()
+	aocBefore = totalAoCCalls(seededAoC)
+	if !seededMgr.HasHydratedCalendars() {
+		t.Errorf("post-hydration seeded HasHydratedCalendars() = false, want true")
+	}
+	if seededStore.totalCalls() != storeBefore {
+		t.Errorf("post-hydration seeded HasHydratedCalendars() made %d store calls, want 0", seededStore.totalCalls()-storeBefore)
+	}
+	if totalAoCCalls(seededAoC) != aocBefore {
+		t.Errorf("post-hydration seeded HasHydratedCalendars() made %d AoC calls, want 0", totalAoCCalls(seededAoC)-aocBefore)
+	}
+
+	// 4. After syncing calendars via SetCookie: returns true with zero I/O.
+	syncStore, syncAoC, _, syncMgr := newConfiguredTestSetup(t, now)
+	if syncMgr.HasHydratedCalendars() {
+		t.Errorf("initial syncMgr.HasHydratedCalendars() = true, want false")
+	}
+	if _, err := syncMgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("syncMgr.SetCookie: %v", err)
+	}
+	storeBefore = syncStore.totalCalls()
+	aocBefore = totalAoCCalls(syncAoC)
+	if !syncMgr.HasHydratedCalendars() {
+		t.Errorf("post-SetCookie HasHydratedCalendars() = false, want true")
+	}
+	if syncStore.totalCalls() != storeBefore {
+		t.Errorf("post-SetCookie HasHydratedCalendars() made %d store calls, want 0", syncStore.totalCalls()-storeBefore)
+	}
+	if totalAoCCalls(syncAoC) != aocBefore {
+		t.Errorf("post-SetCookie HasHydratedCalendars() made %d AoC calls, want 0", totalAoCCalls(syncAoC)-aocBefore)
+	}
+}
+
+func TestManagerHasHydratedCalendarsConcurrentSafety(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	_, _, _, mgr := newConfiguredTestSetup(t, now)
+
+	var wg sync.WaitGroup
+	for g := range 6 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			day := int32((worker % 5) + 1)
+			for i := range 20 {
+				if i%4 == 0 {
+					_ = mgr.Hydrate(ctx)
+				}
+				if i%5 == 0 {
+					_, _ = mgr.SetCookie(ctx, testValidToken)
+				}
+				_ = mgr.RecordSolvedStar(ctx, 2015, day, 1)
+			}
+		}(g)
+	}
+
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				_ = mgr.HasHydratedCalendars()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if !mgr.HasHydratedCalendars() {
+		t.Errorf("final HasHydratedCalendars() = false, want true")
+	}
 }
