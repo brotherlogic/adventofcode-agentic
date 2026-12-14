@@ -212,3 +212,204 @@ func TestDay11Part1ContextCancelled(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+type day11MemoKey struct {
+	stone  uint64
+	blinks int
+}
+
+func memoCountDay11Stone(stone uint64, blinks int, memo map[day11MemoKey]uint64) uint64 {
+	if blinks == 0 {
+		return 1
+	}
+	key := day11MemoKey{stone: stone, blinks: blinks}
+	if v, ok := memo[key]; ok {
+		return v
+	}
+
+	var res uint64
+	if stone == 0 {
+		res = memoCountDay11Stone(1, blinks-1, memo)
+	} else {
+		s := strconv.FormatUint(stone, 10)
+		if len(s)%2 == 0 {
+			mid := len(s) / 2
+			left, err := strconv.ParseUint(s[:mid], 10, 64)
+			if err != nil {
+				panic(err)
+			}
+			right, err := strconv.ParseUint(s[mid:], 10, 64)
+			if err != nil {
+				panic(err)
+			}
+			res = memoCountDay11Stone(left, blinks-1, memo) + memoCountDay11Stone(right, blinks-1, memo)
+		} else {
+			res = memoCountDay11Stone(stone*2024, blinks-1, memo)
+		}
+	}
+
+	memo[key] = res
+	return res
+}
+
+func memoCountDay11Stones(stones []uint64, blinks int) uint64 {
+	memo := make(map[day11MemoKey]uint64)
+	var total uint64
+	for _, s := range stones {
+		total += memoCountDay11Stone(s, blinks, memo)
+	}
+	return total
+}
+
+func TestDay11Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2024, Day: 11, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2024, 11, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay11Part2MemoCrossCheck(t *testing.T) {
+	inputs := [][]uint64{
+		{125, 17},
+		{0},
+		{1},
+		{0, 1, 10, 99, 999},
+		{100000, 253000, 9},
+	}
+	blinkCounts := []int{0, 1, 6, 25, 50, 75}
+
+	for _, stones := range inputs {
+		for _, blinks := range blinkCounts {
+			want := memoCountDay11Stones(stones, blinks)
+			got, err := countDay11Stones(context.Background(), stones, blinks)
+			if err != nil {
+				t.Fatalf("countDay11Stones(%v, %d) unexpected error: %v", stones, blinks, err)
+			}
+			if got != want {
+				t.Fatalf("countDay11Stones(%v, %d) = %d, want %d", stones, blinks, got, want)
+			}
+		}
+	}
+}
+
+func TestDay11Part2Examples(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2024, Day: 11, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2024, 11, 2) to be registered")
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "spec_example",
+			input: "125 17",
+			want:  "65601038650482",
+		},
+		{
+			name:  "whitespace_and_newlines",
+			input: "  125\r\n\t17  \n",
+			want:  "65601038650482",
+		},
+		{
+			name:  "duplicate_stones",
+			input: "125 17 125 17",
+			want:  "131202077300964",
+		},
+		{
+			name:  "zero_stone",
+			input: "0",
+			want:  "22938365706844",
+		},
+		{
+			name:  "empty_input",
+			input: "",
+			want:  "0",
+		},
+		{
+			name:  "whitespace_only",
+			input: "  \t\r\n ",
+			want:  "0",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := fn(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("linearity_of_stones", func(t *testing.T) {
+		c125, err := countDay11Stones(context.Background(), []uint64{125}, 75)
+		if err != nil {
+			t.Fatalf("countDay11Stones(125) error: %v", err)
+		}
+		c17, err := countDay11Stones(context.Background(), []uint64{17}, 75)
+		if err != nil {
+			t.Fatalf("countDay11Stones(17) error: %v", err)
+		}
+		if c125 != 22840618691206 || c17 != 42760419959276 || c125+c17 != 65601038650482 {
+			t.Fatalf("got %d + %d = %d, want 22840618691206 + 42760419959276 = 65601038650482", c125, c17, c125+c17)
+		}
+	})
+}
+
+func TestDay11Part2InvalidInput(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "negative_number",
+			input: "-1",
+		},
+		{
+			name:  "plus_sign",
+			input: "+1",
+		},
+		{
+			name:  "alpha_token",
+			input: "125 abc",
+		},
+		{
+			name:  "decimal_number",
+			input: "12.5",
+		},
+		{
+			name:  "uint64_overflow",
+			input: "999999999999999999999999999999",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay11Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestDay11Part2ContextCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay11Part2(ctx, "125 17")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
