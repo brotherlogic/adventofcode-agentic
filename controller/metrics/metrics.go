@@ -36,10 +36,12 @@ func (f AoCMetricsProviderFunc) AoCMetricsSnapshot() AoCMetricsSnapshot {
 	return f()
 }
 
-// ReconcilerMetricsSnapshot captures active puzzle issue state exported by Collector.
+// ReconcilerMetricsSnapshot captures active puzzle issue and orphan audit state exported by Collector.
 type ReconcilerMetricsSnapshot struct {
 	HasActiveIssue        bool
 	ActiveIssueAgeSeconds float64
+	ActiveIssueStalled    bool
+	OrphanedByReason      map[string]int32
 }
 
 // ReconcilerMetricsProvider supplies a lock-safe ReconcilerMetricsSnapshot during Prometheus scrapes.
@@ -74,8 +76,9 @@ func WithReconcilerMetricsProvider(p ReconcilerMetricsProvider) Option {
 
 // Collector implements prometheus.Collector to export live solver health,
 // heartbeat recency, capability count, AoC session validity, per-year stars,
-// parked (stuck) puzzles by reason, active issue age, and active build_version
-// metrics without retaining stale label series.
+// parked (stuck) puzzles by reason, active issue age and stall status,
+// orphaned puzzle issues by reason, and active build_version metrics without
+// retaining stale label series.
 type Collector struct {
 	tracker            *state.Tracker
 	aocProvider        AoCMetricsProvider
@@ -93,6 +96,8 @@ type Collector struct {
 	starsTotalDesc          *prometheus.Desc
 	puzzlesStuckDesc        *prometheus.Desc
 	activeIssueAgeDesc      *prometheus.Desc
+	activeIssueStalledDesc  *prometheus.Desc
+	orphanedIssuesDesc      *prometheus.Desc
 }
 
 // NewCollector builds a Collector backed by tracker and controllerVersion.
@@ -161,6 +166,16 @@ func NewCollector(tracker *state.Tracker, controllerVersion string, opts ...Opti
 			"Seconds elapsed since the currently active puzzle GitHub issue was opened (0 when no active issue).",
 			nil, nil,
 		),
+		activeIssueStalledDesc: prometheus.NewDesc(
+			"aoc_agentic_active_issue_stalled",
+			"Whether the currently active puzzle GitHub issue is stalled waiting for deploy (1=stalled, 0=not stalled or no active issue).",
+			nil, nil,
+		),
+		orphanedIssuesDesc: prometheus.NewDesc(
+			"aoc_agentic_orphaned_issues_total",
+			"Number of currently detected orphaned puzzle GitHub issues partitioned by reason.",
+			[]string{"reason"}, nil,
+		),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -183,6 +198,8 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.starsTotalDesc
 	ch <- c.puzzlesStuckDesc
 	ch <- c.activeIssueAgeDesc
+	ch <- c.activeIssueStalledDesc
+	ch <- c.orphanedIssuesDesc
 }
 
 // Collect reads atomic snapshots from the tracker and AoC provider and emits
@@ -272,47 +289,64 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		}
 	}
 
-	if len(aocSnap.StuckByReason) > 0 {
-		stuckByReason := make(map[string]int32, len(aocSnap.StuckByReason))
-		for rawReason, count := range aocSnap.StuckByReason {
-			if count <= 0 {
-				continue
-			}
-			reason := strings.TrimSpace(rawReason)
-			if reason == "" {
-				reason = "unknown"
-			}
-			stuckByReason[reason] += count
-		}
-		if len(stuckByReason) > 0 {
-			reasons := make([]string, 0, len(stuckByReason))
-			for reason := range stuckByReason {
-				reasons = append(reasons, reason)
-			}
-			slices.Sort(reasons)
-			for _, reason := range reasons {
-				ch <- prometheus.MustNewConstMetric(
-					c.puzzlesStuckDesc,
-					prometheus.GaugeValue,
-					float64(stuckByReason[reason]),
-					reason,
-				)
-			}
-		}
+	emitCountByReason(ch, c.puzzlesStuckDesc, aocSnap.StuckByReason)
+
+	var recSnap ReconcilerMetricsSnapshot
+	if c.reconcilerProvider != nil {
+		recSnap = c.reconcilerProvider.ReconcilerMetricsSnapshot()
 	}
 
 	var activeIssueAge float64
-	if c.reconcilerProvider != nil {
-		recSnap := c.reconcilerProvider.ReconcilerMetricsSnapshot()
-		if recSnap.HasActiveIssue && !math.IsNaN(recSnap.ActiveIssueAgeSeconds) && !math.IsInf(recSnap.ActiveIssueAgeSeconds, 0) && recSnap.ActiveIssueAgeSeconds > 0 {
-			activeIssueAge = recSnap.ActiveIssueAgeSeconds
-		}
+	if recSnap.HasActiveIssue && !math.IsNaN(recSnap.ActiveIssueAgeSeconds) && !math.IsInf(recSnap.ActiveIssueAgeSeconds, 0) && recSnap.ActiveIssueAgeSeconds > 0 {
+		activeIssueAge = recSnap.ActiveIssueAgeSeconds
 	}
 	ch <- prometheus.MustNewConstMetric(
 		c.activeIssueAgeDesc,
 		prometheus.GaugeValue,
 		activeIssueAge,
 	)
+
+	activeIssueStalled := recSnap.HasActiveIssue && recSnap.ActiveIssueStalled
+	ch <- prometheus.MustNewConstMetric(
+		c.activeIssueStalledDesc,
+		prometheus.GaugeValue,
+		boolToFloat(activeIssueStalled),
+	)
+
+	emitCountByReason(ch, c.orphanedIssuesDesc, recSnap.OrphanedByReason)
+}
+
+func emitCountByReason(ch chan<- prometheus.Metric, desc *prometheus.Desc, raw map[string]int32) {
+	if len(raw) == 0 {
+		return
+	}
+	byReason := make(map[string]int32, len(raw))
+	for rawReason, count := range raw {
+		if count <= 0 {
+			continue
+		}
+		reason := strings.TrimSpace(rawReason)
+		if reason == "" {
+			reason = "unknown"
+		}
+		byReason[reason] += count
+	}
+	if len(byReason) == 0 {
+		return
+	}
+	reasons := make([]string, 0, len(byReason))
+	for reason := range byReason {
+		reasons = append(reasons, reason)
+	}
+	slices.Sort(reasons)
+	for _, reason := range reasons {
+		ch <- prometheus.MustNewConstMetric(
+			desc,
+			prometheus.GaugeValue,
+			float64(byReason[reason]),
+			reason,
+		)
+	}
 }
 
 func boolToFloat(b bool) float64 {
