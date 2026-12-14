@@ -3,6 +3,7 @@ package y2023
 import (
 	"context"
 	"fmt"
+	"math/bits"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2023, 23, 1, solveDay23Part1)
+	registry.Register(2023, 23, 2, solveDay23Part2)
 }
 
 type day23Grid struct {
@@ -36,12 +38,34 @@ func solveDay23Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	adj, startNode, endNode, err := buildDay23Graph(ctx, g)
+	adj, startNode, endNode, err := buildDay23Graph(ctx, g, false)
 	if err != nil {
 		return "", err
 	}
 
 	longest, err := findDay23LongestPath(ctx, adj, startNode, endNode)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(longest), nil
+}
+
+// solveDay23Part2 parses the trail map and returns the length (in steps) of the
+// longest simple hike from the top-row path tile to the bottom-row path tile
+// when all slopes are treated as normal bidirectional paths.
+func solveDay23Part2(ctx context.Context, input string) (string, error) {
+	g, err := parseDay23Input(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	adj, startNode, endNode, err := buildDay23Graph(ctx, g, true)
+	if err != nil {
+		return "", err
+	}
+
+	longest, err := findDay23UndirectedLongestPath(ctx, adj, startNode, endNode)
 	if err != nil {
 		return "", err
 	}
@@ -193,7 +217,7 @@ func day23UndirNeighbors(g day23Grid, idx int, buf *[4]int) int {
 	return n
 }
 
-func buildDay23Graph(ctx context.Context, g day23Grid) ([][]day23Edge, int, int, error) {
+func buildDay23Graph(ctx context.Context, g day23Grid, ignoreSlopes bool) ([][]day23Edge, int, int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, 0, err
 	}
@@ -245,7 +269,12 @@ func buildDay23Graph(ctx context.Context, g day23Grid) ([][]day23Edge, int, int,
 		}
 
 		var bestWeight map[int]int
-		nOut := day23OutNeighbors(g, uCell, &buf)
+		var nOut int
+		if ignoreSlopes {
+			nOut = day23UndirNeighbors(g, uCell, &buf)
+		} else {
+			nOut = day23OutNeighbors(g, uCell, &buf)
+		}
 		for i := 0; i < nOut; i++ {
 			prev := uCell
 			cur := buf[i]
@@ -253,7 +282,12 @@ func buildDay23Graph(ctx context.Context, g day23Grid) ([][]day23Edge, int, int,
 
 			for keyID[cur] < 0 {
 				var nextBuf [4]int
-				m := day23OutNeighbors(g, cur, &nextBuf)
+				var m int
+				if ignoreSlopes {
+					m = day23UndirNeighbors(g, cur, &nextBuf)
+				} else {
+					m = day23OutNeighbors(g, cur, &nextBuf)
+				}
 				next := -1
 				for j := 0; j < m; j++ {
 					if nextBuf[j] != prev {
@@ -481,4 +515,313 @@ func findDay23LongestPath(ctx context.Context, adj [][]day23Edge, startNode, end
 		return 0, fmt.Errorf("y2023 day23: no valid hike from start to end")
 	}
 	return best, nil
+}
+
+func findDay23UndirectedLongestPath(ctx context.Context, adj [][]day23Edge, startNode, endNode int) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if startNode == endNode {
+		return 0, nil
+	}
+
+	n := len(adj)
+	reachInit := make([]bool, n)
+	reachInit[startNode] = true
+	queue := make([]int, 0, n)
+	queue = append(queue, startNode)
+	for head := 0; head < len(queue); head++ {
+		u := queue[head]
+		for _, e := range adj[u] {
+			if !reachInit[e.to] {
+				reachInit[e.to] = true
+				queue = append(queue, e.to)
+			}
+		}
+	}
+	if !reachInit[endNode] {
+		return 0, fmt.Errorf("y2023 day23: no valid hike from start to end")
+	}
+
+	edges := make([]map[int]int, n)
+	for u := 0; u < n; u++ {
+		if !reachInit[u] {
+			continue
+		}
+		edges[u] = make(map[int]int, len(adj[u]))
+	}
+	for u := 0; u < n; u++ {
+		if !reachInit[u] {
+			continue
+		}
+		for _, e := range adj[u] {
+			if e.to == u || !reachInit[e.to] {
+				continue
+			}
+			if e.weight > edges[u][e.to] {
+				edges[u][e.to] = e.weight
+				edges[e.to][u] = e.weight
+			}
+		}
+	}
+
+	s, t := startNode, endNode
+	changed := true
+	for changed {
+		changed = false
+		for v := 0; v < n; v++ {
+			if v == s || v == t || edges[v] == nil {
+				continue
+			}
+			deg := len(edges[v])
+			if deg <= 1 {
+				for nb := range edges[v] {
+					delete(edges[nb], v)
+				}
+				edges[v] = nil
+				changed = true
+			} else if deg == 2 {
+				var a, b, wa, wb int
+				idx := 0
+				for nb, w := range edges[v] {
+					if idx == 0 {
+						a, wa = nb, w
+					} else {
+						b, wb = nb, w
+					}
+					idx++
+				}
+				delete(edges[a], v)
+				delete(edges[b], v)
+				edges[v] = nil
+				if a != b {
+					wSum := wa + wb
+					if wSum > edges[a][b] {
+						edges[a][b] = wSum
+						edges[b][a] = wSum
+					}
+				}
+				changed = true
+			}
+		}
+	}
+
+	baseSteps := 0
+	for s != t {
+		if len(edges[s]) == 0 || len(edges[t]) == 0 {
+			return 0, fmt.Errorf("y2023 day23: no valid hike from start to end")
+		}
+		if len(edges[s]) == 1 {
+			var ns, ws int
+			for nb, w := range edges[s] {
+				ns, ws = nb, w
+			}
+			delete(edges[ns], s)
+			edges[s] = nil
+			baseSteps += ws
+			s = ns
+			continue
+		}
+		if len(edges[t]) == 1 {
+			var nt, wt int
+			for nb, w := range edges[t] {
+				nt, wt = nb, w
+			}
+			delete(edges[nt], t)
+			edges[t] = nil
+			baseSteps += wt
+			t = nt
+			continue
+		}
+		break
+	}
+	if s == t {
+		return baseSteps, nil
+	}
+
+	remap := make([]int, n)
+	for i := range remap {
+		remap[i] = -1
+	}
+	remap[s] = 0
+	order := make([]int, 1, n)
+	order[0] = s
+	for head := 0; head < len(order); head++ {
+		u := order[head]
+		for v := range edges[u] {
+			if remap[v] < 0 {
+				remap[v] = len(order)
+				order = append(order, v)
+			}
+		}
+	}
+	if remap[t] < 0 {
+		return 0, fmt.Errorf("y2023 day23: no valid hike from start to end")
+	}
+
+	m := len(order)
+	newStart := remap[s]
+	newEnd := remap[t]
+
+	subAdj := make([][]day23Edge, m)
+	max1 := make([]int, m)
+	top2 := make([]int, m)
+	for su, origU := range order {
+		es := make([]day23Edge, 0, len(edges[origU]))
+		var m1, m2 int
+		for origV, w := range edges[origU] {
+			sv := remap[origV]
+			if sv < 0 {
+				continue
+			}
+			es = append(es, day23Edge{to: sv, weight: w})
+			if w >= m1 {
+				m2 = m1
+				m1 = w
+			} else if w > m2 {
+				m2 = w
+			}
+		}
+		sort.Slice(es, func(i, j int) bool {
+			if es[i].weight != es[j].weight {
+				return es[i].weight > es[j].weight
+			}
+			return es[i].to < es[j].to
+		})
+		subAdj[su] = es
+		max1[su] = m1
+		top2[su] = m1 + m2
+	}
+
+	initRemSum := 0
+	for v := 0; v < m; v++ {
+		if v != newStart && v != newEnd {
+			initRemSum += top2[v]
+		}
+	}
+
+	best := -1
+	calls := 0
+	var aborted error
+
+	if m <= 64 {
+		adjMask := make([]uint64, m)
+		for u := 0; u < m; u++ {
+			var mask uint64
+			for _, e := range subAdj[u] {
+				mask |= uint64(1) << e.to
+			}
+			adjMask[u] = mask
+		}
+		var fullMask uint64
+		if m == 64 {
+			fullMask = ^uint64(0)
+		} else {
+			fullMask = (uint64(1) << m) - 1
+		}
+		targetBit := uint64(1) << newEnd
+
+		var dfs func(u int, visited uint64, steps, remSum int)
+		dfs = func(u int, visited uint64, steps, remSum int) {
+			if aborted != nil {
+				return
+			}
+			calls++
+			if calls&65535 == 0 {
+				if err := ctx.Err(); err != nil {
+					aborted = err
+					return
+				}
+			}
+			if steps+(max1[u]+max1[newEnd]+remSum)/2 <= best {
+				return
+			}
+
+			allowedNoTarget := fullMask &^ visited &^ targetBit
+			reach := adjMask[newEnd] & allowedNoTarget
+			frontier := reach
+			for frontier != 0 {
+				v := bits.TrailingZeros64(frontier)
+				frontier &= frontier - 1
+				next := adjMask[v] & allowedNoTarget &^ reach
+				reach |= next
+				frontier |= next
+			}
+			if (adjMask[u] & (reach | targetBit)) == 0 {
+				return
+			}
+
+			bound := max1[u] + max1[newEnd]
+			rem := reach
+			for rem != 0 {
+				v := bits.TrailingZeros64(rem)
+				rem &= rem - 1
+				bound += top2[v]
+			}
+			if steps+bound/2 <= best {
+				return
+			}
+
+			for _, e := range subAdj[u] {
+				if e.to == newEnd {
+					if cand := steps + e.weight; cand > best {
+						best = cand
+					}
+					continue
+				}
+				bit := uint64(1) << e.to
+				if reach&bit == 0 {
+					continue
+				}
+				dfs(e.to, visited|bit, steps+e.weight, remSum-top2[e.to])
+			}
+		}
+
+		dfs(newStart, uint64(1)<<newStart, 0, initRemSum)
+	} else {
+		visited := make([]bool, m)
+		visited[newStart] = true
+
+		var dfs func(u, steps, remSum int)
+		dfs = func(u, steps, remSum int) {
+			if aborted != nil {
+				return
+			}
+			calls++
+			if calls&4095 == 0 {
+				if err := ctx.Err(); err != nil {
+					aborted = err
+					return
+				}
+			}
+			if steps+(max1[u]+max1[newEnd]+remSum)/2 <= best {
+				return
+			}
+
+			for _, e := range subAdj[u] {
+				if e.to == newEnd {
+					if cand := steps + e.weight; cand > best {
+						best = cand
+					}
+					continue
+				}
+				if visited[e.to] {
+					continue
+				}
+				visited[e.to] = true
+				dfs(e.to, steps+e.weight, remSum-top2[e.to])
+				visited[e.to] = false
+			}
+		}
+
+		dfs(newStart, 0, initRemSum)
+	}
+
+	if aborted != nil {
+		return 0, aborted
+	}
+	if best < 0 {
+		return 0, fmt.Errorf("y2023 day23: no valid hike from start to end")
+	}
+	return baseSteps + best, nil
 }
