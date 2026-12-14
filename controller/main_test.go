@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,24 @@ func TestParseConfigDefaults(t *testing.T) {
 	if cfg.solverLabel != "seraphine-adventofcode-agentic-solve" {
 		t.Fatalf("solverLabel = %q, want seraphine-adventofcode-agentic-solve", cfg.solverLabel)
 	}
+	if cfg.orphanSweepInterval != reconciler.DefaultOrphanSweepInterval {
+		t.Fatalf("orphanSweepInterval = %v, want %v", cfg.orphanSweepInterval, reconciler.DefaultOrphanSweepInterval)
+	}
+	if cfg.orphanSweepInterval != 5*time.Minute {
+		t.Fatalf("orphanSweepInterval = %v, want 5m", cfg.orphanSweepInterval)
+	}
+	if cfg.staleIssueThreshold != reconciler.DefaultStaleIssueThreshold {
+		t.Fatalf("staleIssueThreshold = %v, want %v", cfg.staleIssueThreshold, reconciler.DefaultStaleIssueThreshold)
+	}
+	if cfg.staleIssueThreshold != time.Hour {
+		t.Fatalf("staleIssueThreshold = %v, want 1h", cfg.staleIssueThreshold)
+	}
+	if cfg.orphanHoldLabels == nil {
+		t.Fatalf("orphanHoldLabels = nil, want non-nil default slice")
+	}
+	if !slices.Equal(cfg.orphanHoldLabels, reconciler.DefaultHoldLabels()) {
+		t.Fatalf("orphanHoldLabels = %v, want %v", cfg.orphanHoldLabels, reconciler.DefaultHoldLabels())
+	}
 }
 
 func TestParseConfigValidation(t *testing.T) {
@@ -109,6 +128,9 @@ func TestParseConfigValidation(t *testing.T) {
 		"--max-wrong-answer-retries=7",
 		"--max-runtime-retries=4",
 		"--solver-label=custom-solve",
+		"--orphan-sweep-interval=2m",
+		"--stale-issue-threshold=30m",
+		"--orphan-hold-labels= custom-hold-1 , , custom-hold-2 ",
 	})
 	if err != nil {
 		t.Fatalf("parseConfig(valid overrides) error = %v", err)
@@ -118,8 +140,28 @@ func TestParseConfigValidation(t *testing.T) {
 		cfg.githubRepo != "myrepo" || cfg.githubCaller != "mycaller" ||
 		cfg.dryRunSubmit || cfg.reconcileInterval != 5*time.Second ||
 		cfg.maxWrongAnswerRetries != 7 || cfg.maxRuntimeRetries != 4 ||
-		cfg.solverLabel != "custom-solve" {
+		cfg.solverLabel != "custom-solve" ||
+		cfg.orphanSweepInterval != 2*time.Minute ||
+		cfg.staleIssueThreshold != 30*time.Minute ||
+		cfg.orphanHoldLabels == nil ||
+		!slices.Equal(cfg.orphanHoldLabels, []string{"custom-hold-1", "custom-hold-2"}) {
 		t.Fatalf("unexpected overridden config: %+v", cfg)
+	}
+
+	emptyHoldCfg, err := parseConfig([]string{"--orphan-hold-labels="})
+	if err != nil {
+		t.Fatalf("parseConfig(--orphan-hold-labels=) error = %v", err)
+	}
+	if emptyHoldCfg.orphanHoldLabels == nil || len(emptyHoldCfg.orphanHoldLabels) != 0 {
+		t.Fatalf("orphanHoldLabels = %#v, want non-nil empty slice", emptyHoldCfg.orphanHoldLabels)
+	}
+
+	blankHoldCfg, err := parseConfig([]string{"--orphan-hold-labels= , , "})
+	if err != nil {
+		t.Fatalf("parseConfig(--orphan-hold-labels= , , ) error = %v", err)
+	}
+	if blankHoldCfg.orphanHoldLabels == nil || len(blankHoldCfg.orphanHoldLabels) != 0 {
+		t.Fatalf("orphanHoldLabels = %#v, want non-nil empty slice", blankHoldCfg.orphanHoldLabels)
 	}
 
 	badArgs := [][]string{
@@ -140,6 +182,10 @@ func TestParseConfigValidation(t *testing.T) {
 		{"--max-runtime-retries=-2"},
 		{"--solver-label="},
 		{"--solver-label=   "},
+		{"--orphan-sweep-interval=0s"},
+		{"--orphan-sweep-interval=-1s"},
+		{"--stale-issue-threshold=0s"},
+		{"--stale-issue-threshold=-1m"},
 	}
 	for _, args := range badArgs {
 		if _, err := parseConfig(args); err == nil {

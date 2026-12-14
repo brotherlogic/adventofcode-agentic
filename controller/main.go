@@ -53,6 +53,9 @@ type config struct {
 	maxWrongAnswerRetries int
 	maxRuntimeRetries     int
 	solverLabel           string
+	orphanSweepInterval   time.Duration
+	staleIssueThreshold   time.Duration
+	orphanHoldLabels      []string
 }
 
 func parseConfig(args []string) (config, error) {
@@ -76,6 +79,10 @@ func parseConfig(args []string) (config, error) {
 	fs.IntVar(&cfg.maxWrongAnswerRetries, "max-wrong-answer-retries", reconciler.DefaultMaxWrongAnswerRetries, "Maximum wrong-answer retries before parking a puzzle as stuck")
 	fs.IntVar(&cfg.maxRuntimeRetries, "max-runtime-retries", reconciler.DefaultMaxRuntimeRetries, "Maximum runtime/timeout retries before parking a puzzle as stuck")
 	fs.StringVar(&cfg.solverLabel, "solver-label", reconciler.DefaultSolverLabel, "GitHub label used for solver baton-pass")
+	fs.DurationVar(&cfg.orphanSweepInterval, "orphan-sweep-interval", reconciler.DefaultOrphanSweepInterval, "Interval between periodic orphan puzzle issue audit sweeps")
+	fs.DurationVar(&cfg.staleIssueThreshold, "stale-issue-threshold", reconciler.DefaultStaleIssueThreshold, "Elapsed duration in waiting_for_deploy before flagging an active issue as stalled")
+	var orphanHoldLabelsRaw string
+	fs.StringVar(&orphanHoldLabelsRaw, "orphan-hold-labels", strings.Join(reconciler.DefaultHoldLabels(), ","), "Comma-separated list of GitHub hold labels excluded from orphan auto-close")
 
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
@@ -130,6 +137,18 @@ func parseConfig(args []string) (config, error) {
 	}
 	if strings.TrimSpace(cfg.solverLabel) == "" {
 		return config{}, errors.New("--solver-label must not be empty")
+	}
+	if cfg.orphanSweepInterval <= 0 {
+		return config{}, errors.New("--orphan-sweep-interval must be positive")
+	}
+	if cfg.staleIssueThreshold <= 0 {
+		return config{}, errors.New("--stale-issue-threshold must be positive")
+	}
+	cfg.orphanHoldLabels = make([]string, 0)
+	for _, raw := range strings.Split(orphanHoldLabelsRaw, ",") {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			cfg.orphanHoldLabels = append(cfg.orphanHoldLabels, trimmed)
+		}
 	}
 	return cfg, nil
 }
@@ -197,6 +216,9 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 		SolverLabel:           cfg.solverLabel,
 		MaxWrongAnswerRetries: cfg.maxWrongAnswerRetries,
 		MaxRuntimeRetries:     cfg.maxRuntimeRetries,
+		OrphanSweepInterval:   cfg.orphanSweepInterval,
+		StaleIssueThreshold:   cfg.staleIssueThreshold,
+		HoldLabels:            cfg.orphanHoldLabels,
 		Recorder:              recorder,
 	})
 
@@ -371,8 +393,8 @@ func main() {
 	defer stop()
 
 	onReady := func(grpcAddr, metricsAddr, webAddr string) {
-		log.Printf("controller starting (version=%s, grpc=%s, metrics=%s, web=%s, solver=%s, dry_run=%t, reconcile_interval=%s, solver_label=%s)",
-			version.Get(), grpcAddr, metricsAddr, webAddr, cfg.solverAddr, cfg.dryRunSubmit, cfg.reconcileInterval, cfg.solverLabel)
+		log.Printf("controller starting (version=%s, grpc=%s, metrics=%s, web=%s, solver=%s, dry_run=%t, reconcile_interval=%s, solver_label=%s, orphan_sweep_interval=%s, stale_issue_threshold=%s)",
+			version.Get(), grpcAddr, metricsAddr, webAddr, cfg.solverAddr, cfg.dryRunSubmit, cfg.reconcileInterval, cfg.solverLabel, cfg.orphanSweepInterval, cfg.staleIssueThreshold)
 	}
 	if err := run(ctx, cfg, onReady); err != nil {
 		log.Fatalf("controller exited with error: %v", err)
