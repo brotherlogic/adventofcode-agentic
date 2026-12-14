@@ -247,7 +247,7 @@ func TestE2E_FullVerticalSlice(t *testing.T) {
 	}
 
 	// Verify unregistered puzzle returns non-zero exit code and readable unimplemented error.
-	code, _, stderr = runCLI(context.Background(), "--addr", ctrlAddr, "solve", "--year", "2024", "--day", "1", "--part", "1")
+	code, _, stderr = runCLI(context.Background(), "--addr", ctrlAddr, "solve", "--year", "9999", "--day", "1", "--part", "1")
 	if code == 0 {
 		t.Fatalf("aocctl solve for unregistered puzzle exited 0, want non-zero")
 	}
