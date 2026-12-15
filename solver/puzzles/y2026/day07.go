@@ -995,7 +995,7 @@ func solveDay07ResidualComponent(ctx context.Context, resEqs []day07LinEq) (map[
 	return solved, nil
 }
 
-func solveAllDay07Locations(ctx context.Context, rules []day07Rule) (map[string]day07Point, map[string]bool, error) {
+func solveAllDay07Locations(ctx context.Context, rules []day07Rule) (map[string]day07Point, map[string]bool, map[string]int, error) {
 	adj := make(map[string][]int)
 	targets := make(map[string]bool)
 	referenced := make(map[string]bool)
@@ -1003,7 +1003,7 @@ func solveAllDay07Locations(ctx context.Context, rules []day07Rule) (map[string]
 	for idx, r := range rules {
 		if idx&1023 == 0 {
 			if err := ctx.Err(); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		}
 		targets[r.target] = true
@@ -1034,13 +1034,15 @@ func solveAllDay07Locations(ctx context.Context, rules []day07Rule) (map[string]
 	visitedVars := make(map[string]bool, len(varNames))
 	visitedRules := make([]bool, len(rules))
 	allKnown := make(map[string]day07Point)
+	compID := make(map[string]int)
+	compIdx := 0
 
 	for _, start := range varNames {
 		if visitedVars[start] {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 
 		visitedVars[start] = true
@@ -1068,7 +1070,7 @@ func solveAllDay07Locations(ctx context.Context, rules []day07Rule) (map[string]
 		compKnown, err := propagateDay07(ctx, compRules)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			// Discard unrelated inconsistent component.
 			continue
@@ -1180,7 +1182,7 @@ func solveAllDay07Locations(ctx context.Context, rules []day07Rule) (map[string]
 				solved, err := solveDay07ResidualComponent(ctx, resCompEqs)
 				if err != nil {
 					if ctx.Err() != nil {
-						return nil, nil, err
+						return nil, nil, nil, err
 					}
 					compInconsistent = true
 					break
@@ -1195,15 +1197,18 @@ func solveAllDay07Locations(ctx context.Context, rules []day07Rule) (map[string]
 			continue
 		}
 
+		compIdx++
 		for k, pt := range compKnown {
 			allKnown[k] = pt
+			compID[k] = compIdx
 		}
 		for k, pt := range compSolved {
 			allKnown[k] = pt
+			compID[k] = compIdx
 		}
 	}
 
-	return allKnown, sinks, nil
+	return allKnown, sinks, compID, nil
 }
 
 type day07IntPoint struct {
@@ -1264,26 +1269,29 @@ type day07CandLine struct {
 }
 
 type day07XCandidate struct {
-	score     float64
-	minArmLLR float64
-	minArm    int
-	symmRank  int
-	totalPts  int
-	bestR     float64
-	cx        *big.Int
-	cy        *big.Int
-	cxS       float64
-	cyS       float64
-	k1L       int
-	k1R       int
-	k2L       int
-	k2R       int
-	w1Eff     float64
-	w2Eff     float64
-	balFactor float64
-	symmFac   float64
-	l1Set     map[int]bool
-	l2Set     map[int]bool
+	score        float64
+	minArmLLR    float64
+	minArm       int
+	symmRank     int
+	totalPts     int
+	bestR        float64
+	cx           *big.Int
+	cy           *big.Int
+	cxS          float64
+	cyS          float64
+	k1L          int
+	k1R          int
+	k2L          int
+	k2R          int
+	w1Eff        float64
+	w2Eff        float64
+	balFactor    float64
+	symmFac      float64
+	isExact      bool
+	localPurity  float64
+	subsetPurity float64
+	l1Set        map[int]bool
+	l2Set        map[int]bool
 }
 
 func gcd64(a, b int64) int64 {
@@ -1587,6 +1595,49 @@ func day07FindTier1Lines(ctx context.Context, pts []day07ShiftedPt, subset []int
 		minLinePts = 2
 	}
 
+	var fixedBSize int64 = 20
+	if small && m > 0 {
+		minX, maxX := pts[subset[0]].sx, pts[subset[0]].sx
+		minY, maxY := pts[subset[0]].sy, pts[subset[0]].sy
+		for _, id := range subset[1:] {
+			pt := pts[id]
+			if pt.sx < minX {
+				minX = pt.sx
+			}
+			if pt.sx > maxX {
+				maxX = pt.sx
+			}
+			if pt.sy < minY {
+				minY = pt.sy
+			}
+			if pt.sy > maxY {
+				maxY = pt.sy
+			}
+		}
+		span := float64(maxX - minX)
+		if dy := float64(maxY - minY); dy > span {
+			span = dy
+		}
+		if b := int64(span / 24.0); b > fixedBSize {
+			fixedBSize = b
+		}
+	}
+	lineMidBucket := func(l day07ExactLine) day07Int2 {
+		if len(l.pts) == 0 {
+			return day07Int2{}
+		}
+		var sumX, sumY int64
+		for _, id := range l.pts {
+			sumX += pts[id].sx
+			sumY += pts[id].sy
+		}
+		n := int64(len(l.pts))
+		return day07Int2{
+			x: (sumX / n) / fixedBSize,
+			y: (sumY / n) / fixedBSize,
+		}
+	}
+
 	linesBySlope := make(map[day07Slope][]day07ExactLine)
 	scannedSlopes := make(map[day07Slope]bool)
 
@@ -1696,20 +1747,42 @@ func day07FindTier1Lines(ctx context.Context, pts []day07ShiftedPt, subset []int
 				}
 				return byCount[i].llr1D > byCount[j].llr1D
 			})
-			kept := make([]day07ExactLine, 0, 60)
-			seenC := make(map[string]bool, 60)
-			addLine := func(l day07ExactLine) {
+			kept := make([]day07ExactLine, 0, 70)
+			seenC := make(map[string]bool, 70)
+			addLine := func(l day07ExactLine) bool {
 				k := l.cNum.String()
-				if !seenC[k] {
-					seenC[k] = true
-					kept = append(kept, l)
+				if seenC[k] {
+					return false
 				}
+				seenC[k] = true
+				kept = append(kept, l)
+				return true
 			}
-			for i := 0; i < 40 && i < len(cands); i++ {
+			for i := 0; i < 30 && i < len(cands); i++ {
 				addLine(cands[i])
 			}
-			for i := 0; i < 20 && i < len(byCount) && len(kept) < 60; i++ {
+			for i := 0; i < 15 && i < len(byCount); i++ {
 				addLine(byCount[i])
+			}
+			if small {
+				bucketCounts := make(map[day07Int2]int, 32)
+				addedDiv := 0
+				for _, l := range cands {
+					if seenC[l.cNum.String()] {
+						continue
+					}
+					bk := lineMidBucket(l)
+					if bucketCounts[bk] >= 2 {
+						continue
+					}
+					if addLine(l) {
+						bucketCounts[bk]++
+						addedDiv++
+						if addedDiv >= 25 {
+							break
+						}
+					}
+				}
 			}
 			cands = kept
 		}
@@ -1924,7 +1997,7 @@ func day07FindTier1Lines(ctx context.Context, pts []day07ShiftedPt, subset []int
 
 		norm := math.Hypot(float64(sl.a), float64(sl.b))
 		seenBands := make(map[string]bool)
-		anchorLimit := 15
+		anchorLimit := 25
 		if len(lines) < anchorLimit {
 			anchorLimit = len(lines)
 		}
@@ -1942,7 +2015,7 @@ func day07FindTier1Lines(ctx context.Context, pts []day07ShiftedPt, subset []int
 			maxCWidthSolidBig := big.NewInt(int64(math.Ceil(maxCWidthSolidF)))
 			maxCGapBig := big.NewInt(int64(math.Ceil(maxCGapF)))
 
-			maxPerpWHollow := math.Min(math.Max(20.0, spanF*0.30), spanF*0.35)
+			maxPerpWHollow := math.Min(math.Max(20.0, spanF*0.40), spanF*0.45)
 			maxCWidthHollowBig := big.NewInt(int64(math.Ceil(maxPerpWHollow * norm)))
 
 			// Solid band merging.
@@ -2208,19 +2281,21 @@ func day07FindTier1Lines(ctx context.Context, pts []day07ShiftedPt, subset []int
 			}
 			return byCount[i].llr1D > byCount[j].llr1D
 		})
-		seen := make(map[string]bool, 80)
-		out := make([]day07ExactLine, 0, 80)
-		addExact := func(l day07ExactLine) {
+		seen := make(map[string]bool, 90)
+		out := make([]day07ExactLine, 0, 90)
+		addExact := func(l day07ExactLine) bool {
 			k := fmt.Sprintf("%d,%d:%s/%d:%v:%v", l.a, l.b, l.cNum.String(), l.cDen, l.isBand, l.isHollow)
-			if !seen[k] {
-				seen[k] = true
-				out = append(out, l)
+			if seen[k] {
+				return false
 			}
+			seen[k] = true
+			out = append(out, l)
+			return true
 		}
-		for i := 0; i < 35 && i < len(cands); i++ {
+		for i := 0; i < 30 && i < len(cands); i++ {
 			addExact(cands[i])
 		}
-		for i := 0; i < 25 && i < len(byCount); i++ {
+		for i := 0; i < 20 && i < len(byCount); i++ {
 			addExact(byCount[i])
 		}
 		diagCount := 0
@@ -2228,8 +2303,29 @@ func day07FindTier1Lines(ctx context.Context, pts []day07ShiftedPt, subset []int
 			if l.a == 1 && (l.b == 1 || l.b == -1) {
 				addExact(l)
 				diagCount++
-				if diagCount >= 20 {
+				if diagCount >= 15 {
 					break
+				}
+			}
+		}
+		if small {
+			bucketCounts := make(map[day07Int2]int, 32)
+			addedDiv := 0
+			for _, l := range cands {
+				k := fmt.Sprintf("%d,%d:%s/%d:%v:%v", l.a, l.b, l.cNum.String(), l.cDen, l.isBand, l.isHollow)
+				if seen[k] {
+					continue
+				}
+				bk := lineMidBucket(l)
+				if bucketCounts[bk] >= 2 {
+					continue
+				}
+				if addExact(l) {
+					bucketCounts[bk]++
+					addedDiv++
+					if addedDiv >= 25 {
+						break
+					}
 				}
 			}
 		}
@@ -2850,6 +2946,9 @@ func day07ScoreLinesAtCenter(l1, l2 day07CandLine, cxInt, cyInt *big.Int, u1x, u
 		if p1L == 0 || p1R == 0 || p2L == 0 || p2R == 0 {
 			continue
 		}
+		if l1.effW > 0.55*r || l2.effW > 0.55*r {
+			continue
+		}
 		if r >= 8.0 && (l1.effW > 0.45*r || l2.effW > 0.45*r) {
 			continue
 		}
@@ -2909,6 +3008,7 @@ func day07ScoreLinesAtCenter(l1, l2 day07CandLine, cxInt, cyInt *big.Int, u1x, u
 			w2Eff:     l2.effW,
 			balFactor: balFac,
 			symmFac:   symmFac,
+			isExact:   l1.isExact && l2.isExact,
 			l1Set:     l1.inSet,
 			l2Set:     l2.inSet,
 		}
@@ -3079,6 +3179,25 @@ func day07ExtractBoxSortedX(pts []day07ShiftedPt, sortedX []int, xLo, xHi, yLo, 
 	return out
 }
 
+func day07CountBoxSortedX(pts []day07ShiftedPt, sortedX []int, xLo, xHi, yLo, yHi float64) int {
+	startIdx := sort.Search(len(sortedX), func(i int) bool {
+		return float64(pts[sortedX[i]].sx) >= xLo
+	})
+	cnt := 0
+	for i := startIdx; i < len(sortedX); i++ {
+		id := sortedX[i]
+		px := float64(pts[id].sx)
+		if px > xHi {
+			break
+		}
+		py := float64(pts[id].sy)
+		if py >= yLo && py <= yHi {
+			cnt++
+		}
+	}
+	return cnt
+}
+
 func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset []int, sortedX []int, rhoGlobal float64, insertTop func(day07XCandidate)) (day07VoidPeak, bool, error) {
 	if len(subset) < 8 {
 		return day07VoidPeak{}, false, nil
@@ -3102,6 +3221,11 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 	const gridSize = 48
 	radii := []int{4, 7, 11, 15, 19}
 	halfWidths := []int{1, 2, 3}
+	type aspectSpec struct {
+		ax int
+		ay int
+	}
+	aspects := []aspectSpec{{1, 1}, {2, 3}, {1, 2}, {2, 1}}
 
 	scanBox := func(bx0, bx1, by0, by1 float64) error {
 		dx := math.Max(bx1-bx0, 1.0)
@@ -3144,6 +3268,7 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 		}
 
 		var rowPref [gridSize][gridSize + 1]int
+		var colPref [gridSize][gridSize + 1]int
 		var pref2D [gridSize + 1][gridSize + 1]int
 		for y := 0; y < gridSize; y++ {
 			rSum := 0
@@ -3153,12 +3278,50 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 				pref2D[y+1][x+1] = pref2D[y][x+1] + rSum
 			}
 		}
+		for x := 0; x < gridSize; x++ {
+			cSum := 0
+			for y := 0; y < gridSize; y++ {
+				cSum += grid[y][x]
+				colPref[x][y+1] = cSum
+			}
+		}
 
 		boxSum := func(x0, y0, x1, y1 int) int {
 			return pref2D[y1+1][x1+1] - pref2D[y0][x1+1] - pref2D[y1+1][x0] + pref2D[y0][x0]
 		}
 		rowSum := func(y, x0, x1 int) int {
 			return rowPref[y][x1+1] - rowPref[y][x0]
+		}
+		colSum := func(x, y0, y1 int) int {
+			return colPref[x][y1+1] - colPref[x][y0]
+		}
+
+		recordPosPeak := func(cx, cy, center, aNE, aSW, aNW, aSE, bgPts, bgCells, armCells int, rxCells, ryCells, t int) {
+			if aNE <= 0 || aSW <= 0 || aNW <= 0 || aSE <= 0 {
+				return
+			}
+			if bgPts < 0 {
+				bgPts = 0
+			}
+			rhoWedge := float64(bgPts) / float64(bgCells)
+			lamArm := math.Max(rhoWedge, rhoFloorCell) * float64(armCells)
+			llrNE := day07PoissonLLR(float64(aNE), lamArm)
+			llrSW := day07PoissonLLR(float64(aSW), lamArm)
+			llrNW := day07PoissonLLR(float64(aNW), lamArm)
+			llrSE := day07PoissonLLR(float64(aSE), lamArm)
+			minArmLLR := math.Min(math.Min(llrNE, llrSW), math.Min(llrNW, llrSE))
+			if minArmLLR > 1.5 {
+				sumLLR := llrNE + llrSW + llrNW + llrSE
+				sc := minArmLLR + 0.1*(sumLLR-4.0*minArmLLR)
+				peaks = append(peaks, day07TemplatePeak{
+					cx0:     originX + float64(cx)*cellW,
+					cy0:     originY + float64(cy)*cellW,
+					rx:      float64(rxCells) * cellW,
+					ry:      float64(ryCells) * cellW,
+					strokeW: float64(2*t+1) * cellW,
+					score:   sc,
+				})
+			}
 		}
 
 		for _, r := range radii {
@@ -3172,75 +3335,156 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 				if t > r/3 {
 					continue
 				}
-				armCells := (r - t) * (2*t + 1)
-				bgCells := (2*r+1)*(2*r+1) - (2*t+1)*(2*t+1) - 4*armCells
-				if bgCells <= 0 {
-					continue
-				}
-				for cy := r + t; cy < gridSize-r-t; cy++ {
-					for cx := r + t; cx < gridSize-r-t; cx++ {
-						tot := boxSum(cx-r, cy-r, cx+r, cy+r)
-						if tot < 4 {
+				for _, asp := range aspects {
+					if asp.ax == 1 && asp.ay == 1 {
+						armCells := (r - t) * (2*t + 1)
+						bgCells := (2*r+1)*(2*r+1) - (2*t+1)*(2*t+1) - 4*armCells
+						if bgCells <= 0 {
 							continue
 						}
-						center := boxSum(cx-t, cy-t, cx+t, cy+t)
-						aNE, aSW, aNW, aSE := 0, 0, 0, 0
-						for k := t + 1; k <= r; k++ {
-							aNE += rowSum(cy+k, cx+k-t, cx+k+t)
-							aSW += rowSum(cy-k, cx-k-t, cx-k+t)
-							aNW += rowSum(cy+k, cx-k-t, cx-k+t)
-							aSE += rowSum(cy-k, cx+k-t, cx+k+t)
-						}
-						bgPts := tot - center - (aNE + aSW + aNW + aSE)
-						rhoWedge := float64(bgPts) / float64(bgCells)
+						for cy := r + t; cy < gridSize-r-t; cy++ {
+							for cx := r + t; cx < gridSize-r-t; cx++ {
+								tot := boxSum(cx-r, cy-r, cx+r, cy+r)
+								if tot < 4 {
+									continue
+								}
+								center := boxSum(cx-t, cy-t, cx+t, cy+t)
+								aNE, aSW, aNW, aSE := 0, 0, 0, 0
+								for k := t + 1; k <= r; k++ {
+									aNE += rowSum(cy+k, cx+k-t, cx+k+t)
+									aSW += rowSum(cy-k, cx-k-t, cx-k+t)
+									aNW += rowSum(cy+k, cx-k-t, cx-k+t)
+									aSE += rowSum(cy-k, cx+k-t, cx+k+t)
+								}
+								bgPts := tot - center - (aNE + aSW + aNW + aSE)
+								recordPosPeak(cx, cy, center, aNE, aSW, aNW, aSE, bgPts, bgCells, armCells, r, r, t)
 
-						if aNE > 0 && aSW > 0 && aNW > 0 && aSE > 0 {
-							lamArm := math.Max(rhoWedge, rhoFloorCell) * float64(armCells)
-							llrNE := day07PoissonLLR(float64(aNE), lamArm)
-							llrSW := day07PoissonLLR(float64(aSW), lamArm)
-							llrNW := day07PoissonLLR(float64(aNW), lamArm)
-							llrSE := day07PoissonLLR(float64(aSE), lamArm)
-							minArmLLR := math.Min(math.Min(llrNE, llrSW), math.Min(llrNW, llrSE))
-							if minArmLLR > 1.5 {
-								sumLLR := llrNE + llrSW + llrNW + llrSE
-								sc := minArmLLR + 0.1*(sumLLR-4.0*minArmLLR)
-								peaks = append(peaks, day07TemplatePeak{
-									cx0:     originX + float64(cx)*cellW,
-									cy0:     originY + float64(cy)*cellW,
-									rx:      float64(r) * cellW,
-									ry:      float64(r) * cellW,
-									strokeW: float64(2*t+1) * cellW,
-									score:   sc,
-								})
-							}
-						}
-
-						if bgPts >= 40 && aNE <= 1 && aSW <= 1 && aNW <= 1 && aSE <= 1 {
-							expArm := rhoWedge * float64(armCells)
-							if expArm >= 8.0 {
-								maxArm := aNE
-								if aSW > maxArm {
-									maxArm = aSW
-								}
-								if aNW > maxArm {
-									maxArm = aNW
-								}
-								if aSE > maxArm {
-									maxArm = aSE
-								}
-								margin := expArm - float64(maxArm)
-								if !foundVoid || margin > bestVoid.score {
-									foundVoid = true
-									bestVoid = day07VoidPeak{
-										cx0:         originX + float64(cx)*cellW,
-										cy0:         originY + float64(cy)*cellW,
-										rx:          float64(r) * cellW,
-										ry:          float64(r) * cellW,
-										minExpected: expArm,
-										maxArmPts:   maxArm,
-										score:       margin,
+								if aNE <= 1 && aSW <= 1 && aNW <= 1 && aSE <= 1 && center <= 2 {
+									wN, wS, wE, wW := 0, 0, 0, 0
+									for k := t + 1; k <= r; k++ {
+										lo := cx - k + t + 1
+										hi := cx + k - t - 1
+										if lo <= hi {
+											wN += rowSum(cy+k, lo, hi)
+											wS += rowSum(cy-k, lo, hi)
+										}
+										ylo := cy - k + t + 1
+										yhi := cy + k - t - 1
+										if ylo <= yhi {
+											wE += colSum(cx+k, ylo, yhi)
+											wW += colSum(cx-k, ylo, yhi)
+										}
+									}
+									wedgeCells := (r - t) * (r - t)
+									minWedge := wN
+									if wS < minWedge {
+										minWedge = wS
+									}
+									if wE < minWedge {
+										minWedge = wE
+									}
+									if wW < minWedge {
+										minWedge = wW
+									}
+									maxWedge := wN
+									if wS > maxWedge {
+										maxWedge = wS
+									}
+									if wE > maxWedge {
+										maxWedge = wE
+									}
+									if wW > maxWedge {
+										maxWedge = wW
+									}
+									if wedgeCells > 0 && minWedge >= 6 && minWedge*4 >= maxWedge {
+										rhoMinWedge := float64(minWedge) / float64(wedgeCells)
+										expArm := rhoMinWedge * float64(armCells)
+										if expArm >= 8.0 {
+											maxArm := aNE
+											if aSW > maxArm {
+												maxArm = aSW
+											}
+											if aNW > maxArm {
+												maxArm = aNW
+											}
+											if aSE > maxArm {
+												maxArm = aSE
+											}
+											margin := expArm - float64(maxArm)
+											if !foundVoid || margin > bestVoid.score {
+												foundVoid = true
+												bestVoid = day07VoidPeak{
+													cx0:         originX + float64(cx)*cellW,
+													cy0:         originY + float64(cy)*cellW,
+													rx:          float64(r) * cellW,
+													ry:          float64(r) * cellW,
+													minExpected: expArm,
+													maxArmPts:   maxArm,
+													score:       margin,
+												}
+											}
+										}
 									}
 								}
+							}
+						}
+					} else if asp.ay > asp.ax {
+						rX := (r*asp.ax + asp.ay/2) / asp.ay
+						if rX < t+2 {
+							continue
+						}
+						armCells := (r - t) * (2*t + 1)
+						bgCells := (2*rX+1)*(2*r+1) - (2*t+1)*(2*t+1) - 4*armCells
+						if bgCells <= 0 {
+							continue
+						}
+						for cy := r; cy < gridSize-r; cy++ {
+							for cx := rX + t; cx < gridSize-rX-t; cx++ {
+								tot := boxSum(cx-rX, cy-r, cx+rX, cy+r)
+								if tot < 4 {
+									continue
+								}
+								center := boxSum(cx-t, cy-t, cx+t, cy+t)
+								aNE, aSW, aNW, aSE := 0, 0, 0, 0
+								for ky := t + 1; ky <= r; ky++ {
+									kx := (ky*asp.ax + asp.ay/2) / asp.ay
+									aNE += rowSum(cy+ky, cx+kx-t, cx+kx+t)
+									aSW += rowSum(cy-ky, cx-kx-t, cx-kx+t)
+									aNW += rowSum(cy+ky, cx-kx-t, cx-kx+t)
+									aSE += rowSum(cy-ky, cx+kx-t, cx+kx+t)
+								}
+								bgPts := tot - center - (aNE + aSW + aNW + aSE)
+								recordPosPeak(cx, cy, center, aNE, aSW, aNW, aSE, bgPts, bgCells, armCells, rX, r, t)
+							}
+						}
+					} else {
+						// Wide aspect ratio (2, 1)
+						rY := (r + 1) / 2
+						if rY < t+2 {
+							continue
+						}
+						armCells := (r - t) * (2*t + 1)
+						bgCells := (2*r+1)*(2*rY+1) - (2*t+1)*(2*t+1) - 4*armCells
+						if bgCells <= 0 {
+							continue
+						}
+						for cy := rY + t; cy < gridSize-rY-t; cy++ {
+							for cx := r; cx < gridSize-r; cx++ {
+								tot := boxSum(cx-r, cy-rY, cx+r, cy+rY)
+								if tot < 4 {
+									continue
+								}
+								center := boxSum(cx-t, cy-t, cx+t, cy+t)
+								aNE, aSW, aNW, aSE := 0, 0, 0, 0
+								for kx := t + 1; kx <= r; kx++ {
+									ky := (kx + 1) / 2
+									aNE += colSum(cx+kx, cy+ky-t, cy+ky+t)
+									aSE += colSum(cx+kx, cy-ky-t, cy-ky+t)
+									aNW += colSum(cx-kx, cy+ky-t, cy+ky+t)
+									aSW += colSum(cx-kx, cy-ky-t, cy-ky+t)
+								}
+								bgPts := tot - center - (aNE + aSW + aNW + aSE)
+								recordPosPeak(cx, cy, center, aNE, aSW, aNW, aSE, bgPts, bgCells, armCells, r, rY, t)
 							}
 						}
 					}
@@ -3267,6 +3511,24 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 				return day07VoidPeak{}, false, err
 			}
 		}
+		if m >= 40 {
+			coreDX := cx95 - cx05
+			coreDY := cy95 - cy05
+			subBoxes := [4][4]float64{
+				{cx05, cx05 + 0.6*coreDX, cy05, cy05 + 0.6*coreDY},
+				{cx05 + 0.4*coreDX, cx95, cy05, cy05 + 0.6*coreDY},
+				{cx05, cx05 + 0.6*coreDX, cy05 + 0.4*coreDY, cy95},
+				{cx05 + 0.4*coreDX, cx95, cy05 + 0.4*coreDY, cy95},
+			}
+			for _, sb := range subBoxes {
+				if day07CountBoxSortedX(pts, sortedX, sb[0], sb[1], sb[2], sb[3]) < 16 {
+					continue
+				}
+				if err := scanBox(sb[0], sb[1], sb[2], sb[3]); err != nil {
+					return day07VoidPeak{}, false, err
+				}
+			}
+		}
 	} else {
 		if err := scanBox(xMin, xMax, yMin, yMax); err != nil {
 			return day07VoidPeak{}, false, err
@@ -3285,7 +3547,7 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 	for _, pk := range peaks {
 		tooClose := false
 		for _, kept := range distinct {
-			sep := 0.5 * math.Max(pk.rx, kept.rx)
+			sep := 0.5 * math.Max(math.Max(pk.rx, pk.ry), math.Max(kept.rx, kept.ry))
 			if sep < 10.0 {
 				sep = 10.0
 			}
@@ -3296,7 +3558,7 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 		}
 		if !tooClose {
 			distinct = append(distinct, pk)
-			if len(distinct) >= 8 {
+			if len(distinct) >= 12 {
 				break
 			}
 		}
@@ -3357,23 +3619,31 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 		}
 
 		// 2. Localized clipped IRLS arm fitting + symmetry snap.
-		crossHalf := math.Min(math.Max(2.0, pk.strokeW*0.7), 0.25*pk.rx)
-		diagBand := math.Max(12.0, 0.55*pk.rx)
+		crossHalfX := math.Min(math.Max(2.0, pk.strokeW*0.7), 0.25*pk.rx)
+		crossHalfY := math.Min(math.Max(2.0, pk.strokeW*0.7), 0.25*pk.ry)
+		slope := pk.ry / math.Max(pk.rx, 1.0)
+		if slope < 0.35 {
+			slope = 0.35
+		} else if slope > 3.0 {
+			slope = 3.0
+		}
+		diagBand := math.Max(12.0, 0.45*math.Hypot(pk.rx, pk.ry))
 		var posArmIDs, negArmIDs []int
 		for _, id := range localIDs {
 			dx := float64(pts[id].sx) - pk.cx0
 			dy := float64(pts[id].sy) - pk.cy0
-			if math.Abs(dx) <= crossHalf && math.Abs(dy) <= crossHalf {
+			if math.Abs(dx) <= crossHalfX && math.Abs(dy) <= crossHalfY {
 				continue
 			}
-			if dx*dy > 0 && math.Abs(dx-dy) <= diagBand {
+			if dx*dy > 0 && math.Abs(dy-slope*dx) <= diagBand {
 				posArmIDs = append(posArmIDs, id)
-			} else if dx*dy < 0 && math.Abs(dx+dy) <= diagBand {
+			} else if dx*dy < 0 && math.Abs(dy+slope*dx) <= diagBand {
 				negArmIDs = append(negArmIDs, id)
 			}
 		}
 
-		tol := math.Max(2.0, math.Min(pk.strokeW*1.1, 0.25*pk.rx))
+		maxR := math.Max(pk.rx, pk.ry)
+		tol := math.Max(2.0, math.Min(pk.strokeW*1.1, 0.20*maxR))
 		var posLine, negLine day07CandLine
 		hasPosLine, hasNegLine := false, false
 		if len(posArmIDs) >= 4 {
@@ -3407,7 +3677,7 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 				insertTop(cand)
 			}
 			// Also test exact symmetry center directly on raw diagonal arm sets.
-			if mx, my, snapped := day07TrySymmetrySnap(pts, posArmIDs, negArmIDs, int64(math.Round(pk.cx0)), int64(math.Round(pk.cy0)), math.Max(15.0, 0.25*pk.rx)); snapped {
+			if mx, my, snapped := day07TrySymmetrySnap(pts, posArmIDs, negArmIDs, int64(math.Round(pk.cx0)), int64(math.Round(pk.cy0)), math.Max(15.0, 0.25*maxR)); snapped {
 				if snapCand, okSnap := day07ScoreLinesAtCenter(posLine, negLine, big.NewInt(mx), big.NewInt(my), posLine.ux, posLine.uy, negLine.ux, negLine.uy, pts, true, rhoGlobal); okSnap && snapCand.minArm >= 3 {
 					insertTop(snapCand)
 				}
@@ -3486,9 +3756,386 @@ func day07RefineVoidX(pts []day07ShiftedPt, sortedX []int, vp day07VoidPeak) (in
 	return cxEst, cyEst, true
 }
 
+func day07FindSymmetryCands(ctx context.Context, pts []day07ShiftedPt, subset []int, sortedX []int, rhoGlobal float64, fixedBSize int64, insertTop func(day07XCandidate)) error {
+	if len(subset) < 8 {
+		return nil
+	}
+	if fixedBSize < 20 {
+		fixedBSize = 20
+	}
+
+	ptSet := make(map[day07Int2]int, len(subset))
+	for _, id := range subset {
+		ptSet[day07Int2{x: pts[id].sx, y: pts[id].sy}] = id
+	}
+
+	const symBits = 18
+	const symMask = (1 << symBits) - 1
+	counts := make([]uint16, 1<<symBits)
+
+	sampleIDs := subset
+	if len(subset) > 3000 {
+		const targetN = 2000
+		sampled := make([]int, 0, targetN)
+		step := float64(len(subset)) / float64(targetN)
+		for i := 0; i < targetN; i++ {
+			sampled = append(sampled, subset[int(float64(i)*step)])
+		}
+		sampleIDs = sampled
+	}
+
+	hashCenter := func(mx, my int64) uint32 {
+		h := (uint64(mx) * 0x9e3779b97f4a7c15) ^ (uint64(my) * 0xbf58476d1ce4e5b9)
+		h ^= h >> 30
+		return uint32(h) & symMask
+	}
+
+	forEachPair := func(visit func(p1, p2 day07ShiftedPt)) error {
+		n := len(sampleIDs)
+		for i := 0; i < n; i++ {
+			if i&127 == 0 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			}
+			p1 := pts[sampleIDs[i]]
+			for j := i + 1; j < n; j++ {
+				visit(p1, pts[sampleIDs[j]])
+			}
+		}
+		if len(subset) > 3000 {
+			const win = 32
+			m := len(sortedX)
+			for i := 0; i < m; i++ {
+				if i&1023 == 0 {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+				}
+				p1 := pts[sortedX[i]]
+				lim := i + win
+				if lim > m {
+					lim = m
+				}
+				for j := i + 1; j < lim; j++ {
+					visit(p1, pts[sortedX[j]])
+				}
+			}
+		}
+		return nil
+	}
+
+	if err := forEachPair(func(p1, p2 day07ShiftedPt) {
+		sx := p1.sx + p2.sx
+		sy := p1.sy + p2.sy
+		if (sx&1) != 0 || (sy&1) != 0 {
+			return
+		}
+		h := hashCenter(sx>>1, sy>>1)
+		if counts[h] < 65535 {
+			counts[h]++
+		}
+	}); err != nil {
+		return err
+	}
+
+	minPairs := 6
+	if len(subset) < 40 {
+		minPairs = 4
+	}
+	minThreshold := uint16(minPairs)
+
+	exactVotes := make(map[day07Int2]int)
+	if err := forEachPair(func(p1, p2 day07ShiftedPt) {
+		sx := p1.sx + p2.sx
+		sy := p1.sy + p2.sy
+		if (sx&1) != 0 || (sy&1) != 0 {
+			return
+		}
+		mx := sx >> 1
+		my := sy >> 1
+		if counts[hashCenter(mx, my)] >= minThreshold {
+			exactVotes[day07Int2{x: mx, y: my}]++
+		}
+	}); err != nil {
+		return err
+	}
+
+	if len(exactVotes) == 0 {
+		return nil
+	}
+
+	type symCenter struct {
+		c     day07Int2
+		votes int
+	}
+	centers := make([]symCenter, 0, len(exactVotes))
+	for k, v := range exactVotes {
+		if v >= minPairs {
+			centers = append(centers, symCenter{c: k, votes: v})
+		}
+	}
+	if len(centers) == 0 {
+		return nil
+	}
+	sort.Slice(centers, func(i, j int) bool {
+		if centers[i].votes != centers[j].votes {
+			return centers[i].votes > centers[j].votes
+		}
+		if centers[i].c.x != centers[j].c.x {
+			return centers[i].c.x < centers[j].c.x
+		}
+		return centers[i].c.y < centers[j].c.y
+	})
+
+	var distinct []day07Int2
+	bucketCounts := make(map[day07Int2]int, 24)
+	for _, sc := range centers {
+		bk := day07Int2{x: sc.c.x / fixedBSize, y: sc.c.y / fixedBSize}
+		if bucketCounts[bk] >= 2 {
+			continue
+		}
+		tooClose := false
+		for _, prev := range distinct {
+			dx := sc.c.x - prev.x
+			if dx < 0 {
+				dx = -dx
+			}
+			dy := sc.c.y - prev.y
+			if dy < 0 {
+				dy = -dy
+			}
+			if dx < 8 && dy < 8 {
+				tooClose = true
+				break
+			}
+		}
+		if !tooClose {
+			bucketCounts[bk]++
+			distinct = append(distinct, sc.c)
+			if len(distinct) >= 24 {
+				break
+			}
+		}
+	}
+
+	fitArmPinned := func(armIDs []int, wantPos bool, mx, my int64, maxR float64) (day07CandLine, bool) {
+		var a, b float64
+		var okFit bool
+		if fa, fb, _, fPos, ok := day07FitOrthogonalTrimmed(pts, armIDs, 3.0); ok && fPos == wantPos {
+			a, b, okFit = fa, fb, true
+		} else if fa, fb, _, fPos, ok := day07FitOrthogonalWithRatio(pts, armIDs, 1.5); ok && fPos == wantPos {
+			a, b, okFit = fa, fb, true
+		}
+		if !okFit {
+			return day07CandLine{}, false
+		}
+		c := a*float64(mx) + b*float64(my)
+		dists := make([]float64, len(armIDs))
+		for i, id := range armIDs {
+			pt := pts[id]
+			dists[i] = math.Abs(a*float64(pt.sx) + b*float64(pt.sy) - c)
+		}
+		sort.Float64s(dists)
+		p85 := dists[(85*(len(dists)-1))/100]
+		tol := math.Max(1.0, p85*1.15)
+		tolCap := math.Min(math.Max(12.0, 0.16*maxR), 0.28*maxR)
+		if tol > tolCap {
+			tol = tolCap
+		}
+		boxR := 1.3 * maxR
+		if boxR < 20.0 {
+			boxR = 20.0
+		}
+		localBox := day07ExtractBoxSortedX(pts, sortedX, float64(mx)-boxR, float64(mx)+boxR, float64(my)-boxR, float64(my)+boxR)
+		ap := day07BuildApproxLineFromPts(wantPos, a, b, c, pts, localBox, tol, rhoGlobal)
+		if len(ap.pts) < 4 {
+			return day07CandLine{}, false
+		}
+		ux, uy := -ap.b, ap.a
+		if ux < 0 {
+			ux, uy = -ux, -uy
+		}
+		return day07CandLine{
+			isExact: false,
+			approx:  ap,
+			ux:      ux,
+			uy:      uy,
+			effW:    ap.effW,
+			pts:     ap.pts,
+			inSet:   ap.inlier,
+		}, true
+	}
+
+	for _, ctr := range distinct {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		mx, my := ctr.x, ctr.y
+		var symIDs []int
+		qNE, qSW, qNW, qSE := 0, 0, 0, 0
+		var posArmIDs, negArmIDs []int
+		var symDists []float64
+
+		for _, id := range subset {
+			pt := pts[id]
+			if pt.sx == mx && pt.sy == my {
+				continue
+			}
+			rx := 2*mx - pt.sx
+			ry := 2*my - pt.sy
+			if _, ok := ptSet[day07Int2{x: rx, y: ry}]; !ok {
+				continue
+			}
+			symIDs = append(symIDs, id)
+			dx := pt.sx - mx
+			dy := pt.sy - my
+			dist := math.Hypot(float64(dx), float64(dy))
+			symDists = append(symDists, dist)
+			if dx > 0 && dy > 0 {
+				qNE++
+				posArmIDs = append(posArmIDs, id)
+			} else if dx < 0 && dy < 0 {
+				qSW++
+				posArmIDs = append(posArmIDs, id)
+			} else if dx < 0 && dy > 0 {
+				qNW++
+				negArmIDs = append(negArmIDs, id)
+			} else if dx > 0 && dy < 0 {
+				qSE++
+				negArmIDs = append(negArmIDs, id)
+			}
+		}
+
+		if len(symIDs) < 8 || qNE < 2 || qSW < 2 || qNW < 2 || qSE < 2 {
+			continue
+		}
+
+		sort.Float64s(symDists)
+		maxR := symDists[len(symDists)-1]
+		if len(symDists) >= 8 {
+			p85Dist := symDists[(85*(len(symDists)-1))/100]
+			if maxR > 2.0*math.Max(p85Dist, 1.0) {
+				maxR = 2.0 * p85Dist
+			}
+		}
+		if maxR < 1.0 {
+			maxR = 1.0
+		}
+
+		// Sub-check A: O(|symIDs|) exact rays passing through (mx, my).
+		rayGroups := make(map[day07Slope][]int)
+		for _, id := range symIDs {
+			pt := pts[id]
+			dx := pt.sx - mx
+			dy := pt.sy - my
+			if dx == 0 || dy == 0 {
+				continue
+			}
+			g := gcd64(dx, dy)
+			a := -dy / g
+			b := dx / g
+			if a < 0 {
+				a = -a
+				b = -b
+			}
+			sl := day07Slope{a: a, b: b}
+			rayGroups[sl] = append(rayGroups[sl], id)
+		}
+		var posRays, negRays []day07CandLine
+		for sl, ids := range rayGroups {
+			if len(ids) < 4 {
+				continue
+			}
+			norm := math.Hypot(float64(sl.a), float64(sl.b))
+			effW := 1.0 / norm
+			ux, uy := day07LineDir(sl.a, sl.b)
+			var tMin, tMax *big.Int
+			set := make(map[int]bool, len(ids))
+			for _, id := range ids {
+				set[id] = true
+				t := day07DotT(pts[id], ux, uy, true)
+				if tMin == nil || t.Cmp(tMin) < 0 {
+					tMin = t
+				}
+				if tMax == nil || t.Cmp(tMax) > 0 {
+					tMax = t
+				}
+			}
+			span := new(big.Int).Sub(tMax, tMin)
+			spanF := math.Max(day07BigIntFloat64(span)/norm, 1.0)
+			llrRaw := day07PoissonLLR(float64(len(ids)), rhoGlobal*spanF*effW)
+			mdlPen := 2.0 * math.Log(math.Max(norm, 1.0))
+			cVal := big.NewInt(sl.a*mx + sl.b*my)
+			candLine := day07CandLine{
+				isExact: true,
+				exact: day07ExactLine{
+					a:     sl.a,
+					b:     sl.b,
+					cNum:  cVal,
+					cDen:  1,
+					pts:   ids,
+					tMin:  tMin,
+					tMax:  tMax,
+					span:  span,
+					effW:  effW,
+					llr1D: math.Max(llrRaw-mdlPen, 0),
+				},
+				ux:    float64(ux) / norm,
+				uy:    float64(uy) / norm,
+				effW:  effW,
+				pts:   ids,
+				inSet: set,
+			}
+			if sl.b < 0 {
+				posRays = append(posRays, candLine)
+			} else {
+				negRays = append(negRays, candLine)
+			}
+		}
+		sortRays := func(rays []day07CandLine) []day07CandLine {
+			sort.Slice(rays, func(i, j int) bool {
+				if len(rays[i].pts) != len(rays[j].pts) {
+					return len(rays[i].pts) > len(rays[j].pts)
+				}
+				return rays[i].exact.llr1D > rays[j].exact.llr1D
+			})
+			if len(rays) > 12 {
+				return rays[:12]
+			}
+			return rays
+		}
+		posRays = sortRays(posRays)
+		negRays = sortRays(negRays)
+		for _, l1 := range posRays {
+			for _, l2 := range negRays {
+				if cand, ok := day07EvalCandPair(l1, l2, pts, true, rhoGlobal); ok {
+					insertTop(cand)
+				}
+			}
+		}
+
+		// Sub-check B: trimmed arm fitting pinned to exact (mx, my).
+		if len(posArmIDs) >= 4 && len(negArmIDs) >= 4 {
+			posLine, okPos := fitArmPinned(posArmIDs, true, mx, my, maxR)
+			negLine, okNeg := fitArmPinned(negArmIDs, false, mx, my, maxR)
+			if okPos && okNeg {
+				if cand, ok := day07ScoreLinesAtCenter(posLine, negLine, big.NewInt(mx), big.NewInt(my), posLine.ux, posLine.uy, negLine.ux, negLine.uy, pts, true, rhoGlobal); ok && cand.minArm >= 2 {
+					cand.isExact = true
+					insertTop(cand)
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
 func day07RescoreLocalDensity(cand day07XCandidate, pts []day07ShiftedPt, sortedX []int, rhoGlobal float64) (day07XCandidate, bool) {
 	halfOuter := 1.5 * cand.bestR
 	halfInner := 1.05 * cand.bestR
+	halfCore := 0.70 * cand.bestR
+	halfTight := 0.35 * cand.bestR
 	xLo := cand.cxS - halfOuter
 	xHi := cand.cxS + halfOuter
 	yLo := cand.cyS - halfOuter
@@ -3497,12 +4144,22 @@ func day07RescoreLocalDensity(cand day07XCandidate, pts []day07ShiftedPt, sorted
 	xInHi := cand.cxS + halfInner
 	yInLo := cand.cyS - halfInner
 	yInHi := cand.cyS + halfInner
+	xCoreLo := cand.cxS - halfCore
+	xCoreHi := cand.cxS + halfCore
+	yCoreLo := cand.cyS - halfCore
+	yCoreHi := cand.cyS + halfCore
+	xTightLo := cand.cxS - halfTight
+	xTightHi := cand.cxS + halfTight
+	yTightLo := cand.cyS - halfTight
+	yTightHi := cand.cyS + halfTight
 
 	startIdx := sort.Search(len(sortedX), func(i int) bool {
 		return float64(pts[sortedX[i]].sx) >= xLo
 	})
 	nBgOuter := 0
 	nBgInner := 0
+	nBgCore := 0
+	nBgTight := 0
 	for i := startIdx; i < len(sortedX); i++ {
 		id := sortedX[i]
 		px := float64(pts[id].sx)
@@ -3519,13 +4176,33 @@ func day07RescoreLocalDensity(cand day07XCandidate, pts []day07ShiftedPt, sorted
 		nBgOuter++
 		if px >= xInLo && px <= xInHi && py >= yInLo && py <= yInHi {
 			nBgInner++
+			if px >= xCoreLo && px <= xCoreHi && py >= yCoreLo && py <= yCoreHi {
+				nBgCore++
+				if px >= xTightLo && px <= xTightHi && py >= yTightLo && py <= yTightHi {
+					nBgTight++
+				}
+			}
 		}
 	}
 
 	r := math.Max(cand.bestR, 1.0)
-	areaOuter := math.Max(9.0*r*r-3.0*r*(cand.w1Eff+cand.w2Eff), 0.25*9.0*r*r)
-	areaInner := math.Max(4.41*r*r-2.1*r*(cand.w1Eff+cand.w2Eff), 0.25*4.41*r*r)
+	areaOuter := math.Max(9.0*r*r-3.9*r*(cand.w1Eff+cand.w2Eff)+cand.w1Eff*cand.w2Eff, 0.15*9.0*r*r)
+	areaInner := math.Max(4.41*r*r-2.73*r*(cand.w1Eff+cand.w2Eff)+cand.w1Eff*cand.w2Eff, 0.15*4.41*r*r)
 	rhoLocal := math.Max(float64(nBgOuter)/areaOuter, float64(nBgInner)/areaInner)
+	areaCore := math.Max(1.96*r*r-1.82*r*(cand.w1Eff+cand.w2Eff)+cand.w1Eff*cand.w2Eff, 0.10*1.96*r*r)
+	if nBgCore >= 3 && areaCore >= 0.15*1.96*r*r {
+		rhoCore := float64(nBgCore) / areaCore
+		if rhoCore > rhoLocal {
+			rhoLocal = rhoCore
+		}
+	}
+	areaTight := 0.49*r*r - 0.91*r*(cand.w1Eff+cand.w2Eff) + cand.w1Eff*cand.w2Eff
+	if nBgTight >= 6 && areaTight >= 0.25*0.49*r*r {
+		rhoTight := float64(nBgTight) / areaTight
+		if rhoTight > rhoLocal {
+			rhoLocal = rhoTight
+		}
+	}
 	rhoEff := math.Max(rhoGlobal, rhoLocal)
 
 	lam1 := rhoEff * r * cand.w1Eff
@@ -3545,7 +4222,40 @@ func day07RescoreLocalDensity(cand day07XCandidate, pts []day07ShiftedPt, sorted
 	}
 	cand.minArmLLR = minArmLLR
 	cand.score = (minArmLLR + 0.15*excessLLR) * cand.balFactor * cand.symmFac
+	cand.localPurity = float64(cand.totalPts) / math.Max(float64(cand.totalPts+nBgInner), 1.0)
 	return cand, true
+}
+
+func day07SpatialDedupCands(cands []day07XCandidate, small bool, fixedBSize int64, maxPerBucket, maxTotal int) []day07XCandidate {
+	sort.Slice(cands, func(i, j int) bool {
+		return day07CandidateBetter(cands[i], cands[j])
+	})
+	if !small {
+		if len(cands) > maxTotal {
+			return cands[:maxTotal]
+		}
+		return cands
+	}
+	if fixedBSize < 20 {
+		fixedBSize = 20
+	}
+	bucketCounts := make(map[day07Int2]int, len(cands))
+	kept := make([]day07XCandidate, 0, maxTotal)
+	for _, cand := range cands {
+		bk := day07Int2{
+			x: cand.cx.Int64() / fixedBSize,
+			y: cand.cy.Int64() / fixedBSize,
+		}
+		if bucketCounts[bk] >= maxPerBucket {
+			continue
+		}
+		bucketCounts[bk]++
+		kept = append(kept, cand)
+		if len(kept) >= maxTotal {
+			break
+		}
+	}
+	return kept
 }
 
 func day07FindGiantXForSubset(ctx context.Context, pts []day07ShiftedPt, subset []int, small bool) (day07XCandidate, bool, error) {
@@ -3554,6 +4264,10 @@ func day07FindGiantXForSubset(ctx context.Context, pts []day07ShiftedPt, subset 
 	}
 
 	rhoGlobal, rhoBase, robustSpan, sortedX := day07SubsetDensity(pts, subset, small)
+	fixedBSize := int64(robustSpan / 24.0)
+	if fixedBSize < 20 {
+		fixedBSize = 20
+	}
 
 	posExact, negExact, err := day07FindTier1Lines(ctx, pts, subset, sortedX, small, rhoBase)
 	if err != nil {
@@ -3590,11 +4304,8 @@ func day07FindGiantXForSubset(ctx context.Context, pts []day07ShiftedPt, subset 
 	var topCands []day07XCandidate
 	insertTop := func(cand day07XCandidate) {
 		topCands = append(topCands, cand)
-		if len(topCands) > 300 {
-			sort.Slice(topCands, func(i, j int) bool {
-				return day07CandidateBetter(topCands[i], topCands[j])
-			})
-			topCands = topCands[:180]
+		if len(topCands) > 400 {
+			topCands = day07SpatialDedupCands(topCands, small, fixedBSize, 3, 240)
 		}
 	}
 
@@ -3612,7 +4323,7 @@ func day07FindGiantXForSubset(ctx context.Context, pts []day07ShiftedPt, subset 
 	var voidPeak day07VoidPeak
 	foundVoid := false
 
-	// Run Tier 2 and multi-scale 2D template detector when small && len(subset) >= 8.
+	// Run Tier 2, multi-scale 2D template detector, and 180-degree symmetry voter when small && len(subset) >= 8.
 	if small && len(subset) >= 8 {
 		posApprox, negApprox, err := day07FindTier2Lines(ctx, pts, subset, sortedX, rhoBase, robustSpan)
 		if err != nil {
@@ -3657,45 +4368,18 @@ func day07FindGiantXForSubset(ctx context.Context, pts []day07ShiftedPt, subset 
 		if err != nil {
 			return day07XCandidate{}, false, err
 		}
+
+		if err := day07FindSymmetryCands(ctx, pts, subset, sortedX, rhoGlobal, fixedBSize, insertTop); err != nil {
+			return day07XCandidate{}, false, err
+		}
 	}
 
 	var best day07XCandidate
 	found := false
 
 	if len(topCands) > 0 {
-		sort.Slice(topCands, func(i, j int) bool {
-			return day07CandidateBetter(topCands[i], topCands[j])
-		})
-
 		// Spatially deduplicate before local-density rescoring so dense clusters cannot evict other regions.
-		var toRescore []day07XCandidate
-		if small {
-			bucketCounts := make(map[day07Int2]int, len(topCands))
-			for _, cand := range topCands {
-				bSize := int64(cand.bestR / 4.0)
-				if bSize < 10 {
-					bSize = 10
-				}
-				bk := day07Int2{
-					x: cand.cx.Int64() / bSize,
-					y: cand.cy.Int64() / bSize,
-				}
-				if bucketCounts[bk] >= 2 {
-					continue
-				}
-				bucketCounts[bk]++
-				toRescore = append(toRescore, cand)
-				if len(toRescore) >= 120 {
-					break
-				}
-			}
-		} else {
-			if len(topCands) > 120 {
-				toRescore = topCands[:120]
-			} else {
-				toRescore = topCands
-			}
-		}
+		toRescore := day07SpatialDedupCands(topCands, small, fixedBSize, 3, 200)
 
 		for _, cand := range toRescore {
 			rescored := cand
@@ -3713,8 +4397,8 @@ func day07FindGiantXForSubset(ctx context.Context, pts []day07ShiftedPt, subset 
 		}
 	}
 
-	// Void-X fallback when a strong carved-out X void exists and outscores positive candidates.
-	if foundVoid && voidPeak.minExpected >= 8.0 && (!found || best.minArmLLR < 6.0 || best.score < 8.0 || best.minArmLLR < voidPeak.minExpected) {
+	// Void-X fallback when a strong carved-out X void exists and no strong positive X beats it.
+	if foundVoid && voidPeak.minExpected >= 8.0 && (!found || best.minArmLLR < 6.0 || (best.minArmLLR < 10.0 && voidPeak.minExpected > best.score*1.5)) {
 		if vx, vy, ok := day07RefineVoidX(pts, sortedX, voidPeak); ok {
 			voidCand := day07XCandidate{
 				score:     voidPeak.minExpected,
@@ -3735,10 +4419,14 @@ func day07FindGiantXForSubset(ctx context.Context, pts []day07ShiftedPt, subset 
 		}
 	}
 
+	if found {
+		best.subsetPurity = float64(best.totalPts) / math.Max(float64(len(subset)), 1.0)
+	}
+
 	return best, found, nil
 }
 
-func findDay07GiantX(ctx context.Context, allPoints []day07IntPoint, sinkPoints []day07IntPoint, nonShovelPoints []day07IntPoint) (day07IntPoint, error) {
+func findDay07GiantX(ctx context.Context, allPoints []day07IntPoint, subsets [][]day07IntPoint) (day07IntPoint, error) {
 	if len(allPoints) < 4 {
 		return day07IntPoint{}, fmt.Errorf("y2026 day07: insufficient integer points (%d) to form an X", len(allPoints))
 	}
@@ -3778,6 +4466,7 @@ func findDay07GiantX(ctx context.Context, allPoints []day07IntPoint, sinkPoints 
 				ids = append(ids, id)
 			}
 		}
+		sort.Ints(ids)
 		return ids
 	}
 
@@ -3789,10 +4478,26 @@ func findDay07GiantX(ctx context.Context, allPoints []day07IntPoint, sinkPoints 
 	chosen := allBest
 	chosenFound := allFound
 
+	seenSubsets := make(map[string]bool)
+	subsetFingerprint := func(ids []int) string {
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "%d:", len(ids))
+		for _, id := range ids {
+			fmt.Fprintf(&sb, "%d,", id)
+		}
+		return sb.String()
+	}
+
 	considerSubset := func(subIDs []int) error {
 		if len(subIDs) < 4 || len(subIDs) >= len(allIDs) {
 			return nil
 		}
+		fp := subsetFingerprint(subIDs)
+		if seenSubsets[fp] {
+			return nil
+		}
+		seenSubsets[fp] = true
+
 		subBest, subFound, err := day07FindGiantXForSubset(ctx, pts, subIDs, small)
 		if err != nil {
 			return err
@@ -3800,22 +4505,42 @@ func findDay07GiantX(ctx context.Context, allPoints []day07IntPoint, sinkPoints 
 		if !subFound || subBest.minArm < 2 {
 			return nil
 		}
-		threshold := chosen.score
-		if chosenFound && chosen.minArmLLR >= 12.0 {
-			threshold = chosen.score * 1.10
+
+		accept := false
+		if !chosenFound {
+			accept = true
+		} else {
+			threshold := chosen.score
+			if chosen.minArmLLR >= 12.0 {
+				threshold = chosen.score * 1.10
+			}
+			if subBest.score > threshold {
+				accept = true
+			} else if subBest.minArm >= 4 && subBest.minArmLLR >= 15.0 &&
+				subBest.subsetPurity >= 0.55 && subBest.localPurity >= 0.75 &&
+				chosen.localPurity < 0.50 && subBest.minArmLLR >= chosen.minArmLLR*0.50 {
+				// Clean-subset purity override.
+				accept = true
+			} else if subBest.minArm >= 3 && subBest.minArmLLR >= 12.0 &&
+				subBest.localPurity >= 0.75 && subBest.isExact &&
+				(!chosen.isExact || chosen.localPurity < 0.55) &&
+				math.Hypot(subBest.cxS-chosen.cxS, subBest.cyS-chosen.cyS) <= math.Max(chosen.bestR, subBest.bestR) {
+				// Same-region exact-refinement override.
+				accept = true
+			}
 		}
-		if !chosenFound || subBest.score > threshold {
+
+		if accept {
 			chosen = subBest
 			chosenFound = true
 		}
 		return nil
 	}
 
-	if err := considerSubset(mapSubsetIDs(sinkPoints)); err != nil {
-		return day07IntPoint{}, err
-	}
-	if err := considerSubset(mapSubsetIDs(nonShovelPoints)); err != nil {
-		return day07IntPoint{}, err
+	for _, sub := range subsets {
+		if err := considerSubset(mapSubsetIDs(sub)); err != nil {
+			return day07IntPoint{}, err
+		}
 	}
 
 	if !chosenFound {
@@ -3834,7 +4559,7 @@ func solveDay07Part2(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 
-	known, sinks, err := solveAllDay07Locations(ctx, rules)
+	known, sinks, compID, err := solveAllDay07Locations(ctx, rules)
 	if err != nil {
 		return "", err
 	}
@@ -3878,13 +4603,59 @@ func solveDay07Part2(ctx context.Context, input string) (string, error) {
 	}
 
 	allPoints := dedup(nil)
-	sinkPoints := dedup(func(name string) bool { return sinks[name] })
-	var nonShovelPoints []day07IntPoint
+	var subsets [][]day07IntPoint
+	subsets = append(subsets, dedup(func(name string) bool { return sinks[name] }))
 	if len(shovelVars) > 0 {
-		nonShovelPoints = dedup(func(name string) bool { return !shovelVars[name] })
+		subsets = append(subsets, dedup(func(name string) bool { return !shovelVars[name] }))
+		subsets = append(subsets, dedup(func(name string) bool { return sinks[name] && !shovelVars[name] }))
 	}
 
-	center, err := findDay07GiantX(ctx, allPoints, sinkPoints, nonShovelPoints)
+	// Up to top 3 largest non-SHOVEL connected components with >= 8 unique integer points.
+	compPtCounts := make(map[int]map[string]bool)
+	for name, pt := range known {
+		if len(shovelVars) > 0 && shovelVars[name] {
+			continue
+		}
+		if !pt.x.IsInt() || !pt.y.IsInt() {
+			continue
+		}
+		cid := compID[name]
+		if cid == 0 {
+			continue
+		}
+		key := pt.x.Num().String() + "," + pt.y.Num().String()
+		if compPtCounts[cid] == nil {
+			compPtCounts[cid] = make(map[string]bool)
+		}
+		compPtCounts[cid][key] = true
+	}
+	type compRank struct {
+		cid int
+		cnt int
+	}
+	var rankedComps []compRank
+	for cid, ptsMap := range compPtCounts {
+		if len(ptsMap) >= 8 {
+			rankedComps = append(rankedComps, compRank{cid: cid, cnt: len(ptsMap)})
+		}
+	}
+	sort.Slice(rankedComps, func(i, j int) bool {
+		if rankedComps[i].cnt != rankedComps[j].cnt {
+			return rankedComps[i].cnt > rankedComps[j].cnt
+		}
+		return rankedComps[i].cid < rankedComps[j].cid
+	})
+	if len(rankedComps) > 3 {
+		rankedComps = rankedComps[:3]
+	}
+	for _, rc := range rankedComps {
+		cid := rc.cid
+		subsets = append(subsets, dedup(func(name string) bool {
+			return (len(shovelVars) == 0 || !shovelVars[name]) && compID[name] == cid
+		}))
+	}
+
+	center, err := findDay07GiantX(ctx, allPoints, subsets)
 	if err != nil {
 		return "", err
 	}
