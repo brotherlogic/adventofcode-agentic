@@ -11094,3 +11094,27 @@ func TestAllRegisters2025Day07Part2(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "40")
 	}
 }
+
+func TestAllRegisters2025Day08Part1(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2025, Day: 8, Part: 1})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2025, 8, 1)")
+	}
+
+	var sb strings.Builder
+	for x := 0; x < 46; x++ {
+		fmt.Fprintf(&sb, "%d,0,0\n", x)
+	}
+	for x := 10000; x <= 10002; x++ {
+		fmt.Fprintf(&sb, "%d,0,0\n", x)
+	}
+	fmt.Fprintf(&sb, "20000,0,0\n20001,0,0\n30000,0,0\n")
+
+	got, err := fn(context.Background(), sb.String())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "276" {
+		t.Fatalf("got %q, want %q", got, "276")
+	}
+}
