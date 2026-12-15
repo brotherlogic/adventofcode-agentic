@@ -11509,3 +11509,47 @@ func TestAllRegisters2026Day06Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "6")
 	}
 }
+
+func TestAllRegisters2026Day06Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2026, Day: 6, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2026, 6, 2)")
+	}
+
+	const n = 31
+	names := make([][]string, n)
+	for r := 0; r < n; r++ {
+		names[r] = make([]string, n)
+		for c := 0; c < n; c++ {
+			names[r][c] = fmt.Sprintf("L%d_%d", r, c)
+		}
+	}
+	names[18][0] = "1"
+	names[0][29] = "2"
+	names[27][5] = "3"
+	names[5][7] = "2026"
+
+	var b strings.Builder
+	for r := 0; r < n; r++ {
+		for c := 0; c < n; c++ {
+			var nbrs []string
+			if r+1 < n {
+				nbrs = append(nbrs, names[r+1][c])
+			}
+			if c+1 < n {
+				nbrs = append(nbrs, names[r][c+1])
+			}
+			if len(nbrs) > 0 {
+				fmt.Fprintf(&b, "%s-%s\n", names[r][c], strings.Join(nbrs, ","))
+			}
+		}
+	}
+
+	got, err := fn(context.Background(), b.String())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "34,37" {
+		t.Fatalf("got %q, want %q", got, "34,37")
+	}
+}
