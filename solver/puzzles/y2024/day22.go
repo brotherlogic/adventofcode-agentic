@@ -12,10 +12,15 @@ import (
 const (
 	day22PruneMask uint64 = 0xFFFFFF
 	day22Steps            = 2000
+	day22DiffOffset       = 9
+	day22DiffBase         = 19
+	day22SeqMod           = day22DiffBase * day22DiffBase * day22DiffBase // 6859
+	day22SeqSpace         = day22SeqMod * day22DiffBase                   // 130321
 )
 
 func init() {
 	registry.Register(2024, 22, 1, solveDay22Part1)
+	registry.Register(2024, 22, 2, solveDay22Part2)
 }
 
 func parseDay22Secrets(ctx context.Context, input string) ([]uint64, error) {
@@ -91,4 +96,60 @@ func solveDay22Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatUint(total, 10), nil
+}
+
+func day22BestBananas(ctx context.Context, secrets []uint64, steps int) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if steps < 4 {
+		return 0, nil
+	}
+
+	totals := make([]uint64, day22SeqSpace)
+	seen := make([]int, day22SeqSpace)
+	var best uint64
+
+	for buyerIdx, s := range secrets {
+		if buyerIdx&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+
+		stamp := buyerIdx + 1
+		prevPrice := int(s % 10)
+		idx := 0
+
+		for step := 1; step <= steps; step++ {
+			s = day22NextSecret(s)
+			price := int(s % 10)
+			diff := price - prevPrice
+			prevPrice = price
+			idx = (idx%day22SeqMod)*day22DiffBase + (diff + day22DiffOffset)
+			if step >= 4 && seen[idx] != stamp {
+				seen[idx] = stamp
+				totals[idx] += uint64(price)
+				if totals[idx] > best {
+					best = totals[idx]
+				}
+			}
+		}
+	}
+
+	return best, nil
+}
+
+func solveDay22Part2(ctx context.Context, input string) (string, error) {
+	secrets, err := parseDay22Secrets(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	best, err := day22BestBananas(ctx, secrets, day22Steps)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.FormatUint(best, 10), nil
 }
