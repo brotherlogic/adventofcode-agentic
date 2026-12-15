@@ -257,3 +257,161 @@ func TestDay21Part1RegistryLookup(t *testing.T) {
 		t.Fatalf("registered solver returned %q, want %q", got, "126384")
 	}
 }
+
+func TestDay21Part2SampleCodeLengths(t *testing.T) {
+	memo := make(map[day21MemoKey]int64)
+
+	tests := []struct {
+		code string
+		want int64
+	}{
+		{code: "029A", want: 82050061710},
+		{code: "980A", want: 72242026390},
+		{code: "179A", want: 81251039228},
+		{code: "456A", want: 80786362258},
+		{code: "379A", want: 77985628636},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.code, func(t *testing.T) {
+			got := day21CodeLength(tc.code, day21Part2DirRobots, memo)
+			if got != tc.want {
+				t.Fatalf("day21CodeLength(%q, %d) = %d, want %d", tc.code, day21Part2DirRobots, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSolveDay21Part2Sample(t *testing.T) {
+	got, err := solveDay21Part2(context.Background(), day21SampleInput)
+	if err != nil {
+		t.Fatalf("solveDay21Part2 returned unexpected error: %v", err)
+	}
+	if got != "154115708116294" {
+		t.Fatalf("solveDay21Part2(sample) = %q, want %q", got, "154115708116294")
+	}
+}
+
+func TestDay21Part2BottomUpDPVerification(t *testing.T) {
+	dirButtons := []byte{'^', 'A', '<', 'v', '>'}
+
+	// Build bottom-up pair transition costs from depth 0 up to day21Part2DirRobots.
+	costs := make([]map[[2]byte]int64, day21Part2DirRobots+1)
+	costs[0] = make(map[[2]byte]int64, len(dirButtons)*len(dirButtons))
+	for _, a := range dirButtons {
+		for _, b := range dirButtons {
+			costs[0][[2]byte{a, b}] = 1
+		}
+	}
+
+	for d := 1; d <= day21Part2DirRobots; d++ {
+		costs[d] = make(map[[2]byte]int64, len(dirButtons)*len(dirButtons))
+		for _, a := range dirButtons {
+			for _, b := range dirButtons {
+				paths := day21ShortestPaths(day21DirPos[a], day21DirPos[b], day21DirGap)
+				best := int64(-1)
+				for _, p := range paths {
+					var sum int64
+					cur := byte('A')
+					for i := 0; i < len(p); i++ {
+						sum += costs[d-1][[2]byte{cur, p[i]}]
+						cur = p[i]
+					}
+					if best == -1 || sum < best {
+						best = sum
+					}
+				}
+				costs[d][[2]byte{a, b}] = best
+			}
+		}
+	}
+
+	bottomUpCodeLen := func(code string, depth int) int64 {
+		var total int64
+		cur := byte('A')
+		for i := 0; i < len(code); i++ {
+			paths := day21ShortestPaths(day21NumPos[cur], day21NumPos[code[i]], day21NumGap)
+			best := int64(-1)
+			for _, p := range paths {
+				var sum int64
+				dCur := byte('A')
+				for j := 0; j < len(p); j++ {
+					sum += costs[depth][[2]byte{dCur, p[j]}]
+					dCur = p[j]
+				}
+				if best == -1 || sum < best {
+					best = sum
+				}
+			}
+			total += best
+			cur = code[i]
+		}
+		return total
+	}
+
+	memo := make(map[day21MemoKey]int64)
+	codes := []string{"029A", "980A", "179A", "456A", "379A"}
+	checkDepths := []int{2, 3, day21Part2DirRobots}
+
+	for _, code := range codes {
+		var prev int64
+		for d := 0; d <= day21Part2DirRobots; d++ {
+			curLen := bottomUpCodeLen(code, d)
+			if d > 0 && curLen <= prev {
+				t.Fatalf("expected strictly increasing length for %s at depth %d: prev=%d cur=%d", code, d, prev, curLen)
+			}
+			prev = curLen
+		}
+		for _, depth := range checkDepths {
+			got := day21CodeLength(code, depth, memo)
+			want := bottomUpCodeLen(code, depth)
+			if got != want {
+				t.Fatalf("code %s at depth %d: memo=%d, bottom-up=%d", code, depth, got, want)
+			}
+		}
+	}
+}
+
+func TestSolveDay21Part2InvalidInputs(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace only", input: "   \n\r\n  "},
+		{name: "missing trailing A", input: "029"},
+		{name: "invalid char", input: "02XA"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay21Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestSolveDay21Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay21Part2(ctx, day21SampleInput)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestDay21Part2RegistryLookup(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2024, Day: 21, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2024, 21, 2) to be registered")
+	}
+	got, err := fn(context.Background(), day21SampleInput)
+	if err != nil {
+		t.Fatalf("registered solver returned error: %v", err)
+	}
+	if got != "154115708116294" {
+		t.Fatalf("registered solver returned %q, want %q", got, "154115708116294")
+	}
+}
