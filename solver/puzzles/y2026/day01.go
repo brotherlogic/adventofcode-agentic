@@ -13,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2026, 1, 1, solveDay01Part1)
+	registry.Register(2026, 1, 2, solveDay01Part2)
 }
 
 type day01IDCount struct {
@@ -70,6 +71,14 @@ func parseDay01IDs(ctx context.Context, input string) ([]*big.Int, error) {
 }
 
 func solveDay01Part1(ctx context.Context, input string) (string, error) {
+	return solveDay01(ctx, input, false)
+}
+
+func solveDay01Part2(ctx context.Context, input string) (string, error) {
+	return solveDay01(ctx, input, true)
+}
+
+func solveDay01(ctx context.Context, input string, leastCommon bool) (string, error) {
 	ids, err := parseDay01IDs(ctx, input)
 	if err != nil {
 		return "", err
@@ -102,6 +111,9 @@ func solveDay01Part1(ctx context.Context, input string) (string, error) {
 
 	sort.Slice(entries, func(i, j int) bool {
 		if entries[i].count != entries[j].count {
+			if leastCommon {
+				return entries[i].count < entries[j].count
+			}
 			return entries[i].count > entries[j].count
 		}
 		return entries[i].id.Cmp(entries[j].id) < 0
