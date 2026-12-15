@@ -3,6 +3,8 @@ package y2024
 import (
 	"context"
 	"fmt"
+	"math/big"
+	"math/bits"
 	"strconv"
 	"strings"
 
@@ -11,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2024, 19, 1, solveDay19Part1)
+	registry.Register(2024, 19, 2, solveDay19Part2)
 }
 
 type day19Input struct {
@@ -219,4 +222,126 @@ func solveDay19Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(count), nil
+}
+
+// day19CountDesignWays counts the number of ways design can be formed by
+// concatenating available patterns using bottom-up DP and trie prefix matching.
+// It returns (0, false) if any intermediate or final count overflows uint64.
+func day19CountDesignWays(trie day19Trie, design string) (uint64, bool) {
+	if len(design) == 0 {
+		return 0, true
+	}
+
+	ways := make([]uint64, len(design)+1)
+	ways[0] = 1
+
+	for i := 0; i < len(design); i++ {
+		if ways[i] == 0 {
+			continue
+		}
+		node := 0
+		for j := i; j < len(design); j++ {
+			idx, ok := day19StripeIndex(design[j])
+			if !ok {
+				return 0, true
+			}
+			next := trie.nodes[node].next[idx]
+			if next == 0 {
+				break
+			}
+			node = next
+			if trie.nodes[node].terminal {
+				sum, carry := bits.Add64(ways[j+1], ways[i], 0)
+				if carry != 0 {
+					return 0, false
+				}
+				ways[j+1] = sum
+			}
+		}
+	}
+
+	return ways[len(design)], true
+}
+
+// day19CountDesignWaysBig counts the number of ways design can be formed using
+// arbitrary-precision arithmetic as an overflow fallback.
+func day19CountDesignWaysBig(trie day19Trie, design string) *big.Int {
+	if len(design) == 0 {
+		return big.NewInt(0)
+	}
+
+	ways := make([]*big.Int, len(design)+1)
+	ways[0] = big.NewInt(1)
+
+	for i := 0; i < len(design); i++ {
+		if ways[i] == nil {
+			continue
+		}
+		node := 0
+		for j := i; j < len(design); j++ {
+			idx, ok := day19StripeIndex(design[j])
+			if !ok {
+				return big.NewInt(0)
+			}
+			next := trie.nodes[node].next[idx]
+			if next == 0 {
+				break
+			}
+			node = next
+			if trie.nodes[node].terminal {
+				if ways[j+1] == nil {
+					ways[j+1] = new(big.Int)
+				}
+				ways[j+1].Add(ways[j+1], ways[i])
+			}
+		}
+	}
+
+	if ways[len(design)] == nil {
+		return big.NewInt(0)
+	}
+	return ways[len(design)]
+}
+
+func solveDay19Part2(ctx context.Context, input string) (string, error) {
+	parsed, err := parseDay19Input(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	trie := buildDay19Trie(parsed.patterns)
+	var total uint64
+	var totalBig *big.Int
+
+	for i, design := range parsed.designs {
+		if i&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		ways, ok := day19CountDesignWays(trie, design)
+		if !ok {
+			if totalBig == nil {
+				totalBig = new(big.Int).SetUint64(total)
+			}
+			totalBig.Add(totalBig, day19CountDesignWaysBig(trie, design))
+			continue
+		}
+		if totalBig != nil {
+			totalBig.Add(totalBig, new(big.Int).SetUint64(ways))
+		} else {
+			sum, carry := bits.Add64(total, ways, 0)
+			if carry != 0 {
+				totalBig = new(big.Int).SetUint64(total)
+				totalBig.Add(totalBig, new(big.Int).SetUint64(ways))
+			} else {
+				total = sum
+			}
+		}
+	}
+
+	if totalBig != nil {
+		return totalBig.String(), nil
+	}
+	return strconv.FormatUint(total, 10), nil
 }
