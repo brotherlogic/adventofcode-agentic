@@ -12,10 +12,13 @@ import (
 const (
 	day20Part1MaxCheat  = 2
 	day20Part1MinSaving = 100
+	day20Part2MaxCheat  = 20
+	day20Part2MinSaving = 100
 )
 
 func init() {
 	registry.Register(2024, 20, 1, solveDay20Part1)
+	registry.Register(2024, 20, 2, solveDay20Part2)
 }
 
 type day20Grid struct {
@@ -266,16 +269,24 @@ func day20CheatSavingsHistogram(ctx context.Context, g day20Grid, maxCheat int) 
 	return hist, baseDist, nil
 }
 
-func solveDay20Part1(ctx context.Context, input string) (string, error) {
+func solveDay20(ctx context.Context, input string, maxCheat, minSaving int) (string, error) {
 	grid, err := parseDay20Grid(ctx, input)
 	if err != nil {
 		return "", err
 	}
 
-	count, err := day20CountCheats(ctx, grid, day20Part1MaxCheat, day20Part1MinSaving)
+	count, err := day20CountCheats(ctx, grid, maxCheat, minSaving)
 	if err != nil {
 		return "", err
 	}
 
 	return strconv.Itoa(count), nil
+}
+
+func solveDay20Part1(ctx context.Context, input string) (string, error) {
+	return solveDay20(ctx, input, day20Part1MaxCheat, day20Part1MinSaving)
+}
+
+func solveDay20Part2(ctx context.Context, input string) (string, error) {
+	return solveDay20(ctx, input, day20Part2MaxCheat, day20Part2MinSaving)
 }
