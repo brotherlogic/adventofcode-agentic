@@ -13,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2025, 2, 1, solveDay02Part1)
+	registry.Register(2025, 2, 2, solveDay02Part2)
 }
 
 type day02Range struct {
@@ -190,7 +191,7 @@ func sumInvalidIDsPart1InRange(ctx context.Context, lo, hi *big.Int) (*big.Int, 
 	return total, nil
 }
 
-func solveDay02Part1(ctx context.Context, input string) (string, error) {
+func solveDay02With(ctx context.Context, input string, sumRange func(context.Context, *big.Int, *big.Int) (*big.Int, error)) (string, error) {
 	ranges, err := parseDay02Ranges(ctx, input)
 	if err != nil {
 		return "", err
@@ -199,7 +200,7 @@ func solveDay02Part1(ctx context.Context, input string) (string, error) {
 	merged := mergeDay02Ranges(ranges)
 	total := new(big.Int)
 	for _, r := range merged {
-		partSum, err := sumInvalidIDsPart1InRange(ctx, r.lo, r.hi)
+		partSum, err := sumRange(ctx, r.lo, r.hi)
 		if err != nil {
 			return "", err
 		}
@@ -207,4 +208,115 @@ func solveDay02Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return total.String(), nil
+}
+
+func solveDay02Part1(ctx context.Context, input string) (string, error) {
+	return solveDay02With(ctx, input, sumInvalidIDsPart1InRange)
+}
+
+// sumInvalidIDsPart2InRange computes the sum of all invalid IDs in [lo, hi]
+// made of a digit sequence repeated at least twice, using inclusion-exclusion
+// over primitive periods per digit length so multi-periodic IDs are counted once.
+func sumInvalidIDsPart2InRange(ctx context.Context, lo, hi *big.Int) (*big.Int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	maxLen := len(hi.String())
+	if maxLen < 2 {
+		return big.NewInt(0), nil
+	}
+	minLen := len(lo.String())
+	if minLen < 2 {
+		minLen = 2
+	}
+
+	one := big.NewInt(1)
+	two := big.NewInt(2)
+	ten := big.NewInt(10)
+
+	pow10 := make([]*big.Int, maxLen+1)
+	pow10[0] = big.NewInt(1)
+	for i := 1; i <= maxLen; i++ {
+		pow10[i] = new(big.Int).Mul(pow10[i-1], ten)
+	}
+
+	total := new(big.Int)
+	for length := minLen; length <= maxLen; length++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		lenMin := pow10[length-1]
+		lenMax := new(big.Int).Sub(pow10[length], one)
+
+		a := lo
+		if a.Cmp(lenMin) < 0 {
+			a = lenMin
+		}
+		b := hi
+		if b.Cmp(lenMax) > 0 {
+			b = lenMax
+		}
+		if a.Cmp(b) > 0 {
+			continue
+		}
+
+		var divs []int
+		for d := 1; d < length; d++ {
+			if length%d == 0 {
+				divs = append(divs, d)
+			}
+		}
+
+		primSum := make([]*big.Int, len(divs))
+		num := new(big.Int).Sub(pow10[length], one)
+		for i, d := range divs {
+			den := new(big.Int).Sub(pow10[d], one)
+			mult := new(big.Int).Quo(num, den)
+
+			xMin := pow10[d-1]
+			xMax := den
+
+			xLo := new(big.Int).Add(a, mult)
+			xLo.Sub(xLo, one)
+			xLo.Quo(xLo, mult)
+			if xLo.Cmp(xMin) < 0 {
+				xLo.Set(xMin)
+			}
+
+			xHi := new(big.Int).Quo(b, mult)
+			if xHi.Cmp(xMax) > 0 {
+				xHi.Set(xMax)
+			}
+
+			s := new(big.Int)
+			if xLo.Cmp(xHi) <= 0 {
+				count := new(big.Int).Sub(xHi, xLo)
+				count.Add(count, one)
+
+				sumEnds := new(big.Int).Add(xLo, xHi)
+
+				sumX := new(big.Int).Mul(count, sumEnds)
+				sumX.Quo(sumX, two)
+
+				s.Mul(sumX, mult)
+			}
+
+			for j := 0; j < i; j++ {
+				if d%divs[j] == 0 {
+					s.Sub(s, primSum[j])
+				}
+			}
+
+			primSum[i] = s
+			total.Add(total, s)
+		}
+	}
+
+	return total, nil
+}
+
+func solveDay02Part2(ctx context.Context, input string) (string, error) {
+	return solveDay02With(ctx, input, sumInvalidIDsPart2InRange)
 }
