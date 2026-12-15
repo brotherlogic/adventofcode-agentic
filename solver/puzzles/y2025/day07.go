@@ -3,6 +3,7 @@ package y2025
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2025, 7, 1, solveDay07Part1)
+	registry.Register(2025, 7, 2, solveDay07Part2)
 }
 
 func parseDay07Manifold(ctx context.Context, input string) ([]string, int, int, error) {
@@ -142,4 +144,64 @@ func solveDay07Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(splits), nil
+}
+
+func solveDay07Part2(ctx context.Context, input string) (string, error) {
+	grid, startRow, startCol, err := parseDay07Manifold(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	rows := len(grid)
+	cols := len(grid[0])
+
+	counts := make([]big.Int, cols)
+	nextCounts := make([]big.Int, cols)
+	var exited big.Int
+
+	counts[startCol].SetUint64(1)
+
+	for r := startRow + 1; r < rows; r++ {
+		if r&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		for c := 0; c < cols; c++ {
+			nextCounts[c].SetUint64(0)
+		}
+
+		for c := 0; c < cols; c++ {
+			if counts[c].Sign() == 0 {
+				continue
+			}
+
+			if grid[r][c] == '^' {
+				if c-1 >= 0 {
+					nextCounts[c-1].Add(&nextCounts[c-1], &counts[c])
+				} else {
+					exited.Add(&exited, &counts[c])
+				}
+				if c+1 < cols {
+					nextCounts[c+1].Add(&nextCounts[c+1], &counts[c])
+				} else {
+					exited.Add(&exited, &counts[c])
+				}
+			} else {
+				nextCounts[c].Add(&nextCounts[c], &counts[c])
+			}
+		}
+
+		counts, nextCounts = nextCounts, counts
+	}
+
+	total := new(big.Int).Set(&exited)
+	for c := 0; c < cols; c++ {
+		if counts[c].Sign() != 0 {
+			total.Add(total, &counts[c])
+		}
+	}
+
+	return total.String(), nil
 }
