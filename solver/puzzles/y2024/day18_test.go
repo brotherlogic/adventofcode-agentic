@@ -185,3 +185,151 @@ func TestDay18Part1ContextCanceled(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestDay18Part2Registered(t *testing.T) {
+	key := registry.Key{Year: 2024, Day: 18, Part: 2}
+	fn, ok := registry.Default().Lookup(key)
+	if !ok || fn == nil {
+		t.Fatalf("expected (2024, 18, 2) to be registered in default registry")
+	}
+
+	caps := registry.Default().Capabilities()
+	if !slices.Contains(caps, key) {
+		t.Fatalf("expected Capabilities() %v to contain %v", caps, key)
+	}
+}
+
+func TestDay18Part2OfficialExample(t *testing.T) {
+	got, err := solveDay18Part2WithConfig(context.Background(), day18OfficialExample, 6)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "6,1" {
+		t.Fatalf("got %q, want %q", got, "6,1")
+	}
+}
+
+func TestDay18Part2EdgeCases(t *testing.T) {
+	t.Run("first_byte_blocks_start", func(t *testing.T) {
+		got, err := solveDay18Part2WithConfig(context.Background(), "0,0\n1,0\n", 6)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "0,0" {
+			t.Fatalf("got %q, want %q", got, "0,0")
+		}
+	})
+
+	t.Run("first_byte_blocks_exit", func(t *testing.T) {
+		got, err := solveDay18Part2WithConfig(context.Background(), "6,6\n1,0\n", 6)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "6,6" {
+			t.Fatalf("got %q, want %q", got, "6,6")
+		}
+	})
+
+	t.Run("last_byte_blocks_path", func(t *testing.T) {
+		got, err := solveDay18Part2WithConfig(context.Background(), "1,0\n0,1\n", 2)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "0,1" {
+			t.Fatalf("got %q, want %q", got, "0,1")
+		}
+	})
+
+	t.Run("duplicate_coordinates_before_block", func(t *testing.T) {
+		got, err := solveDay18Part2WithConfig(context.Background(), "1,0\n1,0\n0,1\n", 2)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "0,1" {
+			t.Fatalf("got %q, want %q", got, "0,1")
+		}
+	})
+
+	t.Run("duplicate_coordinates_after_block", func(t *testing.T) {
+		got, err := solveDay18Part2WithConfig(context.Background(), "1,0\n0,1\n1,0\n0,1\n", 2)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "0,1" {
+			t.Fatalf("got %q, want %q", got, "0,1")
+		}
+	})
+
+	t.Run("zero_max_coord", func(t *testing.T) {
+		got, err := solveDay18Part2WithConfig(context.Background(), "0,0\n", 0)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "0,0" {
+			t.Fatalf("got %q, want %q", got, "0,0")
+		}
+	})
+
+	t.Run("crlf_whitespace_and_blank_lines", func(t *testing.T) {
+		got, err := solveDay18Part2WithConfig(context.Background(), "\r\n 1,0 \r\n\r\n 0,1\r\n", 2)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "0,1" {
+			t.Fatalf("got %q, want %q", got, "0,1")
+		}
+	})
+
+	t.Run("default_grid_wall_cut", func(t *testing.T) {
+		var sb strings.Builder
+		for x := 0; x <= 69; x++ {
+			fmt.Fprintf(&sb, "%d,1\n", x)
+		}
+		sb.WriteString("70,1\n5,5\n6,6\n")
+		got, err := solveDay18Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "70,1" {
+			t.Fatalf("got %q, want %q", got, "70,1")
+		}
+	})
+}
+
+func TestDay18Part2Errors(t *testing.T) {
+	first20 := strings.Join(strings.Split(strings.TrimSpace(day18OfficialExample), "\n")[:20], "\n")
+
+	tests := []struct {
+		name     string
+		input    string
+		maxCoord int
+	}{
+		{name: "empty_input", input: "", maxCoord: 6},
+		{name: "whitespace_only", input: "  \n\r\n\t ", maxCoord: 6},
+		{name: "malformed_line", input: "1,2,3\n", maxCoord: 6},
+		{name: "negative_coord", input: "-1,0\n", maxCoord: 70},
+		{name: "out_of_bounds_x", input: "71,0\n", maxCoord: 70},
+		{name: "out_of_bounds_y", input: "0,71\n", maxCoord: 70},
+		{name: "negative_max_coord", input: "0,0\n", maxCoord: -1},
+		{name: "never_blocked_small_grid", input: "5,4\n4,2\n", maxCoord: 6},
+		{name: "never_blocked_first_20_bytes_of_example", input: first20, maxCoord: 6},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay18Part2WithConfig(context.Background(), tc.input, tc.maxCoord); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestDay18Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay18Part2(ctx, day18OfficialExample)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
