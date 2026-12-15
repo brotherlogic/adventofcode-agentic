@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2025, 6, 1, solveDay06Part1)
+	registry.Register(2025, 6, 2, solveDay06Part2)
 }
 
 type day06Span struct {
@@ -194,12 +195,80 @@ func parseDay06Problems(ctx context.Context, input string) ([]day06Problem, erro
 	return problems, nil
 }
 
-func solveDay06Part1(ctx context.Context, input string) (string, error) {
-	problems, err := parseDay06Problems(ctx, input)
+func parseDay06Part2Problems(ctx context.Context, input string) ([]day06Problem, error) {
+	lines, maxWidth, err := normalizeDay06Lines(ctx, input)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
+	spans, err := findDay06Spans(ctx, lines, maxWidth)
+	if err != nil {
+		return nil, err
+	}
+
+	opRow := lines[len(lines)-1]
+	numRows := lines[:len(lines)-1]
+	problems := make([]day06Problem, 0, len(spans))
+	digits := make([]byte, 0, len(numRows))
+
+	for idx := len(spans) - 1; idx >= 0; idx-- {
+		if idx&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+
+		span := spans[idx]
+		opStr := sliceDay06Cell(opRow, span)
+		if opStr != "+" && opStr != "*" {
+			return nil, fmt.Errorf("y2025 day06: problem %d: invalid operator %q", idx+1, opStr)
+		}
+
+		nums := make([]*big.Int, 0, span.end-span.start)
+		for col := span.end - 1; col >= span.start; col-- {
+			if col&1023 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+
+			digits = digits[:0]
+			for rowIdx, row := range numRows {
+				if col >= len(row) || row[col] == ' ' {
+					continue
+				}
+				ch := row[col]
+				if ch < '0' || ch > '9' {
+					return nil, fmt.Errorf("y2025 day06: problem %d row %d col %d: invalid character %q", idx+1, rowIdx+1, col+1, ch)
+				}
+				digits = append(digits, ch)
+			}
+
+			if len(digits) == 0 {
+				continue
+			}
+
+			n, err := parseDay06Uint(string(digits))
+			if err != nil {
+				return nil, fmt.Errorf("y2025 day06: problem %d col %d: %w", idx+1, col+1, err)
+			}
+			nums = append(nums, n)
+		}
+
+		if len(nums) == 0 {
+			return nil, fmt.Errorf("y2025 day06: problem %d: no numbers provided", idx+1)
+		}
+
+		problems = append(problems, day06Problem{
+			nums: nums,
+			op:   opStr[0],
+		})
+	}
+
+	return problems, nil
+}
+
+func evalDay06Problems(ctx context.Context, problems []day06Problem) (string, error) {
 	grandTotal := new(big.Int)
 	for i, p := range problems {
 		if i&1023 == 0 {
@@ -227,4 +296,20 @@ func solveDay06Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return grandTotal.String(), nil
+}
+
+func solveDay06Part1(ctx context.Context, input string) (string, error) {
+	problems, err := parseDay06Problems(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	return evalDay06Problems(ctx, problems)
+}
+
+func solveDay06Part2(ctx context.Context, input string) (string, error) {
+	problems, err := parseDay06Part2Problems(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	return evalDay06Problems(ctx, problems)
 }
