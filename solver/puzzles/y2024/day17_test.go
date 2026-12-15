@@ -440,3 +440,228 @@ func TestDay17Part1Registration(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "4,6,3,5,6,3,5,2,1,0")
 	}
 }
+
+const day17Part2Example = "" +
+	"Register A: 2024\n" +
+	"Register B: 0\n" +
+	"Register C: 0\n\n" +
+	"Program: 0,3,5,4,3,0\n"
+
+func TestDay17Part2Example(t *testing.T) {
+	got, err := solveDay17Part2(context.Background(), day17Part2Example)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "117440" {
+		t.Fatalf("got %q, want %q", got, "117440")
+	}
+
+	// Verify running Part 1 with A=117440 outputs the program itself.
+	reproduced, err := solveDay17Part1(context.Background(), ""+
+		"Register A: 117440\n"+
+		"Register B: 0\n"+
+		"Register C: 0\n\n"+
+		"Program: 0,3,5,4,3,0\n")
+	if err != nil {
+		t.Fatalf("part1 verification error: %v", err)
+	}
+	if reproduced != "0,3,5,4,3,0" {
+		t.Fatalf("reproduced = %q, want %q", reproduced, "0,3,5,4,3,0")
+	}
+}
+
+func TestDay17Part2RealisticPrograms(t *testing.T) {
+	tests := []struct {
+		name    string
+		program string
+		want    string
+	}{
+		{
+			name:    "synthetic_16_op_standard_order_with_backtracking",
+			program: "2,4,1,1,7,5,1,5,4,3,5,5,0,3,3,0",
+			want:    "164278899142333",
+		},
+		{
+			name:    "synthetic_16_op_reordered_adv_before_bxl",
+			program: "2,4,1,1,7,5,4,5,0,3,1,6,5,5,3,0",
+			want:    "247839661398202",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			input := "" +
+				"Register A: 12345\n" +
+				"Register B: 0\n" +
+				"Register C: 0\n\n" +
+				"Program: " + tc.program + "\n"
+
+			got, err := solveDay17Part2(context.Background(), input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+
+			reproduced, err := solveDay17Part1(context.Background(), ""+
+				"Register A: "+got+"\n"+
+				"Register B: 0\n"+
+				"Register C: 0\n\n"+
+				"Program: "+tc.program+"\n")
+			if err != nil {
+				t.Fatalf("part1 verification error: %v", err)
+			}
+			if reproduced != tc.program {
+				t.Fatalf("reproduced = %q, want %q", reproduced, tc.program)
+			}
+		})
+	}
+}
+
+func TestDay17Part2EdgeCases(t *testing.T) {
+	t.Run("split_adv_instructions_totaling_shift_3", func(t *testing.T) {
+		input := "" +
+			"Register A: 999\n" +
+			"Register B: 0\n" +
+			"Register C: 0\n\n" +
+			"Program: 0,1,0,2,5,4,3,0\n"
+		got, err := solveDay17Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "7512128" {
+			t.Fatalf("got %q, want %q", got, "7512128")
+		}
+	})
+
+	t.Run("ignores_initial_a_and_non_zero_bc_when_stateless", func(t *testing.T) {
+		input := "" +
+			"Register A: -42\n" +
+			"Register B: 77\n" +
+			"Register C: 99\n\n" +
+			"Program: 0,3,5,4,3,0\n"
+		got, err := solveDay17Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "117440" {
+			t.Fatalf("got %q, want %q", got, "117440")
+		}
+	})
+
+	t.Run("brute_force_fallback_adv_by_register_b", func(t *testing.T) {
+		input := "" +
+			"Register A: 999\n" +
+			"Register B: 3\n" +
+			"Register C: 0\n\n" +
+			"Program: 0,5,5,4,3,0\n"
+		got, err := solveDay17Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "117568" {
+			t.Fatalf("got %q, want %q", got, "117568")
+		}
+	})
+}
+
+func TestDay17Part2Errors(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty_input",
+			input: "   \n\t\n",
+		},
+		{
+			name: "missing_register_a",
+			input: "" +
+				"Register B: 0\n" +
+				"Register C: 0\n" +
+				"Program: 0,3,5,4,3,0\n",
+		},
+		{
+			name: "invalid_program_token",
+			input: "" +
+				"Register A: 0\n" +
+				"Register B: 0\n" +
+				"Register C: 0\n" +
+				"Program: 0,x,5,4,3,0\n",
+		},
+		{
+			name: "program_value_out_of_range",
+			input: "" +
+				"Register A: 0\n" +
+				"Register B: 0\n" +
+				"Register C: 0\n" +
+				"Program: 0,3,5,8,3,0\n",
+		},
+		{
+			name: "unsolvable_standard_loop",
+			input: "" +
+				"Register A: 0\n" +
+				"Register B: 0\n" +
+				"Register C: 0\n" +
+				"Program: 2,4,1,0,0,3,5,0,3,0\n",
+		},
+		{
+			name: "reserved_combo_7",
+			input: "" +
+				"Register A: 0\n" +
+				"Register B: 0\n" +
+				"Register C: 0\n" +
+				"Program: 5,7,0,3,3,0\n",
+		},
+		{
+			name: "truncated_instruction",
+			input: "" +
+				"Register A: 0\n" +
+				"Register B: 0\n" +
+				"Register C: 0\n" +
+				"Program: 5\n",
+		},
+		{
+			name: "overflow_int64_width",
+			input: "" +
+				"Register A: 0\n" +
+				"Register B: 0\n" +
+				"Register C: 0\n" +
+				"Program: 2,4,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,5,5,0,3,3,0\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay17Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+		})
+	}
+}
+
+func TestDay17Part2ContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := solveDay17Part2(ctx, day17Part2Example)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err=%v, want context.Canceled", err)
+	}
+}
+
+func TestDay17Part2Registration(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2024, Day: 17, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2024, 17, 2) to be registered")
+	}
+
+	got, err := fn(context.Background(), strings.TrimSpace(day17Part2Example))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "117440" {
+		t.Fatalf("got %q, want %q", got, "117440")
+	}
+}
