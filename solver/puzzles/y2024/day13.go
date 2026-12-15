@@ -3,16 +3,21 @@ package y2024
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
-const day13MaxPart1Presses int64 = 100
+const (
+	day13MaxPart1Presses  int64 = 100
+	day13Part2PrizeOffset int64 = 10_000_000_000_000
+)
 
 func init() {
 	registry.Register(2024, 13, 1, solveDay13Part1)
+	registry.Register(2024, 13, 2, solveDay13Part2)
 }
 
 type day13Machine struct {
@@ -172,4 +177,160 @@ func solveDay13Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(total, 10), nil
+}
+
+func bigCross(x1, y1, x2, y2 *big.Int) *big.Int {
+	p1 := new(big.Int).Mul(x1, y2)
+	p2 := new(big.Int).Mul(y1, x2)
+	return p1.Sub(p1, p2)
+}
+
+func bigMatchesTarget(a, b, ax, ay, bx, by, px, py *big.Int) bool {
+	if a.Sign() < 0 || b.Sign() < 0 {
+		return false
+	}
+	lhsX := new(big.Int).Mul(a, ax)
+	lhsX.Add(lhsX, new(big.Int).Mul(b, bx))
+	lhsY := new(big.Int).Mul(a, ay)
+	lhsY.Add(lhsY, new(big.Int).Mul(b, by))
+	return lhsX.Cmp(px) == 0 && lhsY.Cmp(py) == 0
+}
+
+func day13Cost(a, b *big.Int) *big.Int {
+	cost := new(big.Int).Mul(big.NewInt(3), a)
+	return cost.Add(cost, b)
+}
+
+func solveDay13SingleButton(cx, cy, px, py *big.Int, costPerPress int64) (*big.Int, bool) {
+	num, den := px, cx
+	if cx.Sign() == 0 {
+		num, den = py, cy
+	}
+	n, rem := new(big.Int).QuoRem(num, den, new(big.Int))
+	if rem.Sign() != 0 || n.Sign() < 0 {
+		return nil, false
+	}
+	if new(big.Int).Mul(n, cx).Cmp(px) != 0 || new(big.Int).Mul(n, cy).Cmp(py) != 0 {
+		return nil, false
+	}
+	return new(big.Int).Mul(n, big.NewInt(costPerPress)), true
+}
+
+func solveDay13Collinear(ax, ay, bx, by, px, py *big.Int) (*big.Int, bool) {
+	aZero := ax.Sign() == 0 && ay.Sign() == 0
+	bZero := bx.Sign() == 0 && by.Sign() == 0
+	if aZero && bZero {
+		if px.Sign() == 0 && py.Sign() == 0 {
+			return big.NewInt(0), true
+		}
+		return nil, false
+	}
+	if aZero {
+		return solveDay13SingleButton(bx, by, px, py, 1)
+	}
+	if bZero {
+		return solveDay13SingleButton(ax, ay, px, py, 3)
+	}
+
+	if bigCross(px, py, ax, ay).Sign() != 0 || bigCross(px, py, bx, by).Sign() != 0 {
+		return nil, false
+	}
+
+	u, v, t := ax, bx, px
+	if u.Sign() == 0 {
+		u, v, t = ay, by, py
+	}
+	if u.Sign() <= 0 || v.Sign() <= 0 {
+		return nil, false
+	}
+
+	x0 := new(big.Int)
+	y0 := new(big.Int)
+	g := new(big.Int).GCD(x0, y0, u, v)
+	tPrime, rem := new(big.Int).QuoRem(t, g, new(big.Int))
+	if rem.Sign() != 0 {
+		return nil, false
+	}
+
+	uPrime := new(big.Int).Quo(u, g)
+	vPrime := new(big.Int).Quo(v, g)
+	a0 := new(big.Int).Mul(x0, tPrime)
+	b0 := new(big.Int).Mul(y0, tPrime)
+
+	// Bound k so a = a0 + k*vPrime >= 0 and b = b0 - k*uPrime >= 0.
+	one := big.NewInt(1)
+	numMin := new(big.Int).Neg(a0)
+	numMin.Add(numMin, vPrime)
+	numMin.Sub(numMin, one)
+	kMin := new(big.Int).Div(numMin, vPrime)
+	kMax := new(big.Int).Div(b0, uPrime)
+	if kMin.Cmp(kMax) > 0 {
+		return nil, false
+	}
+
+	slope := new(big.Int).Mul(big.NewInt(3), vPrime)
+	slope.Sub(slope, uPrime)
+	k := kMin
+	if slope.Sign() < 0 {
+		k = kMax
+	}
+
+	a := new(big.Int).Add(a0, new(big.Int).Mul(k, vPrime))
+	b := new(big.Int).Sub(b0, new(big.Int).Mul(k, uPrime))
+	if !bigMatchesTarget(a, b, ax, ay, bx, by, px, py) {
+		return nil, false
+	}
+	return day13Cost(a, b), true
+}
+
+// solveDay13MachineUnbounded finds the minimum token cost (3*a + b) to win a machine
+// with a, b >= 0 and no upper bound on button presses.
+func solveDay13MachineUnbounded(ax, ay, bx, by, px, py *big.Int) (*big.Int, bool) {
+	det := bigCross(ax, ay, bx, by)
+	if det.Sign() == 0 {
+		return solveDay13Collinear(ax, ay, bx, by, px, py)
+	}
+
+	numA := bigCross(px, py, bx, by)
+	numB := bigCross(ax, ay, px, py)
+	a, remA := new(big.Int).QuoRem(numA, det, new(big.Int))
+	b, remB := new(big.Int).QuoRem(numB, det, new(big.Int))
+	if remA.Sign() != 0 || remB.Sign() != 0 {
+		return nil, false
+	}
+	if !bigMatchesTarget(a, b, ax, ay, bx, by, px, py) {
+		return nil, false
+	}
+	return day13Cost(a, b), true
+}
+
+// solveDay13Part2 returns the minimum total tokens to win all winnable machines
+// after adding 10000000000000 to each prize coordinate with unbounded presses.
+func solveDay13Part2(ctx context.Context, input string) (string, error) {
+	machines, err := parseDay13Machines(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	total := new(big.Int)
+	offset := big.NewInt(day13Part2PrizeOffset)
+	for i, m := range machines {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		ax := big.NewInt(m.ax)
+		ay := big.NewInt(m.ay)
+		bx := big.NewInt(m.bx)
+		by := big.NewInt(m.by)
+		px := new(big.Int).Add(big.NewInt(m.px), offset)
+		py := new(big.Int).Add(big.NewInt(m.py), offset)
+
+		if cost, ok := solveDay13MachineUnbounded(ax, ay, bx, by, px, py); ok {
+			total.Add(total, cost)
+		}
+	}
+
+	return total.String(), nil
 }
