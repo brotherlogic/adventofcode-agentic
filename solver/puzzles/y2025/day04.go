@@ -11,6 +11,7 @@ import (
 
 func init() {
 	registry.Register(2025, 4, 1, solveDay04Part1)
+	registry.Register(2025, 4, 2, solveDay04Part2)
 }
 
 func parseDay04Grid(ctx context.Context, input string) ([]string, error) {
@@ -105,4 +106,110 @@ func solveDay04Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(accessible), nil
+}
+
+func solveDay04Part2(ctx context.Context, input string) (string, error) {
+	grid, err := parseDay04Grid(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	rows := len(grid)
+	cols := len(grid[0])
+	n := rows * cols
+
+	isRoll := make([]bool, n)
+	removed := make([]bool, n)
+	deg := make([]int8, n)
+
+	for r := 0; r < rows; r++ {
+		if r&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		rowOffset := r * cols
+		for c := 0; c < cols; c++ {
+			if grid[r][c] == '@' {
+				isRoll[rowOffset+c] = true
+			}
+		}
+	}
+
+	queue := make([]int, 0, n)
+	for r := 0; r < rows; r++ {
+		if r&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		for c := 0; c < cols; c++ {
+			idx := r*cols + c
+			if !isRoll[idx] {
+				continue
+			}
+
+			var adjacent int8
+			for dr := -1; dr <= 1; dr++ {
+				nr := r + dr
+				if nr < 0 || nr >= rows {
+					continue
+				}
+				for dc := -1; dc <= 1; dc++ {
+					if dr == 0 && dc == 0 {
+						continue
+					}
+					nc := c + dc
+					if nc >= 0 && nc < cols && isRoll[nr*cols+nc] {
+						adjacent++
+					}
+				}
+			}
+
+			deg[idx] = adjacent
+			if adjacent < 4 {
+				removed[idx] = true
+				queue = append(queue, idx)
+			}
+		}
+	}
+
+	for head := 0; head < len(queue); head++ {
+		if head&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		idx := queue[head]
+		r := idx / cols
+		c := idx % cols
+
+		for dr := -1; dr <= 1; dr++ {
+			nr := r + dr
+			if nr < 0 || nr >= rows {
+				continue
+			}
+			for dc := -1; dc <= 1; dc++ {
+				if dr == 0 && dc == 0 {
+					continue
+				}
+				nc := c + dc
+				if nc < 0 || nc >= cols {
+					continue
+				}
+				nIdx := nr*cols + nc
+				if !isRoll[nIdx] || removed[nIdx] {
+					continue
+				}
+				deg[nIdx]--
+				if deg[nIdx] < 4 {
+					removed[nIdx] = true
+					queue = append(queue, nIdx)
+				}
+			}
+		}
+	}
+
+	return strconv.Itoa(len(queue)), nil
 }
