@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/bits"
 	"math/rand"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -284,6 +285,183 @@ func TestDay04Part1Registered(t *testing.T) {
 
 	combined := "rgbrgbrgbr\n?rv\no??v???y\n??bg?v??\n??b?????\n???\n"
 	got, err := fn(context.Background(), combined)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "16" {
+		t.Fatalf("got %q, want %q", got, "16")
+	}
+}
+
+func TestSolveDay04Part2Samples(t *testing.T) {
+	part2Sample := strings.Join([]string{
+		"rro??",
+		"?g",
+		"?g???",
+		"??r?????",
+		"??g?",
+		"??",
+		"yy?v?o",
+		"???v",
+		"b?g??",
+		"?y??v?or",
+		"????r?o",
+		"??",
+		"?????",
+		"?r??v?r",
+	}, "\n") + "\n"
+
+	concatSample := "rro???g?g?????r???????g???yy?v?o???vb?g???y??v?or????r?o????????r??v?r\n"
+
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "multiline_spec_sample", input: part2Sample, want: "16"},
+		{name: "concatenated_spec_sample", input: concatSample, want: "16"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay04Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	part1Combined := strings.Join([]string{
+		"rgbrgbrgbr",
+		"?rv",
+		"o??v???y",
+		"??bg?v??",
+		"??b?????",
+		"???",
+	}, "\n")
+	concatPart1 := strings.ReplaceAll(part1Combined, "\n", "")
+	wantPeriod := strconv.Itoa(bruteForceMinPeriod(concatPart1))
+	got, err := solveDay04Part2(context.Background(), part1Combined+"\n")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != wantPeriod {
+		t.Fatalf("got %q, want %q", got, wantPeriod)
+	}
+}
+
+func TestSolveDay04Part2EdgeCases(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "single_color", input: "r", want: "1"},
+		{name: "single_wildcard", input: "?", want: "1"},
+		{name: "multiline_all_wildcards", input: "??\n???\n?\n", want: "1"},
+		{name: "multiline_single_color", input: "r?\n?r\n??r\n", want: "1"},
+		{name: "cross_newline_allows_period_2", input: "r?\n?b", want: "2"},
+		{name: "cross_newline_forces_period_3", input: "r\n?\nb", want: "3"},
+		{name: "crlf_blank_lines_and_whitespace", input: "  r?\r\n\r\n ?b  \r\n", want: "2"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay04Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("large_multiline_ntt_period_37", func(t *testing.T) {
+		rng := rand.New(rand.NewSource(20260402))
+		colors := []byte{'r', 'o', 'y', 'g', 'b', 'v'}
+		const period = 37
+		const totalLen = 50000
+		base := make([]byte, period)
+		for i := 0; i < period; i++ {
+			base[i] = colors[rng.Intn(len(colors))]
+		}
+
+		concatBytes := make([]byte, totalLen)
+		for i := 0; i < totalLen; i++ {
+			if rng.Intn(100) < 50 {
+				concatBytes[i] = '?'
+			} else {
+				concatBytes[i] = base[i%period]
+			}
+		}
+		concat := string(concatBytes)
+		if gotBrute := bruteForceMinPeriod(concat); gotBrute != period {
+			t.Fatalf("test fixture bruteForceMinPeriod = %d, want %d", gotBrute, period)
+		}
+
+		var sb strings.Builder
+		sb.Grow(totalLen + totalLen/80 + 2)
+		for i := 0; i < totalLen; i += 80 {
+			end := i + 80
+			if end > totalLen {
+				end = totalLen
+			}
+			sb.Write(concatBytes[i:end])
+			sb.WriteByte('\n')
+		}
+
+		got, err := solveDay04Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "37" {
+			t.Fatalf("got %q, want %q", got, "37")
+		}
+	})
+}
+
+func TestSolveDay04Part2InvalidInputs(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: " \t\r\n\n "},
+		{name: "unknown_letter", input: "rgbx"},
+		{name: "uppercase", input: "RGB"},
+		{name: "digit", input: "r1b"},
+		{name: "punctuation", input: "r,g"},
+		{name: "embedded_space", input: "r g b"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay04Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got nil", tc.input)
+			}
+		})
+	}
+}
+
+func TestSolveDay04Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := solveDay04Part2(ctx, "rro??\n?g\n"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want context.Canceled", err)
+	}
+}
+
+func TestDay04Part2Registered(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2026, Day: 4, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2026, 4, 2) to be registered")
+	}
+
+	part2Sample := "rro??\n?g\n?g???\n??r?????\n??g?\n??\nyy?v?o\n???v\nb?g??\n?y??v?or\n????r?o\n??\n?????\n?r??v?r\n"
+	got, err := fn(context.Background(), part2Sample)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

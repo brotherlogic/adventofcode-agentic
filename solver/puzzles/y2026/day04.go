@@ -19,6 +19,7 @@ const (
 
 func init() {
 	registry.Register(2026, 4, 1, solveDay04Part1)
+	registry.Register(2026, 4, 2, solveDay04Part2)
 }
 
 func day04ColorIndex(ch byte) (int, bool) {
@@ -80,6 +81,44 @@ func solveDay04Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(total, 10), nil
+}
+
+func solveDay04Part2(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	normalized := strings.ReplaceAll(input, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	lines := strings.Split(normalized, "\n")
+
+	var sb strings.Builder
+	sb.Grow(len(normalized))
+
+	for i, line := range lines {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		sb.WriteString(trimmed)
+	}
+
+	if sb.Len() == 0 {
+		return "", fmt.Errorf("y2026 day04: empty input")
+	}
+
+	period, err := minBarcodePeriod(ctx, sb.String(), 1)
+	if err != nil {
+		return "", err
+	}
+
+	return strconv.Itoa(period), nil
 }
 
 func minBarcodePeriod(ctx context.Context, barcode string, lineNum int) (int, error) {
@@ -154,9 +193,7 @@ func minBarcodePeriodNTT(ctx context.Context, n int, knownPos []int, knownColor 
 	}
 
 	bufF := make([]uint32, size)
-	bufR := make([]uint32, size)
 	sumF := make([]uint32, size)
-	sumR := make([]uint32, size)
 	sumDiag := make([]uint32, size)
 
 	for c := 0; c < 6; c++ {
@@ -168,31 +205,24 @@ func minBarcodePeriodNTT(ctx context.Context, n int, knownPos []int, knownColor 
 		}
 
 		clear(bufF)
-		clear(bufR)
 		for idx, pos := range knownPos {
 			if knownColor[idx] == uint8(c) {
 				bufF[pos] = 1
-				bufR[n-1-pos] = 1
 			}
 		}
 
 		day04NTT(bufF, false)
-		day04NTT(bufR, false)
 
 		for w := 0; w < size; w++ {
+			rev := (size - w) & (size - 1)
+
 			sf := uint64(sumF[w]) + uint64(bufF[w])
 			if sf >= day04NTTMod {
 				sf -= day04NTTMod
 			}
 			sumF[w] = uint32(sf)
 
-			sr := uint64(sumR[w]) + uint64(bufR[w])
-			if sr >= day04NTTMod {
-				sr -= day04NTTMod
-			}
-			sumR[w] = uint32(sr)
-
-			diag := (uint64(sumDiag[w]) + uint64(bufF[w])*uint64(bufR[w])) % day04NTTMod
+			diag := (uint64(sumDiag[w]) + uint64(bufF[w])*uint64(bufF[rev])) % day04NTTMod
 			sumDiag[w] = uint32(diag)
 		}
 	}
@@ -202,7 +232,8 @@ func minBarcodePeriodNTT(ctx context.Context, n int, knownPos []int, knownColor 
 	}
 
 	for w := 0; w < size; w++ {
-		prod := (uint64(sumF[w]) * uint64(sumR[w])) % day04NTTMod
+		rev := (size - w) & (size - 1)
+		prod := (uint64(sumF[w]) * uint64(sumF[rev])) % day04NTTMod
 		bufF[w] = uint32((prod + day04NTTMod - uint64(sumDiag[w])) % day04NTTMod)
 	}
 
@@ -210,7 +241,7 @@ func minBarcodePeriodNTT(ctx context.Context, n int, knownPos []int, knownColor 
 
 	badDiff := make([]bool, n)
 	for d := 1; d < n; d++ {
-		if bufF[n-1+d] != 0 {
+		if bufF[d] != 0 {
 			badDiff[d] = true
 		}
 	}
