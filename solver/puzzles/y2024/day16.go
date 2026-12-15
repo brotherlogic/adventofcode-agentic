@@ -13,6 +13,7 @@ import (
 
 func init() {
 	registry.Register(2024, 16, 1, solveDay16Part1)
+	registry.Register(2024, 16, 2, solveDay16Part2)
 }
 
 const (
@@ -147,8 +148,9 @@ func (m *day16Maze) stateIdx(r, c, dir int) int {
 	return ((r*m.cols + c) << 2) | dir
 }
 
-// minScorePart1 computes the lowest score to reach 'E' from 'S' facing East.
-func (m *day16Maze) minScorePart1(ctx context.Context) (int64, error) {
+// shortestDistances computes the minimum score to reach 'E' from 'S' facing East
+// along with the shortest distance table for all settled (row, col, dir) states up to bestCost.
+func (m *day16Maze) shortestDistances(ctx context.Context) (int64, []int64, error) {
 	totalStates := m.rows * m.cols * 4
 	dist := make([]int64, totalStates)
 	for i := range dist {
@@ -161,22 +163,29 @@ func (m *day16Maze) minScorePart1(ctx context.Context) (int64, error) {
 	pq := &day16MinHeap{{cost: 0, r: m.startR, c: m.startC, dir: day16East}}
 	heap.Init(pq)
 
+	bestCost := int64(math.MaxInt64)
 	pops := 0
 	for pq.Len() > 0 {
 		if pops&1023 == 0 {
 			if err := ctx.Err(); err != nil {
-				return 0, err
+				return 0, nil, err
 			}
 		}
 		pops++
 
 		cur := heap.Pop(pq).(day16State)
+		if cur.cost > bestCost {
+			break
+		}
 		curIdx := m.stateIdx(cur.r, cur.c, cur.dir)
 		if cur.cost > dist[curIdx] {
 			continue
 		}
 		if cur.r == m.endR && cur.c == m.endC {
-			return cur.cost, nil
+			if cur.cost < bestCost {
+				bestCost = cur.cost
+			}
+			continue
 		}
 
 		// Step forward in current direction.
@@ -202,7 +211,86 @@ func (m *day16Maze) minScorePart1(ctx context.Context) (int64, error) {
 		}
 	}
 
-	return 0, fmt.Errorf("y2024 day16: no path from S to E")
+	if bestCost == math.MaxInt64 {
+		return 0, nil, fmt.Errorf("y2024 day16: no path from S to E")
+	}
+
+	return bestCost, dist, nil
+}
+
+// minScorePart1 computes the lowest score to reach 'E' from 'S' facing East.
+func (m *day16Maze) minScorePart1(ctx context.Context) (int64, error) {
+	bestCost, _, err := m.shortestDistances(ctx)
+	return bestCost, err
+}
+
+// bestPathTilesPart2 counts unique tiles belonging to at least one minimum-score path from 'S' to 'E'.
+func (m *day16Maze) bestPathTilesPart2(ctx context.Context) (int, error) {
+	bestCost, dist, err := m.shortestDistances(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	type posDir struct {
+		r, c, dir int
+	}
+
+	visited := make([]bool, m.rows*m.cols*4)
+	onBestTile := make([]bool, m.rows*m.cols)
+	queue := make([]posDir, 0, 16)
+
+	for dir := 0; dir < 4; dir++ {
+		endIdx := m.stateIdx(m.endR, m.endC, dir)
+		if dist[endIdx] == bestCost {
+			visited[endIdx] = true
+			queue = append(queue, posDir{r: m.endR, c: m.endC, dir: dir})
+		}
+	}
+
+	iters := 0
+	for head := 0; head < len(queue); head++ {
+		if iters&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+		iters++
+
+		cur := queue[head]
+		curIdx := m.stateIdx(cur.r, cur.c, cur.dir)
+		curCost := dist[curIdx]
+		onBestTile[cur.r*m.cols+cur.c] = true
+
+		// Predecessor via forward step.
+		pr := cur.r - day16DR[cur.dir]
+		pc := cur.c - day16DC[cur.dir]
+		if pr >= 0 && pr < m.rows && pc >= 0 && pc < m.cols && m.grid[pr][pc] != '#' && curCost >= day16StepCost {
+			prevIdx := m.stateIdx(pr, pc, cur.dir)
+			if dist[prevIdx] == curCost-day16StepCost && !visited[prevIdx] {
+				visited[prevIdx] = true
+				queue = append(queue, posDir{r: pr, c: pc, dir: cur.dir})
+			}
+		}
+
+		// Predecessors via 90-degree rotation.
+		for _, prevDir := range [2]int{(cur.dir + 1) & 3, (cur.dir + 3) & 3} {
+			if curCost >= day16TurnCost {
+				prevIdx := m.stateIdx(cur.r, cur.c, prevDir)
+				if dist[prevIdx] == curCost-day16TurnCost && !visited[prevIdx] {
+					visited[prevIdx] = true
+					queue = append(queue, posDir{r: cur.r, c: cur.c, dir: prevDir})
+				}
+			}
+		}
+	}
+
+	count := 0
+	for _, ok := range onBestTile {
+		if ok {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func solveDay16Part1(ctx context.Context, input string) (string, error) {
@@ -215,4 +303,16 @@ func solveDay16Part1(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 	return strconv.FormatInt(score, 10), nil
+}
+
+func solveDay16Part2(ctx context.Context, input string) (string, error) {
+	maze, err := parseDay16Input(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	count, err := maze.bestPathTilesPart2(ctx)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Itoa(count), nil
 }

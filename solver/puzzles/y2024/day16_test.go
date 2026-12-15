@@ -228,21 +228,151 @@ func TestDay16ContextCanceled(t *testing.T) {
 	cancel()
 
 	if _, err := solveDay16Part1(ctx, day16Example1); !errors.Is(err, context.Canceled) {
-		t.Fatalf("got err=%v, want %v", err, context.Canceled)
+		t.Fatalf("part1 got err=%v, want %v", err, context.Canceled)
+	}
+	if _, err := solveDay16Part2(ctx, day16Example1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("part2 got err=%v, want %v", err, context.Canceled)
 	}
 }
 
 func TestDay16Registered(t *testing.T) {
-	fn, ok := registry.Default().Lookup(registry.Key{Year: 2024, Day: 16, Part: 1})
-	if !ok || fn == nil {
-		t.Fatalf("expected (2024, 16, 1) to be registered")
+	t.Run("part1", func(t *testing.T) {
+		fn, ok := registry.Default().Lookup(registry.Key{Year: 2024, Day: 16, Part: 1})
+		if !ok || fn == nil {
+			t.Fatalf("expected (2024, 16, 1) to be registered")
+		}
+
+		got, err := fn(context.Background(), day16Example1)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "7036" {
+			t.Fatalf("got %q, want %q", got, "7036")
+		}
+	})
+
+	t.Run("part2", func(t *testing.T) {
+		fn, ok := registry.Default().Lookup(registry.Key{Year: 2024, Day: 16, Part: 2})
+		if !ok || fn == nil {
+			t.Fatalf("expected (2024, 16, 2) to be registered")
+		}
+
+		got, err := fn(context.Background(), day16Example1)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "45" {
+			t.Fatalf("got %q, want %q", got, "45")
+		}
+	})
+}
+
+func TestDay16Part2Examples(t *testing.T) {
+	t.Run("example1", func(t *testing.T) {
+		got, err := solveDay16Part2(context.Background(), day16Example1)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "45" {
+			t.Fatalf("got %q, want %q", got, "45")
+		}
+	})
+
+	t.Run("example2", func(t *testing.T) {
+		got, err := solveDay16Part2(context.Background(), day16Example2)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "64" {
+			t.Fatalf("got %q, want %q", got, "64")
+		}
+	})
+}
+
+func TestDay16Part2EdgeCases(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name: "straight_east_no_turns",
+			input: "" +
+				"#######\n" +
+				"#S...E#\n" +
+				"#######\n",
+			want: "5",
+		},
+		{
+			name: "two_optimal_paths_different_end_directions",
+			input: "" +
+				"#######\n" +
+				"#.....#\n" +
+				"#S###E#\n" +
+				"#.....#\n" +
+				"#######\n",
+			want: "12",
+		},
+		{
+			name: "suboptimal_detour_excluded",
+			input: "" +
+				"#######\n" +
+				"#S...E#\n" +
+				"#.#.#.#\n" +
+				"#.....#\n" +
+				"#######\n",
+			want: "5",
+		},
+		{
+			name:  "crlf_and_blank_lines",
+			input: "\r\n\r\n" + strings.ReplaceAll(day16Example1, "\n", "\r\n") + "\r\n",
+			want:  "45",
+		},
 	}
 
-	got, err := fn(context.Background(), day16Example1)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay16Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
-	if got != "7036" {
-		t.Fatalf("got %q, want %q", got, "7036")
+}
+
+func TestDay16Part2Errors(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty_input",
+			input: "",
+		},
+		{
+			name: "unreachable_end",
+			input: "" +
+				"#####\n" +
+				"#S#E#\n" +
+				"#####\n",
+		},
+		{
+			name: "invalid_character",
+			input: "" +
+				"#####\n" +
+				"#SXE#\n" +
+				"#####\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay16Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
 	}
 }
