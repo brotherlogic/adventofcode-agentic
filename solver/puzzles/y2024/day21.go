@@ -9,10 +9,14 @@ import (
 	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
 )
 
-const day21Part1DirRobots = 2
+const (
+	day21Part1DirRobots = 2
+	day21Part2DirRobots = 25
+)
 
 func init() {
 	registry.Register(2024, 21, 1, solveDay21Part1)
+	registry.Register(2024, 21, 2, solveDay21Part2)
 }
 
 type day21Coord struct {
@@ -212,4 +216,8 @@ func solveDay21(ctx context.Context, input string, dirRobots int) (string, error
 
 func solveDay21Part1(ctx context.Context, input string) (string, error) {
 	return solveDay21(ctx, input, day21Part1DirRobots)
+}
+
+func solveDay21Part2(ctx context.Context, input string) (string, error) {
+	return solveDay21(ctx, input, day21Part2DirRobots)
 }
