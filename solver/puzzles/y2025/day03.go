@@ -3,6 +3,7 @@ package y2025
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -11,9 +12,10 @@ import (
 
 func init() {
 	registry.Register(2025, 3, 1, solveDay03Part1)
+	registry.Register(2025, 3, 2, solveDay03Part2)
 }
 
-func parseDay03Banks(ctx context.Context, input string) ([]string, error) {
+func parseDay03Banks(ctx context.Context, input string, minBatteries int) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -35,8 +37,8 @@ func parseDay03Banks(ctx context.Context, input string) ([]string, error) {
 			continue
 		}
 
-		if len(trimmed) < 2 {
-			return nil, fmt.Errorf("y2025 day03: line %d: bank %q must have at least 2 batteries", i+1, trimmed)
+		if len(trimmed) < minBatteries {
+			return nil, fmt.Errorf("y2025 day03: line %d: bank %q must have at least %d batteries", i+1, trimmed, minBatteries)
 		}
 
 		for j := 0; j < len(trimmed); j++ {
@@ -71,8 +73,31 @@ func maxDay03BankJoltage(bank string) int {
 	return best
 }
 
+func maxDay03BankJoltageK(bank string, k int) int64 {
+	drop := len(bank) - k
+	stack := make([]byte, 0, k)
+	for i := 0; i < len(bank); i++ {
+		b := bank[i]
+		for len(stack) > 0 && drop > 0 && stack[len(stack)-1] < b {
+			stack = stack[:len(stack)-1]
+			drop--
+		}
+		if len(stack) < k {
+			stack = append(stack, b)
+		} else {
+			drop--
+		}
+	}
+
+	var val int64
+	for _, b := range stack {
+		val = val*10 + int64(b-'0')
+	}
+	return val
+}
+
 func solveDay03Part1(ctx context.Context, input string) (string, error) {
-	banks, err := parseDay03Banks(ctx, input)
+	banks, err := parseDay03Banks(ctx, input, 2)
 	if err != nil {
 		return "", err
 	}
@@ -85,6 +110,29 @@ func solveDay03Part1(ctx context.Context, input string) (string, error) {
 			}
 		}
 		total += int64(maxDay03BankJoltage(bank))
+	}
+
+	return strconv.FormatInt(total, 10), nil
+}
+
+func solveDay03Part2(ctx context.Context, input string) (string, error) {
+	banks, err := parseDay03Banks(ctx, input, 12)
+	if err != nil {
+		return "", err
+	}
+
+	var total int64
+	for i, bank := range banks {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		val := maxDay03BankJoltageK(bank, 12)
+		if val > math.MaxInt64-total {
+			return "", fmt.Errorf("y2025 day03: total joltage overflow")
+		}
+		total += val
 	}
 
 	return strconv.FormatInt(total, 10), nil
