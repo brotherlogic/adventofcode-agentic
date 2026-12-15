@@ -15,4 +15,5 @@ import (
 	_ "github.com/brotherlogic/adventofcode-agentic/solver/puzzles/y2022"
 	_ "github.com/brotherlogic/adventofcode-agentic/solver/puzzles/y2023"
 	_ "github.com/brotherlogic/adventofcode-agentic/solver/puzzles/y2024"
+	_ "github.com/brotherlogic/adventofcode-agentic/solver/puzzles/y2025"
 )
