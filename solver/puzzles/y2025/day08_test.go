@@ -220,3 +220,106 @@ func TestDay08Part1Registered(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "276")
 	}
 }
+
+func TestSolveDay08Part2Sample(t *testing.T) {
+	got, err := solveDay08Part2(context.Background(), day08SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "25272" {
+		t.Fatalf("got %q, want %q", got, "25272")
+	}
+}
+
+func TestSolveDay08Part2EdgeCases(t *testing.T) {
+	t.Run("two junction boxes", func(t *testing.T) {
+		input := "12,34,56\n78,90,12\n"
+		got, err := solveDay08Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "936" {
+			t.Fatalf("got %q, want %q", got, "936")
+		}
+	})
+
+	t.Run("equidistant tie breaking", func(t *testing.T) {
+		// Equilateral triangle in 3D: (10,0,0), (0,10,0), (0,0,10) all have dist^2 = 200.
+		// Sorted pairs by (dist2, i, j): (0,1), (0,2), (1,2).
+		// Kruskal's connects (0,1) then (0,2); all 3 are in one circuit.
+		// Last connected pair is (0,2) with X coords 10 and 0 -> product 0.
+		// If we shift X coordinates by +5: (15,0,0), (5,10,0), (5,0,10):
+		// Last connected pair (0,2) has X product 15 * 5 = 75.
+		input := "15,0,0\n5,10,0\n5,0,10\n"
+		got, err := solveDay08Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "75" {
+			t.Fatalf("got %q, want %q", got, "75")
+		}
+	})
+
+	t.Run("negative coordinates", func(t *testing.T) {
+		input := "-20,0,0\n-19,0,0\n50,0,0\n"
+		got, err := solveDay08Part2(context.Background(), input)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "-950" {
+			t.Fatalf("got %q, want %q", got, "-950")
+		}
+	})
+}
+
+func TestSolveDay08Part2InvalidInputs(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "empty string",
+			input: "",
+		},
+		{
+			name:  "single junction box",
+			input: "10,20,30\n",
+		},
+		{
+			name:  "malformed coordinate",
+			input: "10,20,30\n40,bad,60\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay08Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestSolveDay08Part2CanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := solveDay08Part2(ctx, day08SampleInput); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err %v, want context.Canceled", err)
+	}
+}
+
+func TestDay08Part2Registered(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2025, Day: 8, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2025, 8, 2) to be registered")
+	}
+
+	got, err := fn(context.Background(), day08SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "25272" {
+		t.Fatalf("got %q, want %q", got, "25272")
+	}
+}

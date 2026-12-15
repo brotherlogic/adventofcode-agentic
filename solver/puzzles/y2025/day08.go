@@ -14,6 +14,7 @@ const day08Part1DefaultConnections = 1000
 
 func init() {
 	registry.Register(2025, 8, 1, solveDay08Part1)
+	registry.Register(2025, 8, 2, solveDay08Part2)
 }
 
 type day08Point struct {
@@ -225,5 +226,72 @@ func solveDay08Part1WithConnections(ctx context.Context, input string, connectio
 	slices.Sort(sizes)
 	m := len(sizes)
 	product := int64(sizes[m-1]) * int64(sizes[m-2]) * int64(sizes[m-3])
+	return strconv.FormatInt(product, 10), nil
+}
+
+func makeDay08Pair(pts []day08Point, a, b int) day08Pair {
+	if a > b {
+		a, b = b, a
+	}
+	return day08Pair{
+		dist2: day08Dist2(pts[a], pts[b]),
+		i:     a,
+		j:     b,
+	}
+}
+
+func solveDay08Part2(ctx context.Context, input string) (string, error) {
+	pts, err := parseDay08Points(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	n := len(pts)
+	if n < 2 {
+		return "", fmt.Errorf("y2025 day08: expected at least 2 junction boxes, got %d", n)
+	}
+
+	inTree := make([]bool, n)
+	bestPair := make([]day08Pair, n)
+	inTree[0] = true
+	for v := 1; v < n; v++ {
+		bestPair[v] = makeDay08Pair(pts, 0, v)
+	}
+
+	var lastPair day08Pair
+	for step := 1; step < n; step++ {
+		if step&31 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		u := -1
+		for v := 1; v < n; v++ {
+			if inTree[v] {
+				continue
+			}
+			if u == -1 || day08PairLess(bestPair[v], bestPair[u]) {
+				u = v
+			}
+		}
+
+		inTree[u] = true
+		if step == 1 || day08PairLess(lastPair, bestPair[u]) {
+			lastPair = bestPair[u]
+		}
+
+		for v := 1; v < n; v++ {
+			if inTree[v] {
+				continue
+			}
+			cand := makeDay08Pair(pts, u, v)
+			if day08PairLess(cand, bestPair[v]) {
+				bestPair[v] = cand
+			}
+		}
+	}
+
+	product := pts[lastPair.i].x * pts[lastPair.j].x
 	return strconv.FormatInt(product, 10), nil
 }
