@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"math/big"
 	"slices"
 	"sort"
 	"strconv"
@@ -15,11 +16,35 @@ import (
 
 func init() {
 	registry.Register(2025, 5, 1, solveDay05Part1)
+	registry.Register(2025, 5, 2, solveDay05Part2)
 }
 
 type day05Range struct {
 	start uint64
 	end   uint64
+}
+
+func parseDay05RangeLine(lineNum int, trimmed string) (day05Range, error) {
+	left, right, ok := strings.Cut(trimmed, "-")
+	if !ok || strings.Contains(right, "-") {
+		return day05Range{}, fmt.Errorf("y2025 day05: line %d: invalid range %q", lineNum, trimmed)
+	}
+
+	startStr := strings.TrimSpace(left)
+	endStr := strings.TrimSpace(right)
+	start, err := strconv.ParseUint(startStr, 10, 64)
+	if err != nil {
+		return day05Range{}, fmt.Errorf("y2025 day05: line %d: invalid range start %q: %w", lineNum, startStr, err)
+	}
+	end, err := strconv.ParseUint(endStr, 10, 64)
+	if err != nil {
+		return day05Range{}, fmt.Errorf("y2025 day05: line %d: invalid range end %q: %w", lineNum, endStr, err)
+	}
+	if start > end {
+		return day05Range{}, fmt.Errorf("y2025 day05: line %d: range start %d > end %d", lineNum, start, end)
+	}
+
+	return day05Range{start: start, end: end}, nil
 }
 
 func parseDay05Database(ctx context.Context, input string) ([]day05Range, []uint64, error) {
@@ -51,26 +76,11 @@ func parseDay05Database(ctx context.Context, input string) ([]day05Range, []uint
 		}
 
 		if !inIDs {
-			left, right, ok := strings.Cut(trimmed, "-")
-			if !ok || strings.Contains(right, "-") {
-				return nil, nil, fmt.Errorf("y2025 day05: line %d: invalid range %q", i+1, trimmed)
-			}
-
-			startStr := strings.TrimSpace(left)
-			endStr := strings.TrimSpace(right)
-			start, err := strconv.ParseUint(startStr, 10, 64)
+			r, err := parseDay05RangeLine(i+1, trimmed)
 			if err != nil {
-				return nil, nil, fmt.Errorf("y2025 day05: line %d: invalid range start %q: %w", i+1, startStr, err)
+				return nil, nil, err
 			}
-			end, err := strconv.ParseUint(endStr, 10, 64)
-			if err != nil {
-				return nil, nil, fmt.Errorf("y2025 day05: line %d: invalid range end %q: %w", i+1, endStr, err)
-			}
-			if start > end {
-				return nil, nil, fmt.Errorf("y2025 day05: line %d: range start %d > end %d", i+1, start, end)
-			}
-
-			ranges = append(ranges, day05Range{start: start, end: end})
+			ranges = append(ranges, r)
 			continue
 		}
 
@@ -143,4 +153,68 @@ func solveDay05Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.Itoa(fresh), nil
+}
+
+func parseDay05Ranges(ctx context.Context, input string) ([]day05Range, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	normalized := strings.ReplaceAll(input, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	lines := strings.Split(normalized, "\n")
+
+	var ranges []day05Range
+	for i, line := range lines {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			if len(ranges) > 0 {
+				break
+			}
+			continue
+		}
+
+		r, err := parseDay05RangeLine(i+1, trimmed)
+		if err != nil {
+			return nil, err
+		}
+		ranges = append(ranges, r)
+	}
+
+	if len(ranges) == 0 {
+		return nil, fmt.Errorf("y2025 day05: no fresh ID ranges provided")
+	}
+
+	return ranges, nil
+}
+
+func solveDay05Part2(ctx context.Context, input string) (string, error) {
+	ranges, err := parseDay05Ranges(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	merged := mergeDay05Ranges(ranges)
+
+	total := new(big.Int)
+	span := new(big.Int)
+	one := big.NewInt(1)
+	for i, r := range merged {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		span.SetUint64(r.end - r.start)
+		span.Add(span, one)
+		total.Add(total, span)
+	}
+
+	return total.String(), nil
 }
