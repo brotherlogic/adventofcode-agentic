@@ -17,6 +17,7 @@ const (
 
 func init() {
 	registry.Register(2024, 14, 1, solveDay14Part1)
+	registry.Register(2024, 14, 2, solveDay14Part2)
 }
 
 type day14Robot struct {
@@ -152,4 +153,104 @@ func solveDay14Part1WithDimensions(ctx context.Context, input string, width, hei
 // solveDay14Part1 returns the safety factor after 100 seconds on the 101x103 grid.
 func solveDay14Part1(ctx context.Context, input string) (string, error) {
 	return solveDay14Part1WithDimensions(ctx, input, day14Width, day14Height, day14Part1Seconds)
+}
+
+func day14GCD(a, b int64) int64 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+// solveDay14Part2WithDimensions simulates wrapping robot motion over one full
+// grid period and returns the earliest second that maximizes 4-connected occupied
+// cell adjacencies, corresponding to the clustered Christmas tree Easter egg.
+func solveDay14Part2WithDimensions(ctx context.Context, input string, width, height int64) (string, error) {
+	if width <= 0 || height <= 0 {
+		return "", fmt.Errorf("y2024 day14: invalid grid dimensions %dx%d", width, height)
+	}
+
+	robots, err := parseDay14Robots(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	if len(robots) == 0 {
+		return "0", nil
+	}
+
+	period := (width / day14GCD(width, height)) * height
+	w := int(width)
+	h := int(height)
+
+	n := len(robots)
+	xs := make([]int, n)
+	ys := make([]int, n)
+	vxs := make([]int, n)
+	vys := make([]int, n)
+	for i, r := range robots {
+		xs[i] = int(day14Mod(r.px, width))
+		ys[i] = int(day14Mod(r.py, height))
+		vxs[i] = int(day14Mod(r.vx, width))
+		vys[i] = int(day14Mod(r.vy, height))
+	}
+
+	seen := make([]int64, w*h)
+	bestAdj := -1
+	var bestT int64
+
+	for t := int64(0); t < period; t++ {
+		if t&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		stamp := t + 1
+		adjEdges := 0
+		for i := range xs {
+			x := xs[i]
+			y := ys[i]
+			idx := y*w + x
+
+			if seen[idx] != stamp {
+				seen[idx] = stamp
+				if x > 0 && seen[idx-1] == stamp {
+					adjEdges++
+				}
+				if x+1 < w && seen[idx+1] == stamp {
+					adjEdges++
+				}
+				if y > 0 && seen[idx-w] == stamp {
+					adjEdges++
+				}
+				if y+1 < h && seen[idx+w] == stamp {
+					adjEdges++
+				}
+			}
+
+			nx := x + vxs[i]
+			if nx >= w {
+				nx -= w
+			}
+			xs[i] = nx
+
+			ny := y + vys[i]
+			if ny >= h {
+				ny -= h
+			}
+			ys[i] = ny
+		}
+
+		if adjEdges > bestAdj {
+			bestAdj = adjEdges
+			bestT = t
+		}
+	}
+
+	return strconv.FormatInt(bestT, 10), nil
+}
+
+// solveDay14Part2 returns the earliest second when the robots display the Christmas tree Easter egg on the 101x103 grid.
+func solveDay14Part2(ctx context.Context, input string) (string, error) {
+	return solveDay14Part2WithDimensions(ctx, input, day14Width, day14Height)
 }

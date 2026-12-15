@@ -10264,3 +10264,53 @@ func TestAllRegisters2024Day14Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "2")
 	}
 }
+
+func TestAllRegisters2024Day14Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2024, Day: 14, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2024, 14, 2)")
+	}
+
+	const (
+		width   = 101
+		height  = 103
+		targetT = 1234
+	)
+
+	mod := func(a, m int) int {
+		r := a % m
+		if r < 0 {
+			r += m
+		}
+		return r
+	}
+
+	var b strings.Builder
+	idx := 0
+	for y := 41; y <= 61; y++ {
+		for x := 40; x <= 60; x++ {
+			if y == 41 || y == 61 || x == 40 || x == 60 || (y >= 44 && y <= 57 && x >= 50-(y-44)/2 && x <= 50+(y-44)/2) {
+				vx := ((idx % 13) + 1) * 2
+				if idx%2 == 1 {
+					vx = -vx
+				}
+				vy := ((idx % 17) + 1) * 3
+				if idx%3 == 0 {
+					vy = -vy
+				}
+				px := mod(x-vx*targetT, width)
+				py := mod(y-vy*targetT, height)
+				fmt.Fprintf(&b, "p=%d,%d v=%d,%d\n", px, py, vx, vy)
+				idx++
+			}
+		}
+	}
+
+	got, err := fn(context.Background(), b.String())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "1234" {
+		t.Fatalf("got %q, want %q", got, "1234")
+	}
+}
