@@ -12,6 +12,7 @@ import (
 
 func init() {
 	registry.Register(2025, 1, 1, solveDay01Part1)
+	registry.Register(2025, 1, 2, solveDay01Part2)
 }
 
 type day01Rotation struct {
@@ -102,4 +103,41 @@ func solveDay01Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return strconv.FormatInt(zeros, 10), nil
+}
+
+func solveDay01Part2(ctx context.Context, input string) (string, error) {
+	rotations, err := parseDay01Rotations(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	const dialSize = 100
+	pos := 50
+	var zeros uint64
+
+	for i, r := range rotations {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+
+		fullTurns := r.dist / dialSize
+		rem := int(r.dist % dialSize)
+		zeros += fullTurns
+
+		if r.dir == 'R' {
+			if pos+rem >= dialSize {
+				zeros++
+			}
+			pos = (pos + rem) % dialSize
+		} else {
+			if pos > 0 && rem >= pos {
+				zeros++
+			}
+			pos = (pos - rem + dialSize) % dialSize
+		}
+	}
+
+	return strconv.FormatUint(zeros, 10), nil
 }
