@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"math/rand"
 	"strings"
 	"testing"
 
@@ -554,4 +556,339 @@ func TestDay07Part2Registered(t *testing.T) {
 	if got != "42,-7" {
 		t.Fatalf("got %q, want %q", got, "42,-7")
 	}
+}
+
+func TestSolveDay07Part2ClutterAndEdgeRegressions(t *testing.T) {
+	// Use names starting with Z/Y prefixes or 6-letter unique names to avoid SHOVEL collisions.
+	appendNoise := func(sb *strings.Builder, idx *int, rng *rand.Rand, count int, xMin, xMax, yMin, yMax int64) {
+		for i := 0; i < count; i++ {
+			x := xMin + rng.Int63n(xMax-xMin+1)
+			y := yMin + rng.Int63n(yMax-yMin+1)
+			fmt.Fprintf(sb, "%s is at %d,%d\n", day07NameOf(*idx), x, y)
+			*idx++
+		}
+	}
+
+	t.Run("thin exact 45-degree X in heavy background clutter", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(1001))
+		appendNoise(&sb, &idx, rng, 2000, 9800, 10800, 12300, 13300)
+		var steps []int64
+		for k := int64(1); k <= 10; k++ {
+			steps = append(steps, -k*20, k*20)
+		}
+		appendDay07XPoints(&sb, &idx, 10345, 12789, 1, 1, 1, -1, steps, false)
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "10345,12789" {
+			t.Fatalf("got %q, want %q", got, "10345,12789")
+		}
+	})
+
+	t.Run("thin exact non-45-degree X slope 2/3 in heavy clutter", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(1002))
+		appendNoise(&sb, &idx, rng, 2000, 0, 1000, 0, 1000)
+		var steps []int64
+		for k := int64(1); k <= 10; k++ {
+			steps = append(steps, -k*10, k*10)
+		}
+		appendDay07XPoints(&sb, &idx, 512, 488, 3, 2, 3, -2, steps, false)
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "512,488" {
+			t.Fatalf("got %q, want %q", got, "512,488")
+		}
+	})
+
+	t.Run("thick 5-pixel solid X with asymmetric outer edge sparsity in heavy clutter", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(1003))
+		appendNoise(&sb, &idx, rng, 2000, 0, 1000, 0, 1000)
+		cx, cy := int64(450), int64(550)
+		for _, off := range []int64{-2, -1, 0, 1, 2} {
+			step := int64(4)
+			if off == -2 || off == 2 {
+				step = 10 // ~40% density on outer border lines
+			}
+			for k := int64(-100); k <= 100; k += step {
+				if k >= -6 && k <= 6 {
+					continue
+				}
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k, cy+k+off)
+				idx++
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k, cy-k+off)
+				idx++
+			}
+		}
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "450,550" {
+			t.Fatalf("got %q, want %q", got, "450,550")
+		}
+	})
+
+	t.Run("hollow 2-border X in heavy clutter", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(1004))
+		appendNoise(&sb, &idx, rng, 2000, -500, 500, -500, 500)
+		cx, cy := int64(-120), int64(80)
+		for _, off := range []int64{-2, 2} {
+			for k := int64(-90); k <= 90; k += 5 {
+				if k >= -5 && k <= 5 {
+					continue
+				}
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k, cy+k+off)
+				idx++
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k, cy-k+off)
+				idx++
+			}
+		}
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "-120,80" {
+			t.Fatalf("got %q, want %q", got, "-120,80")
+		}
+	})
+
+	t.Run("bresenham rounded tilted X in heavy clutter", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(1005))
+		appendNoise(&sb, &idx, rng, 2000, 0, 1000, 0, 1000)
+		cx, cy := int64(500), int64(500)
+		// Rounded slope +/- 0.618 (near golden ratio) so no 3 points are strictly collinear
+		for dx := int64(-250); dx <= 250; dx += 10 {
+			if dx >= -20 && dx <= 20 {
+				continue
+			}
+			dy1 := int64(math.Round(0.618 * float64(dx)))
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+dx, cy+dy1)
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+dx, cy-dy1)
+			idx++
+		}
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "500,500" {
+			t.Fatalf("got %q, want %q", got, "500,500")
+		}
+	})
+
+	t.Run("tree-hidden X where sinks form the X and helpers are noise", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(1006))
+		nextName := func() string {
+			n := day07NameOf(idx)
+			idx++
+			return n
+		}
+		// Clean 6-node tree per sink: n0(at) -> n1(from n0), n2(at) -> n3(between n1 and n2), n4(at), sink(between n3 and n4)
+		emitCleanTree := func(tx, ty int64) {
+			n0 := nextName()
+			n1 := nextName()
+			n2 := nextName()
+			n3 := nextName()
+			n4 := nextName()
+			sink := nextName()
+
+			x0 := rng.Int63n(4000) - 2000
+			y0 := rng.Int63n(4000) - 2000
+			x1 := rng.Int63n(4000) - 2000
+			y1 := rng.Int63n(4000) - 2000
+			x2 := x1 + 2*(rng.Int63n(1000)-500)
+			y2 := y1 + 2*(rng.Int63n(1000)-500)
+			x3 := (x1 + x2) / 2
+			y3 := (y1 + y2) / 2
+			x4 := 2*tx - x3
+			y4 := 2*ty - y3
+
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", n0, x0, y0)
+			fmt.Fprintf(&sb, "%s is %+d,%+d from %s\n", n1, x1-x0, y1-y0, n0)
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", n2, x2, y2)
+			fmt.Fprintf(&sb, "%s is between %s and %s\n", n3, n1, n2)
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", n4, x4, y4)
+			fmt.Fprintf(&sb, "%s is between %s and %s\n", sink, n3, n4)
+		}
+
+		// Sinks form a 40-point X at (300, -400)
+		for k := int64(-10); k <= 10; k++ {
+			if k == 0 {
+				continue
+			}
+			emitCleanTree(300+k*15, -400+k*15)
+			emitCleanTree(300+k*15, -400-k*15)
+		}
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "300,-400" {
+			t.Fatalf("got %q, want %q", got, "300,-400")
+		}
+	})
+
+	t.Run("compact X with distant outlier in large noise cloud", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(1007))
+		appendNoise(&sb, &idx, rng, 2500, -5000, 5000, -5000, 5000)
+		// Single distant outlier
+		fmt.Fprintf(&sb, "%s is at 500000,500000\n", day07NameOf(idx))
+		idx++
+		// Compact X with span 80 centered at 1234,-2345
+		var steps []int64
+		for k := int64(1); k <= 8; k++ {
+			steps = append(steps, -k*5, k*5)
+		}
+		appendDay07XPoints(&sb, &idx, 1234, -2345, 1, 1, 1, -1, steps, false)
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "1234,-2345" {
+			t.Fatalf("got %q, want %q", got, "1234,-2345")
+		}
+	})
+
+	t.Run("distractors plus noise alongside giant X", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(1008))
+		appendNoise(&sb, &idx, rng, 500, -1000, 1000, -1000, 1000)
+		// Plus sign at (0,0)
+		for k := int64(-15); k <= 15; k++ {
+			if k == 0 {
+				continue
+			}
+			fmt.Fprintf(&sb, "%s is at %d,0\n", day07NameOf(idx), k*10)
+			idx++
+			fmt.Fprintf(&sb, "%s is at 0,%d\n", day07NameOf(idx), k*10)
+			idx++
+		}
+		// Diamond around (500,500)
+		for k := int64(2); k <= 18; k += 2 {
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), 500+k*5, 500+(20-k)*5)
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), 500+k*5, 500-(20-k)*5)
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), 500-k*5, 500+(20-k)*5)
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), 500-k*5, 500-(20-k)*5)
+			idx++
+		}
+		// V shape at (-500,-500)
+		for k := int64(1); k <= 12; k++ {
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), -500+k*10, -500+k*10)
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), -500-k*10, -500+k*10)
+			idx++
+		}
+		// Giant X at (-250, 350)
+		var steps []int64
+		for k := int64(1); k <= 10; k++ {
+			steps = append(steps, -k*15, k*15)
+		}
+		appendDay07XPoints(&sb, &idx, -250, 350, 1, 1, 1, -1, steps, false)
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "-250,350" {
+			t.Fatalf("got %q, want %q", got, "-250,350")
+		}
+	})
+
+	t.Run("wide-stroke jittered X at large scale", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(1009))
+		appendNoise(&sb, &idx, rng, 1000, -3000, 3000, -3000, 3000)
+		cx, cy := int64(750), int64(-625)
+		for i := 0; i < 80; i++ {
+			tVal := int64(-2000 + i*50)
+			if tVal >= -150 && tVal <= 150 {
+				continue
+			}
+			// Symmetric bounded jitter around the centerline
+			j := (i % 7) - 3
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+tVal+int64(j*3), cy+tVal-int64(j*3))
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+tVal+int64(j*3), cy-tVal+int64(j*3))
+			idx++
+		}
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "750,-625" {
+			t.Fatalf("got %q, want %q", got, "750,-625")
+		}
+	})
+
+	t.Run("constrained-sum degree-1 variable via shared between endpoints", func(t *testing.T) {
+		var sb strings.Builder
+		// Known center A at 10,20, free U, V with A between U and V, and B between U and V => B = 10,20.
+		sb.WriteString("A is at 10,20\n")
+		sb.WriteString("A is between U and V\n")
+		sb.WriteString("B is between U and V\n")
+		// Build X centered at 10,20 using B as one of the X arm points!
+		sb.WriteString("PA is +5,+5 from B\n")
+		sb.WriteString("PB is +10,+10 from B\n")
+		sb.WriteString("PC is -5,-5 from B\n")
+		sb.WriteString("PD is -10,-10 from B\n")
+		sb.WriteString("NA is +5,-5 from B\n")
+		sb.WriteString("NB is +10,-10 from B\n")
+		sb.WriteString("NC is -5,+5 from B\n")
+		sb.WriteString("ND is -10,+10 from B\n")
+
+		// Verify B is actually resolved in solveAllDay07Locations
+		rules, err := parseDay07Rules(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("parse error: %v", err)
+		}
+		known, _, err := solveAllDay07Locations(context.Background(), rules)
+		if err != nil {
+			t.Fatalf("solveAllDay07Locations error: %v", err)
+		}
+		bPt, ok := known["B"]
+		if !ok {
+			t.Fatalf("expected B to be resolved, but it was missing from known")
+		}
+		if bPt.x.Num().Int64() != 10 || bPt.y.Num().Int64() != 20 {
+			t.Fatalf("B got (%s,%s), want (10,20)", bPt.x.RatString(), bPt.y.RatString())
+		}
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "10,20" {
+			t.Fatalf("got %q, want %q", got, "10,20")
+		}
+	})
 }
