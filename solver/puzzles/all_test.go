@@ -10693,3 +10693,59 @@ func TestAllRegisters2024Day24Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "4")
 	}
 }
+
+func TestAllRegisters2024Day24Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2024, Day: 24, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2024, 24, 2)")
+	}
+
+	const sample = "x00: 0\nx01: 1\nx02: 0\nx03: 1\nx04: 0\nx05: 1\nx06: 0\nx07: 1\n" +
+		"y00: 1\ny01: 0\ny02: 1\ny03: 0\ny04: 1\ny05: 0\ny06: 1\ny07: 0\n\n" +
+		"x00 XOR y00 -> z00\n" +
+		"x00 AND y00 -> c00\n" +
+		"x01 XOR y01 -> g01\n" +
+		"x01 AND y01 -> s01\n" +
+		"s01 XOR c00 -> z01\n" +
+		"s01 AND c00 -> r01\n" +
+		"g01 OR r01 -> c01\n" +
+		"x02 XOR y02 -> s02\n" +
+		"x02 AND y02 -> g02\n" +
+		"s02 XOR c01 -> z02\n" +
+		"s02 AND c01 -> r02\n" +
+		"g02 OR r02 -> c02\n" +
+		"x03 XOR y03 -> s03\n" +
+		"x03 AND y03 -> g03\n" +
+		"s03 XOR c02 -> r03\n" +
+		"s03 AND c02 -> z03\n" +
+		"g03 OR r03 -> c03\n" +
+		"x04 XOR y04 -> s04\n" +
+		"x04 AND y04 -> g04\n" +
+		"s04 XOR c03 -> z04\n" +
+		"s04 AND c03 -> r04\n" +
+		"g04 OR r04 -> c04\n" +
+		"x05 XOR y05 -> s05\n" +
+		"x05 AND y05 -> g05\n" +
+		"s05 XOR c04 -> c05\n" +
+		"s05 AND c04 -> r05\n" +
+		"g05 OR r05 -> z05\n" +
+		"x06 XOR y06 -> s06\n" +
+		"x06 AND y06 -> g06\n" +
+		"s06 XOR c05 -> z06\n" +
+		"s06 AND c05 -> r06\n" +
+		"g06 OR r06 -> c06\n" +
+		"x07 XOR y07 -> z08\n" +
+		"x07 AND y07 -> g07\n" +
+		"s07 XOR c06 -> z07\n" +
+		"s07 AND c06 -> r07\n" +
+		"g07 OR r07 -> s07\n"
+
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	const want = "c05,g01,r03,s01,s07,z03,z05,z08"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
