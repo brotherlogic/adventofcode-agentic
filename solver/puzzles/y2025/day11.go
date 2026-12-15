@@ -1,0 +1,198 @@
+package y2025
+
+import (
+	"context"
+	"fmt"
+	"math/big"
+	"strings"
+
+	"github.com/brotherlogic/adventofcode-agentic/solver/registry"
+)
+
+func init() {
+	registry.Register(2025, 11, 1, solveDay11Part1)
+}
+
+func parseDay11Graph(ctx context.Context, input string) (map[string][]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	normalized := strings.ReplaceAll(input, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	lines := strings.Split(normalized, "\n")
+
+	graph := make(map[string][]string, len(lines))
+	for i, line := range lines {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+
+		left, right, ok := strings.Cut(trimmed, ":")
+		if !ok {
+			return nil, fmt.Errorf("y2025 day11: line %d: expected \"device: outputs\" format, got %q", i+1, trimmed)
+		}
+
+		name := strings.TrimSpace(left)
+		if name == "" || strings.ContainsAny(name, " \t") {
+			return nil, fmt.Errorf("y2025 day11: line %d: invalid device name %q", i+1, left)
+		}
+
+		if _, exists := graph[name]; exists {
+			return nil, fmt.Errorf("y2025 day11: line %d: duplicate device %q", i+1, name)
+		}
+
+		graph[name] = strings.Fields(right)
+	}
+
+	if len(graph) == 0 {
+		return nil, fmt.Errorf("y2025 day11: empty input")
+	}
+
+	return graph, nil
+}
+
+func countDay11Paths(ctx context.Context, graph map[string][]string, start, target string) (*big.Int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	if start == target {
+		return big.NewInt(1), nil
+	}
+
+	forward := map[string]bool{start: true}
+	rev := make(map[string][]string)
+	queue := []string{start}
+
+	for head := 0; head < len(queue); head++ {
+		if head&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+
+		u := queue[head]
+		if u == target {
+			continue
+		}
+
+		for _, v := range graph[u] {
+			rev[v] = append(rev[v], u)
+			if !forward[v] {
+				forward[v] = true
+				queue = append(queue, v)
+			}
+		}
+	}
+
+	if !forward[target] {
+		return big.NewInt(0), nil
+	}
+
+	relevant := map[string]bool{target: true}
+	backQueue := []string{target}
+	for head := 0; head < len(backQueue); head++ {
+		if head&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+
+		v := backQueue[head]
+		for _, u := range rev[v] {
+			if !relevant[u] {
+				relevant[u] = true
+				backQueue = append(backQueue, u)
+			}
+		}
+	}
+
+	inDegree := make(map[string]int, len(relevant))
+	for u := range relevant {
+		if _, ok := inDegree[u]; !ok {
+			inDegree[u] = 0
+		}
+		if u == target {
+			continue
+		}
+		for _, v := range graph[u] {
+			if relevant[v] {
+				inDegree[v]++
+			}
+		}
+	}
+
+	topoQueue := make([]string, 0, len(relevant))
+	for u, deg := range inDegree {
+		if deg == 0 {
+			topoQueue = append(topoQueue, u)
+		}
+	}
+
+	ways := make(map[string]*big.Int, len(relevant))
+	ways[start] = big.NewInt(1)
+	processed := 0
+
+	for head := 0; head < len(topoQueue); head++ {
+		if head&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+
+		u := topoQueue[head]
+		processed++
+		if u == target {
+			continue
+		}
+
+		wu := ways[u]
+		for _, v := range graph[u] {
+			if !relevant[v] {
+				continue
+			}
+			if wu != nil {
+				if ways[v] == nil {
+					ways[v] = new(big.Int)
+				}
+				ways[v].Add(ways[v], wu)
+			}
+			inDegree[v]--
+			if inDegree[v] == 0 {
+				topoQueue = append(topoQueue, v)
+			}
+		}
+	}
+
+	if processed != len(relevant) {
+		return nil, fmt.Errorf("y2025 day11: cycle detected on path from %q to %q", start, target)
+	}
+
+	if ways[target] == nil {
+		return big.NewInt(0), nil
+	}
+
+	return ways[target], nil
+}
+
+func solveDay11Part1(ctx context.Context, input string) (string, error) {
+	graph, err := parseDay11Graph(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	count, err := countDay11Paths(ctx, graph, "you", "out")
+	if err != nil {
+		return "", err
+	}
+
+	return count.String(), nil
+}
