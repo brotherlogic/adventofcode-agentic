@@ -358,3 +358,297 @@ func TestDay05Part1Registered(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "4268")
 	}
 }
+
+func TestSolveDay05Part2Sample(t *testing.T) {
+	input := "[9] [*9] [/2] [1->9] [oct] [bksp]\n"
+	got, err := solveDay05Part2(context.Background(), input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "35332647" {
+		t.Fatalf("got %q, want %q", got, "35332647")
+	}
+
+	buttons, err := parseDay05Buttons(context.Background(), input)
+	if err != nil {
+		t.Fatalf("parseDay05Buttons error: %v", err)
+	}
+	reachable, err := solveDay05ReachableFourDigit(context.Background(), buttons)
+	if err != nil {
+		t.Fatalf("solveDay05ReachableFourDigit error: %v", err)
+	}
+	if len(reachable) != 8040 {
+		t.Fatalf("got %d distinct values, want 8040", len(reachable))
+	}
+}
+
+func bruteForceDay05Part2(t *testing.T, input string) string {
+	t.Helper()
+	var tokens []string
+	i := 0
+	for i < len(input) {
+		for i < len(input) && (input[i] == ' ' || input[i] == '\t' || input[i] == '\r' || input[i] == '\n') {
+			i++
+		}
+		if i >= len(input) {
+			break
+		}
+		if input[i] != '[' {
+			t.Fatalf("unexpected char %q", input[i])
+		}
+		j := i + 1
+		for j < len(input) && input[j] != ']' {
+			j++
+		}
+		if j >= len(input) {
+			t.Fatalf("unclosed bracket")
+		}
+		tokens = append(tokens, strings.TrimSpace(input[i+1:j]))
+		i = j + 1
+	}
+
+	maxCap := big.NewInt(9999)
+	applyNaive := func(val string, tok string) (string, bool) {
+		n, ok := new(big.Int).SetString(val, 10)
+		if !ok {
+			t.Fatalf("bad val %q", val)
+		}
+		var res *big.Int
+		switch {
+		case tok == "oct":
+			r, ok := new(big.Int).SetString(n.Text(8), 10)
+			if !ok {
+				t.Fatalf("bad oct result")
+			}
+			res = r
+		case tok == "bksp":
+			if len(val) <= 1 {
+				return "0", true
+			}
+			r, ok := new(big.Int).SetString(val[:len(val)-1], 10)
+			if !ok {
+				t.Fatalf("bad bksp result")
+			}
+			res = r
+		case strings.HasPrefix(tok, "*"):
+			m, ok := new(big.Int).SetString(tok[1:], 10)
+			if !ok {
+				t.Fatalf("bad mul %q", tok)
+			}
+			res = new(big.Int).Mul(n, m)
+		case strings.HasPrefix(tok, "/"):
+			d, ok := new(big.Int).SetString(tok[1:], 10)
+			if !ok {
+				t.Fatalf("bad div %q", tok)
+			}
+			res = new(big.Int).Quo(n, d)
+		case strings.Contains(tok, "->"):
+			parts := strings.Split(tok, "->")
+			replaced := strings.ReplaceAll(val, parts[0], parts[1])
+			r, ok := new(big.Int).SetString(replaced, 10)
+			if !ok {
+				t.Fatalf("bad replace result %q", replaced)
+			}
+			res = r
+		default:
+			var next string
+			if val == "0" {
+				next = tok
+			} else {
+				next = val + tok
+			}
+			r, ok := new(big.Int).SetString(next, 10)
+			if !ok {
+				t.Fatalf("bad append %q", next)
+			}
+			res = r
+		}
+		if res.Cmp(maxCap) > 0 {
+			return val, false
+		}
+		return res.String(), true
+	}
+
+	seen := map[string]struct{}{"0": {}}
+	queue := []string{"0"}
+	for head := 0; head < len(queue); head++ {
+		cur := queue[head]
+		for _, tok := range tokens {
+			nxt, ok := applyNaive(cur, tok)
+			if !ok {
+				continue
+			}
+			if _, exists := seen[nxt]; !exists {
+				seen[nxt] = struct{}{}
+				queue = append(queue, nxt)
+			}
+		}
+	}
+
+	sum := new(big.Int)
+	for k := range seen {
+		v, _ := new(big.Int).SetString(k, 10)
+		sum.Add(sum, v)
+	}
+	return sum.String()
+}
+
+func TestSolveDay05Part2EdgeCases(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "cap_4096_times_2",
+			input: "[4096] [*2]",
+			// 0 -> 4096 -> 8192 (16384 exceeds 4 digits, ignored) => 0 + 4096 + 8192 = 12288
+			want: "12288",
+		},
+		{
+			name:  "octal_4095_fits_4_digits",
+			input: "[4095] [oct]",
+			// 4095 in octal is 7777; 7777 in octal is 17141 (ignored) => 0 + 4095 + 7777 = 11872
+			want: "11872",
+		},
+		{
+			name:  "octal_4096_exceeds_4_digits",
+			input: "[4096] [oct]",
+			// 4096 in octal is 10000 (5 digits, ignored) => 0 + 4096 = 4096
+			want: "4096",
+		},
+		{
+			name:  "append_5_digits_ignored",
+			input: "[10000]",
+			want:  "0",
+		},
+		{
+			name:  "append_exact_4_digit_max",
+			input: "[9999]",
+			want:  "9999",
+		},
+		{
+			name:  "multistep_chain_beyond_3_presses",
+			input: "[1] [*2]",
+			want:  bruteForceDay05Part2(t, "[1] [*2]"),
+		},
+		{
+			name:  "multiline_tabs_crlf_adjacent_sample",
+			input: "\t[9][*9]\r\n[/2]   [1->9]\n[oct][bksp]\r\n",
+			want:  "35332647",
+		},
+		{
+			name:  "duplicate_buttons_sample",
+			input: "[9] [9] [*9] [/2] [1->9] [oct] [bksp]",
+			want:  "35332647",
+		},
+		{
+			name:  "stuck_at_zero",
+			input: "[*5] [/2] [oct] [bksp]",
+			want:  "0",
+		},
+		{
+			name:  "overflow_huge_operands_from_zero",
+			input: "[99999999999999999999] [*99999999999999999999] [9->1]",
+			want:  "0",
+		},
+		{
+			name:  "overflow_huge_operands_from_five",
+			input: "[5] [*99999999999999999999] [5->99999]",
+			// 0 -> 5 -> 55 -> 555 -> 5555; huge mul/replace exceed 4 digits and are ignored => 6170
+			want: "6170",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := solveDay05Part2(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSolveDay05Part2MatchesBruteForce(t *testing.T) {
+	inputs := []string{
+		"[9] [*9] [/2] [1->9] [oct] [bksp]",
+		"[0] [12] [*3] [/5] [12->34] [oct] [bksp]",
+		"[0->7] [7->0] [*0] [5] [/2]",
+		"[11] [11->2] [*11] [oct] [bksp]",
+		"[1] [*2] [bksp]",
+		"[4096] [*2] [/2] [oct]",
+		"[007] [0->1] [*10] [/1] [bksp]",
+		"[12345] [5] [5->00000] [5->12345]",
+	}
+
+	for _, inp := range inputs {
+		want := bruteForceDay05Part2(t, inp)
+		got, err := solveDay05Part2(context.Background(), inp)
+		if err != nil {
+			t.Fatalf("solveDay05Part2(%q) error: %v", inp, err)
+		}
+		if got != want {
+			t.Fatalf("solveDay05Part2(%q) = %q, want %q", inp, got, want)
+		}
+	}
+}
+
+func TestSolveDay05Part2InvalidInputs(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "whitespace_only", input: " \t\r\n"},
+		{name: "unclosed_bracket", input: "[9"},
+		{name: "stray_token", input: "9"},
+		{name: "empty_bracket", input: "[]"},
+		{name: "unknown_button", input: "[abc]"},
+		{name: "missing_mul_operand", input: "[*]"},
+		{name: "missing_div_operand", input: "[/]"},
+		{name: "div_by_zero", input: "[/0]"},
+		{name: "div_by_multiple_zeros", input: "[/00]"},
+		{name: "missing_replace_rhs", input: "[1->]"},
+		{name: "missing_replace_lhs", input: "[->2]"},
+		{name: "multiple_arrows", input: "[1->2->3]"},
+		{name: "negative_number", input: "[-5]"},
+		{name: "non_digit_in_mul", input: "[*1a]"},
+		{name: "nested_brackets", input: "[[9]]"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay05Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got nil", tc.input)
+			}
+		})
+	}
+}
+
+func TestSolveDay05Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := solveDay05Part2(ctx, "[9] [*9] [/2]\n"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want context.Canceled", err)
+	}
+}
+
+func TestDay05Part2Registered(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2026, Day: 5, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected (2026, 5, 2) to be registered")
+	}
+
+	got, err := fn(context.Background(), "[9] [*9] [/2] [1->9] [oct] [bksp]\n")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "35332647" {
+		t.Fatalf("got %q, want %q", got, "35332647")
+	}
+}

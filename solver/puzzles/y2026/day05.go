@@ -15,7 +15,10 @@ import (
 
 func init() {
 	registry.Register(2026, 5, 1, solveDay05Part1)
+	registry.Register(2026, 5, 2, solveDay05Part2)
 }
+
+const day05MaxScreenVal = 9999
 
 type day05BtnKind uint8
 
@@ -475,4 +478,60 @@ func solveDay05Part1(ctx context.Context, input string) (string, error) {
 	}
 
 	return total.String(), nil
+}
+
+func solveDay05ReachableFourDigit(ctx context.Context, buttons []day05Button) ([]uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	var visited [day05MaxScreenVal + 1]bool
+	visited[0] = true
+	queue := make([]uint64, 1, 256)
+	queue[0] = 0
+
+	var scratch [24]byte
+	ops := 0
+
+	for head := 0; head < len(queue); head++ {
+		v := queue[head]
+		for idx := range buttons {
+			if ops&1023 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			ops++
+
+			nu, _, isU64 := applyDay05ButtonU64(v, buttons[idx], &scratch)
+			if !isU64 || nu > day05MaxScreenVal {
+				continue
+			}
+			if !visited[nu] {
+				visited[nu] = true
+				queue = append(queue, nu)
+			}
+		}
+	}
+
+	return queue, nil
+}
+
+func solveDay05Part2(ctx context.Context, input string) (string, error) {
+	buttons, err := parseDay05Buttons(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	reachable, err := solveDay05ReachableFourDigit(ctx, buttons)
+	if err != nil {
+		return "", err
+	}
+
+	var total uint64
+	for _, v := range reachable {
+		total += v
+	}
+
+	return strconv.FormatUint(total, 10), nil
 }
