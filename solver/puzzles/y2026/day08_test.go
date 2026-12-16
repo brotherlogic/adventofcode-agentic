@@ -317,4 +317,140 @@ func TestDay08Registered(t *testing.T) {
 	if got != "dceacbed" {
 		t.Fatalf("got %q, want %q", got, "dceacbed")
 	}
+
+	fn2, ok := registry.Default().Lookup(registry.Key{Year: 2026, Day: 8, Part: 2})
+	if !ok || fn2 == nil {
+		t.Fatalf("expected (2026, 8, 2) to be registered")
+	}
+	got2, err := fn2(context.Background(), day08SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error for part 2: %v", err)
+	}
+	if got2 != "edebcaac" {
+		t.Fatalf("part 2 got %q, want %q", got2, "edebcaac")
+	}
+}
+
+func TestSolveDay08Part2Sample(t *testing.T) {
+	got, err := solveDay08Part2(context.Background(), day08SampleInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "edebcaac" {
+		t.Fatalf("got %q, want %q", got, "edebcaac")
+	}
+}
+
+func TestSolveDay08Part2EquivalenceWithPart1Offset(t *testing.T) {
+	offset := big.NewInt(100_000_000_000_000)
+	seeds := []string{"ab", "abcde", "abcdefghijklm", "ÄbÇdÉ"}
+	starts := []string{"1", "60", "1000000000000000000000000000000"}
+
+	for _, seed := range seeds {
+		for _, startStr := range starts {
+			t.Run(fmt.Sprintf("seed_%d_start_%s", len([]rune(seed)), startStr), func(t *testing.T) {
+				startBig, ok := new(big.Int).SetString(startStr, 10)
+				if !ok {
+					t.Fatalf("invalid test start %q", startStr)
+				}
+				shifted := new(big.Int).Add(startBig, offset)
+
+				inPart2 := fmt.Sprintf("Seed: %s\nPassword start: %s\nPassword length: 8\n", seed, startStr)
+				inPart1 := fmt.Sprintf("Seed: %s\nPassword start: %s\nPassword length: 8\n", seed, shifted.String())
+
+				got, err := solveDay08Part2(context.Background(), inPart2)
+				if err != nil {
+					t.Fatalf("part 2 unexpected error: %v", err)
+				}
+				want, err := solveDay08Part1(context.Background(), inPart1)
+				if err != nil {
+					t.Fatalf("part 1 unexpected error: %v", err)
+				}
+				if got != want {
+					t.Fatalf("got %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestSolveDay08Part2MatchesRecurrence(t *testing.T) {
+	offset := big.NewInt(100_000_000_000_000)
+	tests := []struct {
+		name  string
+		seed  string
+		start string
+		len   int
+	}{
+		{name: "sample", seed: "abcde", start: "60", len: 8},
+		{name: "huge_start", seed: "abcde", start: "1000000000000000000000000000000", len: 8},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			input := fmt.Sprintf("Seed: %s\nPassword start: %s\nPassword length: %d\n", tc.seed, tc.start, tc.len)
+			got, err := solveDay08Part2(context.Background(), input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			startBig, ok := new(big.Int).SetString(tc.start, 10)
+			if !ok {
+				t.Fatalf("invalid test start %q", tc.start)
+			}
+			effectiveStart := new(big.Int).Add(startBig, offset)
+			seedRunes := []rune(tc.seed)
+			seedLen := int64(len(seedRunes))
+
+			var wantRunes []rune
+			for i := 0; i < tc.len; i++ {
+				pos := new(big.Int).Add(effectiveStart, big.NewInt(int64(i)))
+				for pos.Cmp(big.NewInt(seedLen)) > 0 {
+					prevPos, err := stepBackOnceRef(pos, seedLen)
+					if err != nil {
+						t.Fatalf("stepBackOnceRef(%s): %v", pos.String(), err)
+					}
+					pos = prevPos
+				}
+				wantRunes = append(wantRunes, seedRunes[pos.Int64()-1])
+			}
+			if got != string(wantRunes) {
+				t.Fatalf("got %q, want %q", got, string(wantRunes))
+			}
+		})
+	}
+}
+
+func TestSolveDay08Part2InvalidInputs(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "missing seed", input: "Password start: 1\nPassword length: 1\n"},
+		{name: "missing start", input: "Seed: abcde\nPassword length: 1\n"},
+		{name: "missing length", input: "Seed: abcde\nPassword start: 1\n"},
+		{name: "start zero", input: "Seed: abcde\nPassword start: 0\nPassword length: 1\n"},
+		{name: "start negative", input: "Seed: abcde\nPassword start: -1\nPassword length: 1\n"},
+		{name: "length zero", input: "Seed: abcde\nPassword start: 1\nPassword length: 0\n"},
+		{name: "length negative", input: "Seed: abcde\nPassword start: 1\nPassword length: -2\n"},
+		{name: "length-1 seed exceeded after offset", input: "Seed: a\nPassword start: 1\nPassword length: 1\n"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := solveDay08Part2(context.Background(), tc.input); err == nil {
+				t.Fatalf("expected error for input %q, got nil", tc.input)
+			}
+		})
+	}
+}
+
+func TestSolveDay08Part2ContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := solveDay08Part2(ctx, day08SampleInput); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want context.Canceled", err)
+	}
 }

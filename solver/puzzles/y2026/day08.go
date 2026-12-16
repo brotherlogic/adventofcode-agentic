@@ -13,7 +13,10 @@ import (
 
 func init() {
 	registry.Register(2026, 8, 1, solveDay08Part1)
+	registry.Register(2026, 8, 2, solveDay08Part2)
 }
+
+const day08Part2StartOffset int64 = 100_000_000_000_000
 
 type day08Params struct {
 	seed   []rune
@@ -126,6 +129,14 @@ func parseDay08Input(ctx context.Context, input string) (day08Params, error) {
 }
 
 func solveDay08Part1(ctx context.Context, input string) (string, error) {
+	return solveDay08(ctx, input, 0)
+}
+
+func solveDay08Part2(ctx context.Context, input string) (string, error) {
+	return solveDay08(ctx, input, day08Part2StartOffset)
+}
+
+func solveDay08(ctx context.Context, input string, startOffset int64) (string, error) {
 	params, err := parseDay08Input(ctx, input)
 	if err != nil {
 		return "", err
@@ -138,6 +149,9 @@ func solveDay08Part1(ctx context.Context, input string) (string, error) {
 
 	// Reusable scratch big.Ints for exact O(log log p) backward index reduction.
 	curPos := new(big.Int).Set(params.start)
+	if startOffset != 0 {
+		curPos.Add(curPos, big.NewInt(startOffset))
+	}
 	pos := new(big.Int)
 	d := new(big.Int)
 	disc := new(big.Int)
