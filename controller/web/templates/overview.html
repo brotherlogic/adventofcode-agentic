@@ -47,6 +47,9 @@
       <div class="pipeline-row">
         <strong class="mono">{{.Summary.Pipeline.ActiveIssue.Year}} Day {{.Summary.Pipeline.ActiveIssue.Day}} Part {{.Summary.Pipeline.ActiveIssue.Part}}</strong>
         <span class="badge badge-phase">{{phaseLabel .Summary.Pipeline.ActiveIssue.Phase}}</span>
+        {{if gt .Summary.Pipeline.ActiveIssue.AttemptCycle 1}}
+        <span class="badge badge-cycle">Cycle {{.Summary.Pipeline.ActiveIssue.AttemptCycle}}</span>
+        {{end}}
         {{if .Summary.Pipeline.ActiveIssue.IssueURL}}
         <a class="mono-link issue-id" href="{{.Summary.Pipeline.ActiveIssue.IssueURL}}">#{{.Summary.Pipeline.ActiveIssue.IssueID}}</a>
         {{else if gt .Summary.Pipeline.ActiveIssue.IssueID 0}}
