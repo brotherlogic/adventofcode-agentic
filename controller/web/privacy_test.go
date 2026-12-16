@@ -32,7 +32,8 @@ func TestEndToEndPrivacyCanaries(t *testing.T) {
 		canaryCookie = "CANARY_AOC_SESSION_COOKIE_TOKEN_9F2A"
 		canaryProse  = "CANARY_PUZZLE_PROSE_BODY_7B4E"
 		canaryInput  = "CANARY_RAW_PUZZLE_INPUT_LINES_3C8D"
-		canaryAnswer = "CANARY_VERIFIED_SOLUTION_ANSWER_6E1F"
+		canaryAnswer         = "CANARY_VERIFIED_SOLUTION_ANSWER_6E1F"
+		canaryRejectedAnswer = "CANARY_REJECTED_ATTEMPT_ANSWER_4D9C"
 	)
 
 	now := time.Date(2025, time.December, 15, 18, 0, 0, 0, time.UTC)
@@ -104,6 +105,15 @@ func TestEndToEndPrivacyCanaries(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("write active issue: %v", err)
 	}
+	if err := mem.Write(ctx, vault.KeyAttempts(2015, 2, 2), mustMarshalProto(t, &pb.StoredPuzzleAttempts{
+		Puzzle:          &pb.PuzzleKey{Year: 2015, Day: 2, Part: 2},
+		IssueId:         88,
+		Cycle:           2,
+		RejectedAnswers: map[string]string{canaryRejectedAnswer: "too_high"},
+		UpdatedAtUnix:   now.Unix(),
+	})); err != nil {
+		t.Fatalf("write puzzle attempts: %v", err)
+	}
 
 	vaultMgr := vault.NewManager(mem, nil, nil, fixedNow)
 	if err := vaultMgr.Hydrate(ctx); err != nil {
@@ -158,6 +168,7 @@ func TestEndToEndPrivacyCanaries(t *testing.T) {
 		{name: "puzzle_prose", value: canaryProse},
 		{name: "puzzle_input", value: canaryInput},
 		{name: "verified_answer", value: canaryAnswer},
+		{name: "rejected_answer", value: canaryRejectedAnswer},
 	}
 
 	requests := []struct {
@@ -217,9 +228,9 @@ func TestEndToEndPrivacyCanaries(t *testing.T) {
 				}
 			}
 			if reqSpec.method == http.MethodGet && reqSpec.path == "/" {
-				for _, want := range []string{"Predicted Completion", "Avg Pace (Last 20)", `<time datetime="`} {
+				for _, want := range []string{"Predicted Completion", "Avg Pace (Last 20)", `<time datetime="`, `<span class="badge badge-cycle">Cycle 2</span>`} {
 					if !strings.Contains(body, want) {
-						t.Fatalf("GET / missing populated pace/prediction marker %q", want)
+						t.Fatalf("GET / missing populated pace/prediction/cycle marker %q", want)
 					}
 				}
 			}
@@ -231,6 +242,9 @@ func TestEndToEndPrivacyCanaries(t *testing.T) {
 				if summary.Overall.PaceSeconds == nil || summary.Overall.PredictedCompletionUnix == nil {
 					t.Fatalf("/api/summary expected non-nil pace_seconds and predicted_completion_unix, got pace=%v pred=%v",
 						summary.Overall.PaceSeconds, summary.Overall.PredictedCompletionUnix)
+				}
+				if summary.Pipeline.ActiveIssue.AttemptCycle != 2 {
+					t.Fatalf("/api/summary active_issue.attempt_cycle = %d, want 2", summary.Pipeline.ActiveIssue.AttemptCycle)
 				}
 			}
 		})
