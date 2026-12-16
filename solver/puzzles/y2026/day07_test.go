@@ -1473,3 +1473,308 @@ func TestSolveDay07Part2Attempt4Regressions(t *testing.T) {
 		}
 	})
 }
+
+func TestSolveDay07Part2Attempt5Regressions(t *testing.T) {
+	appendNoise := func(sb *strings.Builder, idx *int, rng *rand.Rand, count int, xMin, xMax, yMin, yMax int64) {
+		for i := 0; i < count; i++ {
+			x := xMin + rng.Int63n(xMax-xMin+1)
+			y := yMin + rng.Int63n(yMax-yMin+1)
+			fmt.Fprintf(sb, "%s is at %d,%d\n", day07NameOf(*idx), x, y)
+			*idx++
+		}
+	}
+
+	abs64 := func(v int64) int64 {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+
+	t.Run("void_x_on_spacing4_lattice", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		sb.WriteString("SHOVELA is at 9000,11000\n")
+		sb.WriteString("SHOVELB is +10,+20 from SHOVELA\n")
+		sb.WriteString("SHOVEL is between SHOVELA and SHOVELB\n")
+
+		cx, cy := int64(10080), int64(12080)
+		for gx := int64(0); gx <= 40; gx++ {
+			for gy := int64(0); gy <= 40; gy++ {
+				x := 10000 + 4*gx
+				y := 12000 + 4*gy
+				dx := x - cx
+				dy := y - cy
+				if abs64(dx) <= 60 && abs64(dy) <= 60 && (abs64(dy-dx) <= 6 || abs64(dy+dx) <= 6) {
+					continue
+				}
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), x, y)
+				idx++
+			}
+		}
+		// 2 stray noise points inside the void.
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+12, cy+12)
+		idx++
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx-16, cy+16)
+		idx++
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "10080,12080" {
+			t.Fatalf("got %q, want %q", got, "10080,12080")
+		}
+	})
+
+	t.Run("void_x_aspect_2x3_on_spacing4_lattice", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		cx, cy := int64(11200), int64(13400)
+		for gx := int64(0); gx <= 40; gx++ {
+			for gy := int64(0); gy <= 60; gy++ {
+				x := 11120 + 4*gx
+				y := 13280 + 4*gy
+				dx := x - cx
+				dy := y - cy
+				// Slope 3/2 void X: |2*dy - 3*dx| <= 14 or |2*dy + 3*dx| <= 14 inside |dx|<=64, |dy|<=96.
+				if abs64(dx) <= 64 && abs64(dy) <= 96 && (abs64(2*dy-3*dx) <= 14 || abs64(2*dy+3*dx) <= 14) {
+					continue
+				}
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), x, y)
+				idx++
+			}
+		}
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "11200,13400" {
+			t.Fatalf("got %q, want %q", got, "11200,13400")
+		}
+	})
+
+	t.Run("positive_jittered_x_vs_spacing4_decoy_grid", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(5003))
+		// 35x35 spacing-4 filled square decoy.
+		for gx := int64(0); gx < 35; gx++ {
+			for gy := int64(0); gy < 35; gy++ {
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), 10000+4*gx, 12000+4*gy)
+				idx++
+			}
+		}
+		appendNoise(&sb, &idx, rng, 300, 10000, 15000, 11500, 15500)
+		// Genuine jittered giant X (radius 600, symmetric jitter +/-3) at (13500, 14100).
+		cx, cy := int64(13500), int64(14100)
+		for k := int64(30); k <= 600; k += 30 {
+			j1x := rng.Int63n(7) - 3
+			j1y := rng.Int63n(7) - 3
+			j2x := rng.Int63n(7) - 3
+			j2y := rng.Int63n(7) - 3
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k+j1x, cy+k+j1y)
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx-k-j1x, cy-k-j1y)
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k+j2x, cy-k+j2y)
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx-k-j2x, cy+k-j2y)
+			idx++
+		}
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "13500,14100" {
+			t.Fatalf("got %q, want %q", got, "13500,14100")
+		}
+	})
+
+	t.Run("positive_hollow_x_vs_spacing4_decoy_grid", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(5004))
+		for gx := int64(0); gx < 25; gx++ {
+			for gy := int64(0); gy < 25; gy++ {
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), 10000+4*gx, 12000+4*gy)
+				idx++
+			}
+		}
+		appendNoise(&sb, &idx, rng, 300, 10000, 15000, 11500, 15500)
+		// Hollow 2-border X centered at (12345, 13679).
+		cx, cy := int64(12345), int64(13679)
+		for k := int64(25); k <= 250; k += 25 {
+			for _, off := range []int64{-4, 4} {
+				for _, s := range [][2]int64{{1, 1}, {-1, -1}} {
+					fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+s[0]*k, cy+s[1]*k+off)
+					idx++
+				}
+				for _, s := range [][2]int64{{1, -1}, {-1, 1}} {
+					fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+s[0]*k, cy+s[1]*k+off)
+					idx++
+				}
+			}
+		}
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12345,13679" {
+			t.Fatalf("got %q, want %q", got, "12345,13679")
+		}
+	})
+
+	t.Run("sparse_giant_x_with_dense_clusters_in_wedges", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(5005))
+		cx, cy := int64(12500), int64(13500)
+		// Sparse giant X: 10 points per arm, radius 1500, slight jitter +/-1.
+		for k := int64(150); k <= 1500; k += 150 {
+			for _, s := range [][2]int64{{1, 1}, {-1, -1}, {1, -1}, {-1, 1}} {
+				jx := rng.Int63n(3) - 1
+				jy := rng.Int63n(3) - 1
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+s[0]*k+jx, cy+s[1]*k+jy)
+				idx++
+			}
+		}
+		// 4 dense 100-pt decoy clusters sitting inside the 4 wedges of the X.
+		wedges := [][2]int64{
+			{cx, cy + 750},
+			{cx, cy - 750},
+			{cx + 750, cy},
+			{cx - 750, cy},
+		}
+		for _, w := range wedges {
+			appendNoise(&sb, &idx, rng, 100, w[0]-80, w[0]+80, w[1]-80, w[1]+80)
+		}
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12500,13500" {
+			t.Fatalf("got %q, want %q", got, "12500,13500")
+		}
+	})
+
+	t.Run("full_span_corner_to_corner_x", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(5006))
+		cx, cy := int64(11111), int64(12222)
+		// Thick/noisy giant X spanning ~98% of the map.
+		for k := int64(50); k <= 1000; k += 50 {
+			for _, off := range []int64{-3, 0, 3} {
+				for _, s := range [][2]int64{{1, 1}, {-1, -1}, {1, -1}, {-1, 1}} {
+					jx := rng.Int63n(3) - 1
+					jy := rng.Int63n(3) - 1
+					fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+s[0]*k+jx, cy+s[1]*k+off+jy)
+					idx++
+				}
+			}
+		}
+		appendNoise(&sb, &idx, rng, 120, cx-980, cx+980, cy-980, cy+980)
+		// Slight corner outliers extending ~2% past the X.
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx-1020, cy-1020)
+		idx++
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+1020, cy+1020)
+		idx++
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "11111,12222" {
+			t.Fatalf("got %q, want %q", got, "11111,12222")
+		}
+	})
+
+	t.Run("compact_x_in_huge_map_outside_core", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(5007))
+		// Dense 500-point core cloud around (10000, 13000).
+		appendNoise(&sb, &idx, rng, 500, 9500, 10500, 12500, 13500)
+		// Crisp compact jittered X (radius 40) outside the 5%-95% core at (18000, 19000).
+		cx, cy := int64(18000), int64(19000)
+		for k := int64(5); k <= 40; k += 5 {
+			for _, s := range [][2]int64{{1, 1}, {-1, -1}, {1, -1}, {-1, 1}} {
+				jx := rng.Int63n(3) - 1
+				jy := rng.Int63n(3) - 1
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+s[0]*k+jx, cy+s[1]*k+jy)
+				idx++
+			}
+		}
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "18000,19000" {
+			t.Fatalf("got %q, want %q", got, "18000,19000")
+		}
+	})
+
+	t.Run("giant_x_beats_accidental_micro_x", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(5008))
+		appendNoise(&sb, &idx, rng, 800, 10000, 15000, 10000, 15000)
+		// Tiny r=12 3-per-arm exact micro-X at (14200, 11200).
+		appendDay07XPoints(&sb, &idx, 14200, 11200, 1, 1, 1, -1, []int64{-12, -8, -4, 4, 8, 12}, false)
+		// Genuine giant r=1200 10-per-arm X at (12000, 13000).
+		var bigSteps []int64
+		for k := int64(120); k <= 1200; k += 120 {
+			bigSteps = append(bigSteps, -k, k)
+		}
+		appendDay07XPoints(&sb, &idx, 12000, 13000, 1, 1, 1, -1, bigSteps, false)
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12000,13000" {
+			t.Fatalf("got %q, want %q", got, "12000,13000")
+		}
+	})
+
+	t.Run("at_anchors_subset_x", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(5009))
+		// Clean X formed strictly by `is at` anchor locations at (13100, 14200).
+		cx, cy := int64(13100), int64(14200)
+		var anchorNames []string
+		for k := int64(40); k <= 320; k += 40 {
+			for _, s := range [][2]int64{{1, 1}, {-1, -1}, {1, -1}, {-1, 1}} {
+				n := day07NameOf(idx)
+				idx++
+				anchorNames = append(anchorNames, n)
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", n, cx+s[0]*k, cy+s[1]*k)
+			}
+		}
+		// 300 noisy `from` and `between` derived points that clutter allPoints and sinks.
+		for i := 0; i < 150; i++ {
+			base := anchorNames[rng.Intn(len(anchorNames))]
+			d1 := day07NameOf(idx)
+			idx++
+			d2 := day07NameOf(idx)
+			idx++
+			fmt.Fprintf(&sb, "%s is %+d,%+d from %s\n", d1, rng.Int63n(601)-300, rng.Int63n(601)-300, base)
+			fmt.Fprintf(&sb, "%s is between %s and %s\n", d2, d1, anchorNames[rng.Intn(len(anchorNames))])
+		}
+
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "13100,14200" {
+			t.Fatalf("got %q, want %q", got, "13100,14200")
+		}
+	})
+}
