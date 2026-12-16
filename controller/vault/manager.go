@@ -745,6 +745,31 @@ func (m *Manager) NextEligiblePuzzle(ctx context.Context) (*pb.PuzzleKey, pb.Ses
 	return next.GetPuzzle(), state, next.GetReason(), nil
 }
 
+// SelectAutoRetryCandidate ensures hydration and snapshots cloned calendars and
+// stuck entries under RLock before invoking SelectNextAutoRetryPuzzle without holding m.mu.
+func (m *Manager) SelectAutoRetryCandidate(
+	ctx context.Context,
+	cycleOf func(*pb.PuzzleKey) (int32, error),
+	maxAutoCycles int32,
+	cooldown time.Duration,
+) (*pb.StuckEntry, bool, error) {
+	if err := m.ensureHydrated(ctx); err != nil {
+		return nil, false, err
+	}
+
+	m.mu.RLock()
+	calendarsSnap := make(map[int32]*pb.StoredStarCalendar, len(m.calendars))
+	for y, cal := range m.calendars {
+		if cal != nil {
+			calendarsSnap[y] = proto.Clone(cal).(*pb.StoredStarCalendar)
+		}
+	}
+	stuckSnap := cloneStuckMap(m.stuck)
+	m.mu.RUnlock()
+
+	return SelectNextAutoRetryPuzzle(m.now(), calendarsSnap, stuckSnap, cycleOf, maxAutoCycles, cooldown)
+}
+
 // IsPuzzleSolved reports whether the cached star calendar records (year, day, part) as solved.
 func (m *Manager) IsPuzzleSolved(year, day, part int32) bool {
 	if err := puzzle.ValidateAoCKey(year, day, part); err != nil {
