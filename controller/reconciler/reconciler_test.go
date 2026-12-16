@@ -2139,7 +2139,7 @@ func TestUnstickPuzzleAndExistingIssueReuse(t *testing.T) {
 			t.Fatalf("unexpected unstuck StoredPuzzleAttempts = %+v", att)
 		}
 
-		// Now solve active 2015-2-1 -> immediately reuses open issue p1ID for 2015-1-1!
+		// Now solve active 2015-2-1 -> closes prior parked p1ID and opens a fresh Cycle 2 issue for 2015-1-1!
 		env.aoc.SetInput(2015, 2, []byte("1x1x1\n"))
 		_ = env.gh.RemoveLabel(ctx, day2ID, DefaultSolverLabel)
 		env.clock.Advance(2 * time.Minute)
@@ -2150,32 +2150,62 @@ func TestUnstickPuzzleAndExistingIssueReuse(t *testing.T) {
 			t.Fatalf("ReconcileOnce(solve 2015-2-1) error = %v", err)
 		}
 
-		// Active issue should now be p1ID (2015-1-1) in CODING, cycle 2, with stuck & failure:* stripped and DefaultSolverLabel added.
+		// Active issue should now be a NEW issue p2ID != p1ID for (2015,1,1) in CODING, cycle 2.
 		st, _, _ = env.rec.Status()
-		if !st.GetHasActive() || st.GetIssueId() != p1ID || st.GetPuzzle().GetDay() != 1 ||
+		p2ID := st.GetIssueId()
+		if !st.GetHasActive() || p2ID == p1ID || st.GetPuzzle().GetDay() != 1 ||
 			st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING || st.GetAttemptCycle() != 2 {
-			t.Fatalf("expected reused open issue %d in CODING cycle 2, got %+v", p1ID, st)
+			t.Fatalf("expected fresh Cycle 2 issue != %d in CODING cycle 2, got %+v", p1ID, st)
 		}
 		p1Iss, _ := env.gh.GetIssue(ctx, p1ID)
-		if slices.Contains(p1Iss.Labels, DefaultStuckLabel) {
-			t.Fatalf("expected %s removed on reuse, labels = %v", DefaultStuckLabel, p1Iss.Labels)
+		if p1Iss.State != github.IssueStateClosed {
+			t.Fatalf("expected prior parked issue %d closed, got state %q", p1ID, p1Iss.State)
 		}
+		if !slices.Contains(p1Iss.Labels, DefaultStuckLabel) {
+			t.Fatalf("expected %s retained on closed prior issue, labels = %v", DefaultStuckLabel, p1Iss.Labels)
+		}
+		hasFailureLbl := false
 		for _, lbl := range p1Iss.Labels {
 			if strings.HasPrefix(lbl, FailureLabelPrefix) {
-				t.Fatalf("expected %s* labels removed on reuse, labels = %v", FailureLabelPrefix, p1Iss.Labels)
+				hasFailureLbl = true
+				break
 			}
 		}
-		if !slices.Contains(p1Iss.Labels, DefaultSolverLabel) {
-			t.Fatalf("expected %s added on reuse, labels = %v", DefaultSolverLabel, p1Iss.Labels)
+		if !hasFailureLbl {
+			t.Fatalf("expected %s* label retained on closed prior issue, labels = %v", FailureLabelPrefix, p1Iss.Labels)
 		}
-		lastComment := p1Iss.Comments[len(p1Iss.Comments)-1].Body
-		if !strings.Contains(lastComment, "cycle `2`") {
-			t.Fatalf("expected new-cycle comment, got %s", lastComment)
+		if len(p1Iss.Comments) < 2 {
+			t.Fatalf("expected transition + cross-link comments on prior issue %d, got %d", p1ID, len(p1Iss.Comments))
+		}
+		transitionComment := p1Iss.Comments[len(p1Iss.Comments)-2].Body
+		if !strings.Contains(transitionComment, "Cycle `2`") || !strings.Contains(transitionComment, "closing this prior cycle issue") {
+			t.Fatalf("expected cycle transition comment, got %q", transitionComment)
+		}
+		crossLinkComment := p1Iss.Comments[len(p1Iss.Comments)-1].Body
+		if !strings.Contains(crossLinkComment, fmt.Sprintf("#%d", p2ID)) || !strings.Contains(crossLinkComment, "Cycle `2`") {
+			t.Fatalf("expected cross-link comment referencing #%d, got %q", p2ID, crossLinkComment)
+		}
+
+		p2Iss, _ := env.gh.GetIssue(ctx, p2ID)
+		if p2Iss.State != github.IssueStateOpen || p2Iss.Title != "Solve 2015 Day 1 Part 1" {
+			t.Fatalf("unexpected fresh issue %d: state=%q title=%q", p2ID, p2Iss.State, p2Iss.Title)
+		}
+		if !slices.Contains(p2Iss.Labels, DefaultSolverLabel) || !slices.Equal(p2Iss.Assignees, []string{DefaultAssignee}) {
+			t.Fatalf("fresh issue labels=%v assignees=%v, want [%s] / [%s]", p2Iss.Labels, p2Iss.Assignees, DefaultSolverLabel, DefaultAssignee)
+		}
+		for _, want := range []string{"Clean-Slate Retry Cycle 2", "wrong answers `0/1`, runtime/timeout `0/1`", "`10` (`too_low`)", "answer > 10"} {
+			if !strings.Contains(p2Iss.Body, want) {
+				t.Fatalf("fresh Cycle 2 body missing %q:\n%s", want, p2Iss.Body)
+			}
+		}
+		att, ok = readAttemptsFromStore(t, env.st, 2015, 1, 1)
+		if !ok || att.GetIssueId() != p2ID {
+			t.Fatalf("attempts.IssueId = %d, want %d", att.GetIssueId(), p2ID)
 		}
 
 		// Re-submitting "10" in Cycle 2 triggers duplicate_answer with 0 AoC submissions!
 		subsBefore := len(env.aoc.Submissions())
-		_ = env.gh.RemoveLabel(ctx, p1ID, DefaultSolverLabel)
+		_ = env.gh.RemoveLabel(ctx, p2ID, DefaultSolverLabel)
 		env.clock.Advance(2 * time.Minute)
 		env.tracker.Register("v3", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
 		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "10", DurationMs: 2, BuildVersion: "v3"})
@@ -2186,24 +2216,31 @@ func TestUnstickPuzzleAndExistingIssueReuse(t *testing.T) {
 			t.Fatalf("expected duplicate_answer in Cycle 2 to skip AoC submit")
 		}
 
-		// Since MaxWrongAnswerRetries == 1, the duplicate above re-parked p1ID; unstick via Reconciler and solve.
+		// Since MaxWrongAnswerRetries == 1, the duplicate above re-parked p2ID; unstick via Reconciler and verify fresh Cycle 3 issue.
 		if _, err := env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}); err != nil {
 			t.Fatalf("second UnstickPuzzle error = %v", err)
 		}
-		// Simulate PostNextProblem adoption return value directly by clearing any active issue first:
 		if cur, ok := readActiveIssueFromStore(t, env.st); ok {
 			_ = env.gh.CloseIssue(ctx, cur.GetIssueId())
 			_ = env.rec.ReconcileOnce(ctx)
 		}
 		postResp, err := env.rec.PostNextProblem(ctx)
 		if err != nil {
-			t.Fatalf("PostNextProblem(reuse unstuck) error = %v", err)
+			t.Fatalf("PostNextProblem(cycle 3 clean slate) error = %v", err)
 		}
-		if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ADOPTED || postResp.GetReason() != "reused_unstuck_issue" {
-			t.Fatalf("postResp = %+v, want ADOPTED/reused_unstuck_issue", postResp)
+		if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED || postResp.GetReason() != "created" {
+			t.Fatalf("postResp = %+v, want CREATED/created", postResp)
+		}
+		p3ID := postResp.GetActiveIssue().GetIssueId()
+		if p3ID == p2ID || p3ID == p1ID {
+			t.Fatalf("expected fresh Cycle 3 issue ID != %d/%d, got %d", p1ID, p2ID, p3ID)
+		}
+		p2Iss, _ = env.gh.GetIssue(ctx, p2ID)
+		if p2Iss.State != github.IssueStateClosed {
+			t.Fatalf("expected Cycle 2 parked issue %d closed before Cycle 3 creation, got %q", p2ID, p2Iss.State)
 		}
 
-		_ = env.gh.RemoveLabel(ctx, p1ID, DefaultSolverLabel)
+		_ = env.gh.RemoveLabel(ctx, p3ID, DefaultSolverLabel)
 		env.clock.Advance(2 * time.Minute)
 		env.tracker.Register("v4", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
 		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "280", DurationMs: 2, BuildVersion: "v4"})
@@ -2628,28 +2665,29 @@ func TestEnsureSolverAssigneeAcrossPaths(t *testing.T) {
 			t.Fatalf("UnstickPuzzle() error = %v", err)
 		}
 
-		var order []string
-		env.gh.addAssigneeFn = func(ctx context.Context, issueNumber int64, assignee string) error {
-			order = append(order, "add_assignee")
-			return env.gh.FakeClient.AddAssignee(ctx, issueNumber, assignee)
-		}
-		env.gh.addLabelFn = func(ctx context.Context, issueNumber int64, label string) error {
-			order = append(order, "add_label")
-			return env.gh.FakeClient.AddLabel(ctx, issueNumber, label)
+		var createdReq github.CreateIssueRequest
+		env.gh.createFn = func(ctx context.Context, req github.CreateIssueRequest) (int64, error) {
+			createdReq = req
+			return env.gh.FakeClient.CreateIssue(ctx, req)
 		}
 
 		if err := env.rec.ReconcileOnce(ctx); err != nil {
 			t.Fatalf("ReconcileOnce() error = %v", err)
 		}
-		iss, _ := env.gh.GetIssue(ctx, id)
-		if !slices.Equal(iss.Assignees, []string{DefaultAssignee}) {
-			t.Fatalf("Assignees = %v, want [%s]", iss.Assignees, DefaultAssignee)
+		oldIss, _ := env.gh.GetIssue(ctx, id)
+		if oldIss.State != github.IssueStateClosed {
+			t.Fatalf("prior parked issue %d state = %q, want closed", id, oldIss.State)
 		}
-		if !slices.Contains(iss.Labels, DefaultSolverLabel) {
-			t.Fatalf("Labels = %v, want %s", iss.Labels, DefaultSolverLabel)
+		st, _, _ := env.rec.Status()
+		if !st.GetHasActive() || st.GetIssueId() == id || st.GetAttemptCycle() != 2 {
+			t.Fatalf("status = %+v, want fresh Cycle 2 issue != %d", st, id)
 		}
-		if !slices.Equal(order, []string{"add_assignee", "add_label"}) {
-			t.Fatalf("call order = %v, want [add_assignee add_label]", order)
+		newIss, _ := env.gh.GetIssue(ctx, st.GetIssueId())
+		if !slices.Equal(newIss.Assignees, []string{DefaultAssignee}) || !slices.Equal(createdReq.Assignees, []string{DefaultAssignee}) {
+			t.Fatalf("Assignees = %v / createdReq=%v, want [%s]", newIss.Assignees, createdReq.Assignees, DefaultAssignee)
+		}
+		if !slices.Contains(newIss.Labels, DefaultSolverLabel) || !slices.Contains(createdReq.Labels, DefaultSolverLabel) {
+			t.Fatalf("Labels = %v / createdReq=%v, want %s", newIss.Labels, createdReq.Labels, DefaultSolverLabel)
 		}
 	})
 
@@ -2957,19 +2995,26 @@ func TestAutoRemoveSolverLabelWhenCapabilityAlreadyDeployed(t *testing.T) {
 
 		env.tracker.Register("v2", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
 
-		// First tick adopts/reuses the unstuck issue into CODING with DefaultSolverLabel.
+		// First tick closes old issueID and opens fresh Cycle 2 issue into CODING with DefaultSolverLabel.
 		if err := env.rec.ReconcileOnce(ctx); err != nil {
-			t.Fatalf("ReconcileOnce(reuse) error = %v", err)
+			t.Fatalf("ReconcileOnce(clean slate) error = %v", err)
 		}
 		// Second tick reconciles active issue while DefaultSolverLabel is still present and solver advertises (2015, 1, 1).
 		if err := env.rec.ReconcileOnce(ctx); err != nil {
 			t.Fatalf("ReconcileOnce(tick2) error = %v", err)
 		}
 
-		iss, _ := env.gh.GetIssue(ctx, issueID)
+		oldIss, _ := env.gh.GetIssue(ctx, issueID)
+		if oldIss.State != github.IssueStateClosed {
+			t.Fatalf("expected prior issue %d closed, got %q", issueID, oldIss.State)
+		}
 		st, _, _ := env.rec.Status()
-		if !slices.Contains(iss.Labels, DefaultSolverLabel) {
-			t.Fatalf("expected %s retained in cycle 2, labels = %v", DefaultSolverLabel, iss.Labels)
+		if !st.GetHasActive() || st.GetIssueId() == issueID {
+			t.Fatalf("expected new active Cycle 2 issue != %d, got %+v", issueID, st)
+		}
+		newIss, _ := env.gh.GetIssue(ctx, st.GetIssueId())
+		if !slices.Contains(newIss.Labels, DefaultSolverLabel) {
+			t.Fatalf("expected %s retained in cycle 2, labels = %v", DefaultSolverLabel, newIss.Labels)
 		}
 		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING || st.GetAttemptCycle() != 2 {
 			t.Fatalf("status = %+v, want CODING and AttemptCycle=2", st)
@@ -4173,9 +4218,10 @@ func TestSteppedBudgetsEndToEnd(t *testing.T) {
 		t.Fatalf("cycle 1 stuck comment = %q, want 1/1 and Cycle: `1`", lastComment)
 	}
 
-	// Helper to unstick 2015-1-1, clear active Day 2 issue, and reactivate 2015-1-1.
+	// Helper to unstick 2015-1-1, clear active Day 2 issue, and open a fresh Cycle N issue for 2015-1-1.
 	reactivate := func(wantCycle int32, wantMaxWrong, wantMaxRuntime int32) {
 		t.Helper()
+		prevID := p1ID
 		if _, err := env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}); err != nil {
 			t.Fatalf("UnstickPuzzle(cycle %d) error = %v", wantCycle, err)
 		}
@@ -4189,9 +4235,18 @@ func TestSteppedBudgetsEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PostNextProblem(cycle %d) error = %v", wantCycle, err)
 		}
-		if resp.GetActiveIssue().GetIssueId() != p1ID {
-			t.Fatalf("cycle %d reused issue %d, want %d", wantCycle, resp.GetActiveIssue().GetIssueId(), p1ID)
+		if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED {
+			t.Fatalf("cycle %d action = %v, want CREATED", wantCycle, resp.GetAction())
 		}
+		newID := resp.GetActiveIssue().GetIssueId()
+		if newID == prevID {
+			t.Fatalf("cycle %d expected fresh issue ID != %d", wantCycle, prevID)
+		}
+		prevIss, _ := env.gh.GetIssue(ctx, prevID)
+		if prevIss.State != github.IssueStateClosed {
+			t.Fatalf("cycle %d expected prior issue %d closed, got %q", wantCycle, prevID, prevIss.State)
+		}
+		p1ID = newID
 		curSt, _, _ := env.rec.Status()
 		if curSt.GetMaxWrongAnswerRetries() != wantMaxWrong ||
 			curSt.GetMaxRuntimeRetries() != wantMaxRuntime ||
@@ -4200,11 +4255,10 @@ func TestSteppedBudgetsEndToEnd(t *testing.T) {
 				wantCycle, curSt, wantMaxWrong, wantMaxRuntime, wantCycle)
 		}
 		iss, _ := env.gh.GetIssue(ctx, p1ID)
-		comment := iss.Comments[len(iss.Comments)-1].Body
+		wantCycleHeader := fmt.Sprintf("Clean-Slate Retry Cycle %d", wantCycle)
 		wantBudget := fmt.Sprintf("wrong answers `0/%d`, runtime/timeout `0/%d`", wantMaxWrong, wantMaxRuntime)
-		wantCycleText := fmt.Sprintf("cycle `%d`", wantCycle)
-		if !strings.Contains(comment, wantBudget) || !strings.Contains(comment, wantCycleText) {
-			t.Fatalf("cycle %d new-cycle comment = %q, want %q and %q", wantCycle, comment, wantBudget, wantCycleText)
+		if !strings.Contains(iss.Body, wantCycleHeader) || !strings.Contains(iss.Body, wantBudget) {
+			t.Fatalf("cycle %d clean-slate body missing %q or %q:\n%s", wantCycle, wantCycleHeader, wantBudget, iss.Body)
 		}
 	}
 
@@ -4293,4 +4347,568 @@ func TestSteppedBudgetsEndToEnd(t *testing.T) {
 
 	// Cycle 4: capped at Cycle 3 budgets (3/2).
 	reactivate(4, 3, 2)
+}
+
+func TestCleanSlateFlowAndDedup(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("closes_prior_before_create_preserves_history_and_cross_links", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		env.rec = env.newReconciler(false, func(c *Config) {
+			c.MaxWrongAnswerRetries = 1
+			c.Cycle2MaxWrongAnswerRetries = 3
+			c.Cycle2MaxRuntimeRetries = 2
+		})
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		// Park 2015-1-1 in Cycle 1.
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		priorID := resp.GetActiveIssue().GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, priorID, DefaultSolverLabel)
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "42", DurationMs: 5, BuildVersion: "v1"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeTooHigh, WaitDuration: time.Minute})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(park) error = %v", err)
+		}
+
+		// Unstick and clear active Day 2 issue.
+		if _, err := env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}); err != nil {
+			t.Fatalf("UnstickPuzzle() error = %v", err)
+		}
+		if cur, _, _ := env.rec.Status(); cur.GetHasActive() {
+			_ = env.gh.CloseIssue(ctx, cur.GetIssueId())
+			_ = env.rec.clearActiveIssueLocked(ctx)
+		}
+
+		// Record exact GitHub call ordering for githubridge dedup safety.
+		var ops []string
+		env.gh.commentFn = func(ctx context.Context, issueNumber int64, body string) error {
+			ops = append(ops, fmt.Sprintf("comment:%d", issueNumber))
+			return env.gh.FakeClient.CommentOnIssue(ctx, issueNumber, body)
+		}
+		env.gh.closeFn = func(ctx context.Context, issueNumber int64) error {
+			ops = append(ops, fmt.Sprintf("close:%d", issueNumber))
+			return env.gh.FakeClient.CloseIssue(ctx, issueNumber)
+		}
+		env.gh.createFn = func(ctx context.Context, req github.CreateIssueRequest) (int64, error) {
+			openList, _ := env.gh.FakeClient.ListOpenIssues(ctx)
+			for _, o := range openList {
+				if o.Title == req.Title {
+					t.Fatalf("githubridge dedup violation: open issue %d with title %q still open during CreateIssue", o.Number, req.Title)
+				}
+			}
+			id, err := env.gh.FakeClient.CreateIssue(ctx, req)
+			ops = append(ops, fmt.Sprintf("create:%d", id))
+			return id, err
+		}
+
+		postResp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(cycle 2) error = %v", err)
+		}
+		if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED {
+			t.Fatalf("Action = %v, want CREATED", postResp.GetAction())
+		}
+		newID := postResp.GetActiveIssue().GetIssueId()
+		wantOps := []string{
+			fmt.Sprintf("comment:%d", priorID),
+			fmt.Sprintf("close:%d", priorID),
+			fmt.Sprintf("create:%d", newID),
+			fmt.Sprintf("comment:%d", priorID),
+		}
+		if !slices.Equal(ops, wantOps) {
+			t.Fatalf("GitHub call order = %v, want %v", ops, wantOps)
+		}
+
+		priorIss, _ := env.gh.GetIssue(ctx, priorID)
+		if priorIss.State != github.IssueStateClosed {
+			t.Fatalf("prior issue state = %q, want closed", priorIss.State)
+		}
+		if !slices.Contains(priorIss.Labels, DefaultStuckLabel) || !slices.Contains(priorIss.Labels, FailureLabelPrefix+normalizeParkReason(FailureClassWrongTooHigh)) {
+			t.Fatalf("prior issue lost audit labels: %v", priorIss.Labels)
+		}
+
+		newIss, _ := env.gh.GetIssue(ctx, newID)
+		if newIss.Title != "Solve 2015 Day 1 Part 1" ||
+			!slices.Contains(newIss.Labels, DefaultSolverLabel) ||
+			!slices.Equal(newIss.Assignees, []string{DefaultAssignee}) {
+			t.Fatalf("unexpected fresh issue metadata: %+v", newIss)
+		}
+		if !strings.Contains(newIss.Body, "Clean-Slate Retry Cycle 2") || !strings.Contains(newIss.Body, "`42` (`too_high`)") {
+			t.Fatalf("unexpected clean-slate body:\n%s", newIss.Body)
+		}
+
+		att, ok := readAttemptsFromStore(t, env.st, 2015, 1, 1)
+		if !ok || att.GetIssueId() != newID || att.GetCycle() != 2 ||
+			att.GetRejectedAnswers()["42"] != string(aoc.OutcomeTooHigh) ||
+			att.GetBounds().GetUpper() != 42 || len(att.GetAttempts()) != 1 {
+			t.Fatalf("unexpected preserved attempts after clean-slate activation: %+v", att)
+		}
+	})
+
+	t.Run("cross_link_comment_failure_is_non_fatal", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		env.rec = env.newReconciler(false, func(c *Config) {
+			c.MaxWrongAnswerRetries = 1
+		})
+		_ = env.rec.Hydrate(ctx)
+
+		resp, _ := env.rec.PostNextProblem(ctx)
+		priorID := resp.GetActiveIssue().GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, priorID, DefaultSolverLabel)
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "42", DurationMs: 5, BuildVersion: "v1"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeWrong, WaitDuration: time.Minute})
+		_ = env.rec.ReconcileOnce(ctx)
+
+		_, _ = env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1})
+		if cur, _, _ := env.rec.Status(); cur.GetHasActive() {
+			_ = env.gh.CloseIssue(ctx, cur.GetIssueId())
+			_ = env.rec.clearActiveIssueLocked(ctx)
+		}
+
+		env.gh.commentFn = func(ctx context.Context, issueNumber int64, body string) error {
+			if issueNumber == priorID && strings.Contains(body, "now tracked in #") {
+				return errors.New("transient cross-link failure")
+			}
+			return env.gh.FakeClient.CommentOnIssue(ctx, issueNumber, body)
+		}
+
+		postResp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() failed on non-fatal cross-link error: %v", err)
+		}
+		if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED {
+			t.Fatalf("Action = %v, want CREATED", postResp.GetAction())
+		}
+		st, _, _ := env.rec.Status()
+		if !st.GetHasActive() || st.GetIssueId() == priorID || st.GetAttemptCycle() != 2 {
+			t.Fatalf("expected active Cycle 2 issue despite cross-link error, got %+v", st)
+		}
+	})
+}
+
+func TestCleanSlateFailClosedPuzzleInputPrivacy(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("fails_closed_when_rejected_answers_exist_and_input_unreadable", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		env.rec = env.newReconciler(false, func(c *Config) {
+			c.MaxWrongAnswerRetries = 1
+		})
+		_ = env.rec.Hydrate(ctx)
+
+		resp, _ := env.rec.PostNextProblem(ctx)
+		priorID := resp.GetActiveIssue().GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, priorID, DefaultSolverLabel)
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "((()", DurationMs: 2, BuildVersion: "v1"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeWrong, WaitDuration: time.Minute})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(park) error = %v", err)
+		}
+
+		_, _ = env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1})
+		if cur, _, _ := env.rec.Status(); cur.GetHasActive() {
+			_ = env.gh.CloseIssue(ctx, cur.GetIssueId())
+			_ = env.rec.clearActiveIssueLocked(ctx)
+		}
+
+		failInputRead := true
+		env.st.readFn = func(ctx context.Context, key string) ([]byte, error) {
+			if failInputRead && key == vault.KeyInput(2015, 1) {
+				return nil, errors.New("pstore input unavailable")
+			}
+			return env.st.MemoryStore.Read(ctx, key)
+		}
+		createCalls := 0
+		env.gh.createFn = func(ctx context.Context, req github.CreateIssueRequest) (int64, error) {
+			createCalls++
+			return env.gh.FakeClient.CreateIssue(ctx, req)
+		}
+
+		if _, err := env.rec.PostNextProblem(ctx); err == nil {
+			t.Fatalf("expected fail-closed error when GetPuzzleInput fails with rejected answers")
+		}
+		if createCalls != 0 {
+			t.Fatalf("CreateIssue called %d times on GetPuzzleInput failure, want 0", createCalls)
+		}
+
+		// Once input becomes readable again, next tick creates the clean-slate issue with redacted input.
+		failInputRead = false
+		postResp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(retry after input restored) error = %v", err)
+		}
+		if createCalls != 1 || postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED {
+			t.Fatalf("expected 1 CreateIssue after restore, got calls=%d resp=%+v", createCalls, postResp)
+		}
+		newIss, _ := env.gh.GetIssue(ctx, postResp.GetActiveIssue().GetIssueId())
+		if !strings.Contains(newIss.Body, "[redacted-input]") {
+			t.Fatalf("expected puzzle input redacted in clean-slate body:\n%s", newIss.Body)
+		}
+	})
+
+	t.Run("does_not_require_puzzle_input_when_no_rejected_answers", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		env.rec = env.newReconciler(false, func(c *Config) {
+			c.MaxRuntimeRetries = 1
+		})
+		_ = env.rec.Hydrate(ctx)
+
+		resp, _ := env.rec.PostNextProblem(ctx)
+		priorID := resp.GetActiveIssue().GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, priorID, DefaultSolverLabel)
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveError(errors.New("runtime crash"))
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(runtime park) error = %v", err)
+		}
+
+		_, _ = env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1})
+		if cur, _, _ := env.rec.Status(); cur.GetHasActive() {
+			_ = env.gh.CloseIssue(ctx, cur.GetIssueId())
+			_ = env.rec.clearActiveIssueLocked(ctx)
+		}
+
+		env.st.readFn = func(ctx context.Context, key string) ([]byte, error) {
+			if key == vault.KeyInput(2015, 1) {
+				return nil, errors.New("pstore input unavailable")
+			}
+			return env.st.MemoryStore.Read(ctx, key)
+		}
+		postResp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() unexpected error with 0 rejected answers: %v", err)
+		}
+		if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED {
+			t.Fatalf("Action = %v, want CREATED", postResp.GetAction())
+		}
+	})
+}
+
+func TestLatestTestedBuildVersion(t *testing.T) {
+	if got := latestTestedBuildVersion(nil); got != "" {
+		t.Fatalf("nil attempts = %q, want empty", got)
+	}
+	if got := latestTestedBuildVersion(&pb.StoredPuzzleAttempts{}); got != "" {
+		t.Fatalf("empty attempts = %q, want empty", got)
+	}
+	allUnknown := &pb.StoredPuzzleAttempts{
+		Attempts: []*pb.PuzzleAttemptRecord{
+			{BuildVersion: ""},
+			{BuildVersion: "unknown"},
+			{BuildVersion: " UNKNOWN "},
+		},
+	}
+	if got := latestTestedBuildVersion(allUnknown); got != "" {
+		t.Fatalf("allUnknown = %q, want empty", got)
+	}
+	mixed := &pb.StoredPuzzleAttempts{
+		Attempts: []*pb.PuzzleAttemptRecord{
+			{BuildVersion: "v1.0.0"},
+			{BuildVersion: "v1.2.0"},
+			{BuildVersion: " unknown "},
+			nil,
+			{BuildVersion: ""},
+		},
+	}
+	if got := latestTestedBuildVersion(mixed); got != "v1.2.0" {
+		t.Fatalf("mixed = %q, want v1.2.0", got)
+	}
+}
+
+func TestStaleBuildSuppressionCycle2(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("live_mode_suppresses_stale_cycle1_build_until_new_deploy", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		env.rec = env.newReconciler(false, func(c *Config) {
+			c.MaxWrongAnswerRetries = 1
+		})
+		_ = env.rec.Hydrate(ctx)
+
+		resp, _ := env.rec.PostNextProblem(ctx)
+		p1ID := resp.GetActiveIssue().GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, p1ID, DefaultSolverLabel)
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "10", DurationMs: 3, BuildVersion: "v1"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeWrong, WaitDuration: time.Minute})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(park) error = %v", err)
+		}
+
+		// Also append a trailing "unknown" record to verify latestTestedBuildVersion skips it and picks "v1".
+		att, _ := readAttemptsFromStore(t, env.st, 2015, 1, 1)
+		att.Attempts = append(att.Attempts, &pb.PuzzleAttemptRecord{AttemptNumber: 2, Cycle: 1, BuildVersion: "unknown"})
+		_ = env.rec.saveAttemptsLocked(ctx, att)
+
+		_, _ = env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1})
+		if cur, _, _ := env.rec.Status(); cur.GetHasActive() {
+			_ = env.gh.CloseIssue(ctx, cur.GetIssueId())
+			_ = env.rec.clearActiveIssueLocked(ctx)
+		}
+
+		postResp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(cycle 2) error = %v", err)
+		}
+		p2ID := postResp.GetActiveIssue().GetIssueId()
+		if postResp.GetActiveIssue().GetLastTestedVersion() != "v1" {
+			t.Fatalf("LastTestedVersion = %q, want v1", postResp.GetActiveIssue().GetLastTestedVersion())
+		}
+
+		// Remove solver label while solver still reports stale Cycle 1 build "v1".
+		_ = env.gh.RemoveLabel(ctx, p2ID, DefaultSolverLabel)
+		solveCallsBefore := len(env.solver.SolveCalls())
+		subsBefore := len(env.aoc.Submissions())
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(stale v1) error = %v", err)
+		}
+		if len(env.solver.SolveCalls()) != solveCallsBefore {
+			t.Fatalf("SolveCalls changed on stale build v1: %d -> %d", solveCallsBefore, len(env.solver.SolveCalls()))
+		}
+		if len(env.aoc.Submissions()) != subsBefore {
+			t.Fatalf("AoC Submissions changed on stale build v1: %d -> %d", subsBefore, len(env.aoc.Submissions()))
+		}
+		st, _, _ := env.rec.Status()
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY {
+			t.Fatalf("phase = %v, want WAITING_FOR_DEPLOY", st.GetPhase())
+		}
+
+		// Register new build "v2" -> validates and submits normally.
+		env.clock.Advance(2 * time.Minute)
+		env.tracker.Register("v2", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "280", DurationMs: 2, BuildVersion: "v2"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(v2) error = %v", err)
+		}
+		if len(env.solver.SolveCalls()) != solveCallsBefore+1 {
+			t.Fatalf("expected 1 SolveCall on new build v2, got %d", len(env.solver.SolveCalls())-solveCallsBefore)
+		}
+		if len(env.aoc.Submissions()) != subsBefore+1 {
+			t.Fatalf("expected 1 AoC submission on new build v2, got %d", len(env.aoc.Submissions())-subsBefore)
+		}
+	})
+
+	t.Run("dry_run_mode_transitions_to_waiting_for_deploy_on_stale_build", func(t *testing.T) {
+		env := newTestEnv(t, true)
+		env.seedValidCookie(t)
+		_ = env.rec.Hydrate(ctx)
+
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		id := resp.GetActiveIssue().GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, id, DefaultSolverLabel)
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "232", DurationMs: 4, BuildVersion: "v1"})
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(dry-run v1) error = %v", err)
+		}
+		if len(env.solver.SolveCalls()) != 1 {
+			t.Fatalf("SolveCalls = %d, want 1", len(env.solver.SolveCalls()))
+		}
+
+		// Second tick with same v1 transitions phase to WAITING_FOR_DEPLOY without calling Solver.Solve.
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(stale dry-run v1) error = %v", err)
+		}
+		if len(env.solver.SolveCalls()) != 1 {
+			t.Fatalf("SolveCalls = %d, want still 1", len(env.solver.SolveCalls()))
+		}
+		st, _, _ := env.rec.Status()
+		if st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY {
+			t.Fatalf("phase = %v, want WAITING_FOR_DEPLOY", st.GetPhase())
+		}
+
+		// New build v2 triggers dry-run validation normally.
+		env.tracker.Register("v2", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "233", DurationMs: 4, BuildVersion: "v2"})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(dry-run v2) error = %v", err)
+		}
+		if len(env.solver.SolveCalls()) != 2 {
+			t.Fatalf("SolveCalls = %d, want 2", len(env.solver.SolveCalls()))
+		}
+		st, _, _ = env.rec.Status()
+		if st.GetLastDryRunVersion() != "v2" {
+			t.Fatalf("LastDryRunVersion = %q, want v2", st.GetLastDryRunVersion())
+		}
+	})
+}
+
+func TestCleanSlateCrashRecovery(t *testing.T) {
+	ctx := context.Background()
+
+	setupParkedAndUnstuck := func(t *testing.T) (*testEnv, int64) {
+		t.Helper()
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		env.rec = env.newReconciler(false, func(c *Config) {
+			c.MaxWrongAnswerRetries = 1
+		})
+		_ = env.rec.Hydrate(ctx)
+
+		resp, _ := env.rec.PostNextProblem(ctx)
+		priorID := resp.GetActiveIssue().GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, priorID, DefaultSolverLabel)
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "10", DurationMs: 3, BuildVersion: "v1"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeTooLow, WaitDuration: time.Minute})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(park) error = %v", err)
+		}
+		if _, err := env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}); err != nil {
+			t.Fatalf("UnstickPuzzle() error = %v", err)
+		}
+		if cur, _, _ := env.rec.Status(); cur.GetHasActive() {
+			_ = env.gh.CloseIssue(ctx, cur.GetIssueId())
+			_ = env.rec.clearActiveIssueLocked(ctx)
+		}
+		return env, priorID
+	}
+
+	t.Run("failure_after_transition_comment_before_close_no_duplicate_comment", func(t *testing.T) {
+		env, priorID := setupParkedAndUnstuck(t)
+		failClose := true
+		env.gh.closeFn = func(ctx context.Context, issueNumber int64) error {
+			if failClose && issueNumber == priorID {
+				return errors.New("transient close error")
+			}
+			return env.gh.FakeClient.CloseIssue(ctx, issueNumber)
+		}
+
+		if _, err := env.rec.PostNextProblem(ctx); err == nil {
+			t.Fatalf("expected error on CloseIssue failure")
+		}
+		priorIss, _ := env.gh.GetIssue(ctx, priorID)
+		commentsAfterFail := len(priorIss.Comments)
+
+		failClose = false
+		postResp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(retry) error = %v", err)
+		}
+		if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED {
+			t.Fatalf("Action = %v, want CREATED", postResp.GetAction())
+		}
+		priorIss, _ = env.gh.GetIssue(ctx, priorID)
+		if priorIss.State != github.IssueStateClosed {
+			t.Fatalf("expected prior issue %d closed on retry", priorID)
+		}
+		transitionCount := 0
+		for _, c := range priorIss.Comments {
+			if strings.Contains(c.Body, "closing this prior cycle issue") {
+				transitionCount++
+			}
+		}
+		if transitionCount != 1 {
+			t.Fatalf("transition comment count = %d, want 1 (commentsAfterFail=%d, total=%d)", transitionCount, commentsAfterFail, len(priorIss.Comments))
+		}
+	})
+
+	t.Run("failure_after_close_before_create", func(t *testing.T) {
+		env, priorID := setupParkedAndUnstuck(t)
+		failCreate := true
+		env.gh.createFn = func(ctx context.Context, req github.CreateIssueRequest) (int64, error) {
+			if failCreate {
+				return 0, errors.New("transient create error")
+			}
+			return env.gh.FakeClient.CreateIssue(ctx, req)
+		}
+
+		if _, err := env.rec.PostNextProblem(ctx); err == nil {
+			t.Fatalf("expected error on CreateIssue failure")
+		}
+		priorIss, _ := env.gh.GetIssue(ctx, priorID)
+		if priorIss.State != github.IssueStateClosed {
+			t.Fatalf("expected prior issue %d closed before create error", priorID)
+		}
+
+		failCreate = false
+		postResp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(retry) error = %v", err)
+		}
+		newID := postResp.GetActiveIssue().GetIssueId()
+		if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED || newID == priorID {
+			t.Fatalf("unexpected retry response: %+v", postResp)
+		}
+		priorIss, _ = env.gh.GetIssue(ctx, priorID)
+		lastComment := priorIss.Comments[len(priorIss.Comments)-1].Body
+		if !strings.Contains(lastComment, fmt.Sprintf("#%d", newID)) {
+			t.Fatalf("expected cross-link comment referencing #%d, got %q", newID, lastComment)
+		}
+	})
+
+	t.Run("crash_after_create_before_save_active_issue_adopts_and_seeds", func(t *testing.T) {
+		env, priorID := setupParkedAndUnstuck(t)
+		failActiveWrite := true
+		env.st.writeFn = func(ctx context.Context, key string, val []byte) error {
+			if failActiveWrite && key == vault.KeyActiveIssue {
+				failActiveWrite = false
+				return errors.New("simulated crash before saveActiveIssue")
+			}
+			return env.st.MemoryStore.Write(ctx, key, val)
+		}
+
+		if _, err := env.rec.PostNextProblem(ctx); err == nil {
+			t.Fatalf("expected error on simulated crash writing KeyActiveIssue")
+		}
+
+		// Locate the newly created open Cycle 2 issue on GitHub.
+		openIssues, _ := env.gh.ListOpenIssues(ctx)
+		var newOpenID int64
+		for _, iss := range openIssues {
+			if iss.Title == "Solve 2015 Day 1 Part 1" && iss.Number != priorID {
+				newOpenID = iss.Number
+				break
+			}
+		}
+		if newOpenID <= 0 {
+			t.Fatalf("expected open Cycle 2 issue on GitHub after crash")
+		}
+
+		// Next tick adopts the created issue, preserves it open, seeds LastTestedVersion, updates attempts.IssueId, and cross-links priorID.
+		postResp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(adopt after crash) error = %v", err)
+		}
+		if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ADOPTED {
+			t.Fatalf("Action = %v, want ADOPTED", postResp.GetAction())
+		}
+		active := postResp.GetActiveIssue()
+		if active.GetIssueId() != newOpenID || active.GetLastTestedVersion() != "v1" || active.GetAttemptCycle() != 2 {
+			t.Fatalf("adopted active issue = %+v, want IssueId=%d LastTestedVersion=v1 AttemptCycle=2", active, newOpenID)
+		}
+		adoptedIss, _ := env.gh.GetIssue(ctx, newOpenID)
+		if adoptedIss.State != github.IssueStateOpen {
+			t.Fatalf("adopted issue %d was closed unexpectedly: %q", newOpenID, adoptedIss.State)
+		}
+		att, _ := readAttemptsFromStore(t, env.st, 2015, 1, 1)
+		if att.GetIssueId() != newOpenID {
+			t.Fatalf("attempts.IssueId = %d, want %d", att.GetIssueId(), newOpenID)
+		}
+		priorIss, _ := env.gh.GetIssue(ctx, priorID)
+		lastComment := priorIss.Comments[len(priorIss.Comments)-1].Body
+		if !strings.Contains(lastComment, fmt.Sprintf("#%d", newOpenID)) {
+			t.Fatalf("expected cross-link comment referencing #%d on prior issue %d, got %q", newOpenID, priorID, lastComment)
+		}
+	})
 }

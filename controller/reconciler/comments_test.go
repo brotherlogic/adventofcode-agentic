@@ -260,52 +260,6 @@ func TestFormatStuckSummaryComment(t *testing.T) {
 	}
 }
 
-func TestFormatNewCycleComment(t *testing.T) {
-	t.Run("with_bounds", func(t *testing.T) {
-		got := formatNewCycleComment(newCycleParams{
-			Year:                2015,
-			Day:                 9,
-			Part:                1,
-			Cycle:               2,
-			MaxWrongRetries:     5,
-			MaxRuntimeRetries:   3,
-			RejectedAnswerCount: 4,
-			Bounds:              &pb.NumericBounds{HasLower: true, Lower: 120},
-			SolverLabel:         DefaultSolverLabel,
-		})
-
-		for _, want := range []string{
-			"2015 Day 9 Part 1",
-			"cycle `2`",
-			"0/5",
-			"0/3",
-			"`4`",
-			"answer > 120",
-			DefaultSolverLabel,
-		} {
-			if !strings.Contains(got, want) {
-				t.Fatalf("new cycle comment missing %q:\n%s", want, got)
-			}
-		}
-	})
-
-	t.Run("without_bounds", func(t *testing.T) {
-		got := formatNewCycleComment(newCycleParams{
-			Year:                2015,
-			Day:                 9,
-			Part:                2,
-			Cycle:               3,
-			MaxWrongRetries:     5,
-			MaxRuntimeRetries:   3,
-			RejectedAnswerCount: 0,
-			SolverLabel:         DefaultSolverLabel,
-		})
-		if strings.Contains(got, "Inferred numeric bounds") {
-			t.Fatalf("unexpected numeric bounds line when bounds are nil:\n%s", got)
-		}
-	})
-}
-
 func TestFormatIssueBody(t *testing.T) {
 	if DefaultSolverLabel != "seraphine-adventofcode-agentic-solve" {
 		t.Fatalf("DefaultSolverLabel = %q, want %q", DefaultSolverLabel, "seraphine-adventofcode-agentic-solve")
