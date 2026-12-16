@@ -57,11 +57,15 @@ func TestNewRendererAndEmbeddedCSS(t *testing.T) {
 		"grid-template-columns: repeat(auto-fit, minmax(150px, 1fr))",
 		"@media (max-width: 768px)",
 		"overflow-wrap: anywhere",
+		".badge-cycle",
 	}
 	for _, token := range requiredTokens {
 		if !strings.Contains(css, token) {
 			t.Errorf("embedded CSS missing required token %q", token)
 		}
+	}
+	if !strings.Contains(css, ".badge-warn,\n.badge-cycle {\n  border-color: var(--tier-medium);\n  color: var(--tier-medium);\n}") {
+		t.Errorf("embedded CSS missing .badge-cycle grouped amber rule with --tier-medium")
 	}
 }
 
@@ -194,6 +198,12 @@ func TestRenderOverview_ActiveAndPopulated(t *testing.T) {
 	}
 	if strings.Contains(html, "UTC") {
 		t.Errorf("overview HTML must not contain visible UTC")
+	}
+	if idx := strings.Index(html, "</style>"); idx >= 0 {
+		bodyHTML := html[idx:]
+		if strings.Contains(bodyHTML, "badge-cycle") || strings.Contains(bodyHTML, "Cycle ") {
+			t.Errorf("overview HTML with AttemptCycle=1 must not render cycle badge")
+		}
 	}
 
 	idx2015 := strings.Index(html, `href="/years/2015"`)
@@ -779,4 +789,70 @@ func TestRenderer_ConcurrentRenderRace(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestRenderOverview_AttemptCycleBadge(t *testing.T) {
+	r := DefaultRenderer()
+
+	for _, tc := range []struct {
+		name      string
+		cycle     int32
+		wantBadge string
+	}{
+		{name: "cycle_0", cycle: 0},
+		{name: "cycle_1", cycle: 1},
+		{name: "cycle_2", cycle: 2, wantBadge: `<span class="badge badge-cycle">Cycle 2</span>`},
+		{name: "cycle_3", cycle: 3, wantBadge: `<span class="badge badge-cycle">Cycle 3</span>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			summary := SummaryView{
+				Pipeline: PipelineView{
+					ActiveIssue: ActiveIssueView{
+						HasActive:             true,
+						IssueID:               400,
+						IssueURL:              "https://github.com/brotherlogic/adventofcode-agentic/issues/400",
+						Year:                  2017,
+						Day:                   14,
+						Part:                  2,
+						Phase:                 "coding",
+						WrongAnswerRetries:    0,
+						MaxWrongAnswerRetries: 8,
+						RuntimeRetries:        0,
+						MaxRuntimeRetries:     5,
+						AttemptCycle:          tc.cycle,
+					},
+					Solver:  SolverView{Status: "healthy"},
+					Session: SessionView{State: "valid"},
+				},
+			}
+
+			raw, err := r.RenderOverview(summary)
+			if err != nil {
+				t.Fatalf("RenderOverview() error: %v", err)
+			}
+			html := string(raw)
+			assertSafeRenderedHTML(t, html)
+
+			if tc.wantBadge == "" {
+				bodyHTML := html
+				if idx := strings.Index(html, "</style>"); idx >= 0 {
+					bodyHTML = html[idx:]
+				}
+				if strings.Contains(bodyHTML, "badge-cycle") || strings.Contains(bodyHTML, "Cycle ") {
+					t.Errorf("AttemptCycle=%d must not render cycle badge", tc.cycle)
+				}
+				return
+			}
+
+			if !strings.Contains(html, tc.wantBadge) {
+				t.Fatalf("AttemptCycle=%d overview HTML missing %q", tc.cycle, tc.wantBadge)
+			}
+			idxPhase := strings.Index(html, `<span class="badge badge-phase">Coding</span>`)
+			idxCycle := strings.Index(html, tc.wantBadge)
+			idxIssue := strings.Index(html, `>#400</a>`)
+			if idxPhase < 0 || idxCycle <= idxPhase || idxIssue <= idxCycle {
+				t.Errorf("unexpected badge ordering: phase=%d cycle=%d issue=%d", idxPhase, idxCycle, idxIssue)
+			}
+		})
+	}
 }
