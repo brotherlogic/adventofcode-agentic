@@ -1413,7 +1413,7 @@ func TestE2E_M4FailureRetryParkUnstickAndReuse(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("status after issue reuse exit code = %d, stderr = %q", code, stderr)
 	}
-	if !strings.Contains(stdout, "Active Issue: #1 (2015 Day 1 Part 1, phase=coding, age=0s, wrong=0/2, runtime=0/2, cycle=2)") {
+	if !strings.Contains(stdout, "Active Issue: #1 (2015 Day 1 Part 1, phase=coding, age=0s, wrong=0/8, runtime=0/5, cycle=2)") {
 		t.Fatalf("status after reuse missing cycle=2 active issue:\n%s", stdout)
 	}
 

@@ -2085,6 +2085,8 @@ func TestUnstickPuzzleAndExistingIssueReuse(t *testing.T) {
 		env.rec = env.newReconciler(false, func(c *Config) {
 			c.MaxWrongAnswerRetries = 1
 			c.MaxRuntimeRetries = 1
+			c.Cycle2MaxWrongAnswerRetries = 1
+			c.Cycle2MaxRuntimeRetries = 1
 		})
 		_ = env.rec.Hydrate(ctx)
 
@@ -3916,4 +3918,379 @@ func TestMetricsSnapshotOrphanedByReasonDefensiveCopyAndRace(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestReconcilerSteppedBudgetAndAutoRetryDefaults(t *testing.T) {
+	if DefaultMaxAutoCycles != 3 {
+		t.Fatalf("DefaultMaxAutoCycles = %d, want 3", DefaultMaxAutoCycles)
+	}
+	if DefaultAutoRetryCooldown != time.Hour {
+		t.Fatalf("DefaultAutoRetryCooldown = %v, want %v", DefaultAutoRetryCooldown, time.Hour)
+	}
+	if DefaultCycle2MaxWrongAnswerRetries != 8 {
+		t.Fatalf("DefaultCycle2MaxWrongAnswerRetries = %d, want 8", DefaultCycle2MaxWrongAnswerRetries)
+	}
+	if DefaultCycle2MaxRuntimeRetries != 5 {
+		t.Fatalf("DefaultCycle2MaxRuntimeRetries = %d, want 5", DefaultCycle2MaxRuntimeRetries)
+	}
+	if DefaultCycle3MaxWrongAnswerRetries != 10 {
+		t.Fatalf("DefaultCycle3MaxWrongAnswerRetries = %d, want 10", DefaultCycle3MaxWrongAnswerRetries)
+	}
+	if DefaultCycle3MaxRuntimeRetries != 6 {
+		t.Fatalf("DefaultCycle3MaxRuntimeRetries = %d, want 6", DefaultCycle3MaxRuntimeRetries)
+	}
+
+	assertDefaults := func(name string, cfg Config) {
+		t.Helper()
+		rec := New(Deps{}, cfg)
+		if rec.cfg.MaxAutoCycles != DefaultMaxAutoCycles {
+			t.Fatalf("%s: MaxAutoCycles = %d, want %d", name, rec.cfg.MaxAutoCycles, DefaultMaxAutoCycles)
+		}
+		if rec.cfg.AutoRetryCooldown != DefaultAutoRetryCooldown {
+			t.Fatalf("%s: AutoRetryCooldown = %v, want %v", name, rec.cfg.AutoRetryCooldown, DefaultAutoRetryCooldown)
+		}
+		if rec.cfg.Cycle2MaxWrongAnswerRetries != DefaultCycle2MaxWrongAnswerRetries {
+			t.Fatalf("%s: Cycle2MaxWrongAnswerRetries = %d, want %d", name, rec.cfg.Cycle2MaxWrongAnswerRetries, DefaultCycle2MaxWrongAnswerRetries)
+		}
+		if rec.cfg.Cycle2MaxRuntimeRetries != DefaultCycle2MaxRuntimeRetries {
+			t.Fatalf("%s: Cycle2MaxRuntimeRetries = %d, want %d", name, rec.cfg.Cycle2MaxRuntimeRetries, DefaultCycle2MaxRuntimeRetries)
+		}
+		if rec.cfg.Cycle3MaxWrongAnswerRetries != DefaultCycle3MaxWrongAnswerRetries {
+			t.Fatalf("%s: Cycle3MaxWrongAnswerRetries = %d, want %d", name, rec.cfg.Cycle3MaxWrongAnswerRetries, DefaultCycle3MaxWrongAnswerRetries)
+		}
+		if rec.cfg.Cycle3MaxRuntimeRetries != DefaultCycle3MaxRuntimeRetries {
+			t.Fatalf("%s: Cycle3MaxRuntimeRetries = %d, want %d", name, rec.cfg.Cycle3MaxRuntimeRetries, DefaultCycle3MaxRuntimeRetries)
+		}
+	}
+
+	assertDefaults("zero_config", Config{})
+	assertDefaults("negative_config", Config{
+		MaxAutoCycles:               -1,
+		AutoRetryCooldown:           -time.Second,
+		Cycle2MaxWrongAnswerRetries: -2,
+		Cycle2MaxRuntimeRetries:     -1,
+		Cycle3MaxWrongAnswerRetries: -3,
+		Cycle3MaxRuntimeRetries:     -1,
+	})
+
+	// MaxAutoCycles == 1 is valid and disables auto-retries without defaulting to 3.
+	recOne := New(Deps{}, Config{MaxAutoCycles: 1})
+	if recOne.cfg.MaxAutoCycles != 1 {
+		t.Fatalf("MaxAutoCycles = %d, want 1", recOne.cfg.MaxAutoCycles)
+	}
+
+	custom := New(Deps{}, Config{
+		MaxAutoCycles:               5,
+		AutoRetryCooldown:           30 * time.Minute,
+		Cycle2MaxWrongAnswerRetries: 9,
+		Cycle2MaxRuntimeRetries:     6,
+		Cycle3MaxWrongAnswerRetries: 12,
+		Cycle3MaxRuntimeRetries:     7,
+	})
+	if custom.cfg.MaxAutoCycles != 5 ||
+		custom.cfg.AutoRetryCooldown != 30*time.Minute ||
+		custom.cfg.Cycle2MaxWrongAnswerRetries != 9 ||
+		custom.cfg.Cycle2MaxRuntimeRetries != 6 ||
+		custom.cfg.Cycle3MaxWrongAnswerRetries != 12 ||
+		custom.cfg.Cycle3MaxRuntimeRetries != 7 {
+		t.Fatalf("custom config was overwritten: %+v", custom.cfg)
+	}
+}
+
+func TestEffectiveBudgets(t *testing.T) {
+	defaultCfg := Config{
+		MaxWrongAnswerRetries:       DefaultMaxWrongAnswerRetries,
+		MaxRuntimeRetries:           DefaultMaxRuntimeRetries,
+		Cycle2MaxWrongAnswerRetries: DefaultCycle2MaxWrongAnswerRetries,
+		Cycle2MaxRuntimeRetries:     DefaultCycle2MaxRuntimeRetries,
+		Cycle3MaxWrongAnswerRetries: DefaultCycle3MaxWrongAnswerRetries,
+		Cycle3MaxRuntimeRetries:     DefaultCycle3MaxRuntimeRetries,
+	}
+
+	tests := []struct {
+		name        string
+		cfg         Config
+		cycle       int32
+		wantWrong   int32
+		wantRuntime int32
+	}{
+		{name: "negative_cycle", cfg: defaultCfg, cycle: -1, wantWrong: 5, wantRuntime: 3},
+		{name: "zero_cycle", cfg: defaultCfg, cycle: 0, wantWrong: 5, wantRuntime: 3},
+		{name: "cycle_1", cfg: defaultCfg, cycle: 1, wantWrong: 5, wantRuntime: 3},
+		{name: "cycle_2", cfg: defaultCfg, cycle: 2, wantWrong: 8, wantRuntime: 5},
+		{name: "cycle_3", cfg: defaultCfg, cycle: 3, wantWrong: 10, wantRuntime: 6},
+		{name: "cycle_4_capped", cfg: defaultCfg, cycle: 4, wantWrong: 10, wantRuntime: 6},
+		{name: "cycle_10_capped", cfg: defaultCfg, cycle: 10, wantWrong: 10, wantRuntime: 6},
+		{
+			name: "monotonic_c1_higher_than_c2_c3_cycle_1",
+			cfg: Config{
+				MaxWrongAnswerRetries:       12,
+				MaxRuntimeRetries:           9,
+				Cycle2MaxWrongAnswerRetries: 8,
+				Cycle2MaxRuntimeRetries:     5,
+				Cycle3MaxWrongAnswerRetries: 10,
+				Cycle3MaxRuntimeRetries:     6,
+			},
+			cycle:       1,
+			wantWrong:   12,
+			wantRuntime: 9,
+		},
+		{
+			name: "monotonic_c1_higher_than_c2_c3_cycle_2",
+			cfg: Config{
+				MaxWrongAnswerRetries:       12,
+				MaxRuntimeRetries:           9,
+				Cycle2MaxWrongAnswerRetries: 8,
+				Cycle2MaxRuntimeRetries:     5,
+				Cycle3MaxWrongAnswerRetries: 10,
+				Cycle3MaxRuntimeRetries:     6,
+			},
+			cycle:       2,
+			wantWrong:   12,
+			wantRuntime: 9,
+		},
+		{
+			name: "monotonic_c1_higher_than_c2_c3_cycle_3",
+			cfg: Config{
+				MaxWrongAnswerRetries:       12,
+				MaxRuntimeRetries:           9,
+				Cycle2MaxWrongAnswerRetries: 8,
+				Cycle2MaxRuntimeRetries:     5,
+				Cycle3MaxWrongAnswerRetries: 10,
+				Cycle3MaxRuntimeRetries:     6,
+			},
+			cycle:       3,
+			wantWrong:   12,
+			wantRuntime: 9,
+		},
+		{
+			name: "monotonic_c1_higher_than_c2_c3_cycle_4",
+			cfg: Config{
+				MaxWrongAnswerRetries:       12,
+				MaxRuntimeRetries:           9,
+				Cycle2MaxWrongAnswerRetries: 8,
+				Cycle2MaxRuntimeRetries:     5,
+				Cycle3MaxWrongAnswerRetries: 10,
+				Cycle3MaxRuntimeRetries:     6,
+			},
+			cycle:       4,
+			wantWrong:   12,
+			wantRuntime: 9,
+		},
+		{
+			name: "monotonic_c2_higher_than_c3_cycle_1",
+			cfg: Config{
+				MaxWrongAnswerRetries:       5,
+				MaxRuntimeRetries:           3,
+				Cycle2MaxWrongAnswerRetries: 12,
+				Cycle2MaxRuntimeRetries:     7,
+				Cycle3MaxWrongAnswerRetries: 10,
+				Cycle3MaxRuntimeRetries:     6,
+			},
+			cycle:       1,
+			wantWrong:   5,
+			wantRuntime: 3,
+		},
+		{
+			name: "monotonic_c2_higher_than_c3_cycle_2",
+			cfg: Config{
+				MaxWrongAnswerRetries:       5,
+				MaxRuntimeRetries:           3,
+				Cycle2MaxWrongAnswerRetries: 12,
+				Cycle2MaxRuntimeRetries:     7,
+				Cycle3MaxWrongAnswerRetries: 10,
+				Cycle3MaxRuntimeRetries:     6,
+			},
+			cycle:       2,
+			wantWrong:   12,
+			wantRuntime: 7,
+		},
+		{
+			name: "monotonic_c2_higher_than_c3_cycle_3",
+			cfg: Config{
+				MaxWrongAnswerRetries:       5,
+				MaxRuntimeRetries:           3,
+				Cycle2MaxWrongAnswerRetries: 12,
+				Cycle2MaxRuntimeRetries:     7,
+				Cycle3MaxWrongAnswerRetries: 10,
+				Cycle3MaxRuntimeRetries:     6,
+			},
+			cycle:       3,
+			wantWrong:   12,
+			wantRuntime: 7,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotWrong, gotRuntime := effectiveBudgets(tc.cfg, tc.cycle)
+			if gotWrong != tc.wantWrong || gotRuntime != tc.wantRuntime {
+				t.Fatalf("effectiveBudgets(cycle=%d) = (%d, %d), want (%d, %d)",
+					tc.cycle, gotWrong, gotRuntime, tc.wantWrong, tc.wantRuntime)
+			}
+		})
+	}
+}
+
+func TestSteppedBudgetsEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+	env.seedValidCookie(t)
+	env.rec = env.newReconciler(false, func(c *Config) {
+		c.MaxWrongAnswerRetries = 1
+		c.MaxRuntimeRetries = 1
+		c.Cycle2MaxWrongAnswerRetries = 2
+		c.Cycle2MaxRuntimeRetries = 2
+		c.Cycle3MaxWrongAnswerRetries = 3
+		c.Cycle3MaxRuntimeRetries = 2
+	})
+	if err := env.rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+
+	// Cycle 1 (1/1): opens 2015-1-1 and parks after 1 wrong answer.
+	postResp, err := env.rec.PostNextProblem(ctx)
+	if err != nil {
+		t.Fatalf("PostNextProblem(cycle 1) error = %v", err)
+	}
+	p1ID := postResp.GetActiveIssue().GetIssueId()
+	st, _, _ := env.rec.Status()
+	if st.GetMaxWrongAnswerRetries() != 1 || st.GetMaxRuntimeRetries() != 1 || st.GetAttemptCycle() != 1 {
+		t.Fatalf("cycle 1 initial status = %+v, want max 1/1 cycle 1", st)
+	}
+
+	_ = env.gh.RemoveLabel(ctx, p1ID, DefaultSolverLabel)
+	env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "10", DurationMs: 3, BuildVersion: "v1"})
+	env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeTooLow, WaitDuration: time.Minute})
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(cycle 1 park) error = %v", err)
+	}
+
+	p1Iss, _ := env.gh.GetIssue(ctx, p1ID)
+	lastComment := p1Iss.Comments[len(p1Iss.Comments)-1].Body
+	if !strings.Contains(lastComment, "`1/1`") || !strings.Contains(lastComment, "Cycle: `1`") {
+		t.Fatalf("cycle 1 stuck comment = %q, want 1/1 and Cycle: `1`", lastComment)
+	}
+
+	// Helper to unstick 2015-1-1, clear active Day 2 issue, and reactivate 2015-1-1.
+	reactivate := func(wantCycle int32, wantMaxWrong, wantMaxRuntime int32) {
+		t.Helper()
+		if _, err := env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}); err != nil {
+			t.Fatalf("UnstickPuzzle(cycle %d) error = %v", wantCycle, err)
+		}
+		if cur, _, _ := env.rec.Status(); cur.GetHasActive() {
+			_ = env.gh.CloseIssue(ctx, cur.GetIssueId())
+			if err := env.rec.clearActiveIssueLocked(ctx); err != nil {
+				t.Fatalf("clearActiveIssueLocked(cycle %d) error = %v", wantCycle, err)
+			}
+		}
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(cycle %d) error = %v", wantCycle, err)
+		}
+		if resp.GetActiveIssue().GetIssueId() != p1ID {
+			t.Fatalf("cycle %d reused issue %d, want %d", wantCycle, resp.GetActiveIssue().GetIssueId(), p1ID)
+		}
+		curSt, _, _ := env.rec.Status()
+		if curSt.GetMaxWrongAnswerRetries() != wantMaxWrong ||
+			curSt.GetMaxRuntimeRetries() != wantMaxRuntime ||
+			curSt.GetAttemptCycle() != wantCycle {
+			t.Fatalf("cycle %d initial status = %+v, want max %d/%d cycle %d",
+				wantCycle, curSt, wantMaxWrong, wantMaxRuntime, wantCycle)
+		}
+		iss, _ := env.gh.GetIssue(ctx, p1ID)
+		comment := iss.Comments[len(iss.Comments)-1].Body
+		wantBudget := fmt.Sprintf("wrong answers `0/%d`, runtime/timeout `0/%d`", wantMaxWrong, wantMaxRuntime)
+		wantCycleText := fmt.Sprintf("cycle `%d`", wantCycle)
+		if !strings.Contains(comment, wantBudget) || !strings.Contains(comment, wantCycleText) {
+			t.Fatalf("cycle %d new-cycle comment = %q, want %q and %q", wantCycle, comment, wantBudget, wantCycleText)
+		}
+	}
+
+	// Cycle 2 (2/2): first wrong answer retries, second wrong answer parks.
+	reactivate(2, 2, 2)
+
+	_ = env.gh.RemoveLabel(ctx, p1ID, DefaultSolverLabel)
+	env.clock.Advance(2 * time.Minute)
+	env.tracker.Register("v2", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "11", DurationMs: 3, BuildVersion: "v2"})
+	env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeTooLow, WaitDuration: time.Minute})
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(cycle 2 failure 1) error = %v", err)
+	}
+
+	st, _, _ = env.rec.Status()
+	if !st.GetHasActive() || st.GetIssueId() != p1ID || st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING ||
+		st.GetWrongAnswerRetries() != 1 || st.GetMaxWrongAnswerRetries() != 2 || st.GetAttemptCycle() != 2 {
+		t.Fatalf("cycle 2 after failure 1 status = %+v, want active CODING 1/2 cycle 2", st)
+	}
+	p1Iss, _ = env.gh.GetIssue(ctx, p1ID)
+	if !slices.Contains(p1Iss.Labels, DefaultSolverLabel) || slices.Contains(p1Iss.Labels, DefaultStuckLabel) {
+		t.Fatalf("cycle 2 failure 1 labels = %v, want %s and not %s", p1Iss.Labels, DefaultSolverLabel, DefaultStuckLabel)
+	}
+	lastComment = p1Iss.Comments[len(p1Iss.Comments)-1].Body
+	if !strings.Contains(lastComment, "wrong answers `1/2`, runtime/timeout `0/2` (Cycle: `2`)") {
+		t.Fatalf("cycle 2 diagnostic comment = %q", lastComment)
+	}
+
+	_ = env.gh.RemoveLabel(ctx, p1ID, DefaultSolverLabel)
+	env.clock.Advance(2 * time.Minute)
+	env.tracker.Register("v3", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "12", DurationMs: 3, BuildVersion: "v3"})
+	env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeTooLow, WaitDuration: time.Minute})
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(cycle 2 failure 2) error = %v", err)
+	}
+
+	p1Iss, _ = env.gh.GetIssue(ctx, p1ID)
+	if !slices.Contains(p1Iss.Labels, DefaultStuckLabel) {
+		t.Fatalf("cycle 2 failure 2 expected %s label, got %v", DefaultStuckLabel, p1Iss.Labels)
+	}
+	lastComment = p1Iss.Comments[len(p1Iss.Comments)-1].Body
+	if !strings.Contains(lastComment, "wrong answers `2/2`, runtime/timeout `0/2` (Cycle: `2`)") {
+		t.Fatalf("cycle 2 stuck comment = %q", lastComment)
+	}
+
+	// Cycle 3 (3/2): first runtime failure retries, second runtime failure parks.
+	reactivate(3, 3, 2)
+
+	_ = env.gh.RemoveLabel(ctx, p1ID, DefaultSolverLabel)
+	env.clock.Advance(2 * time.Minute)
+	env.tracker.Register("v4", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	env.solver.SetSolveError(errors.New("boom 1"))
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(cycle 3 runtime 1) error = %v", err)
+	}
+
+	st, _, _ = env.rec.Status()
+	if !st.GetHasActive() || st.GetIssueId() != p1ID || st.GetPhase() != pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING ||
+		st.GetRuntimeRetries() != 1 || st.GetMaxRuntimeRetries() != 2 || st.GetMaxWrongAnswerRetries() != 3 || st.GetAttemptCycle() != 3 {
+		t.Fatalf("cycle 3 after runtime 1 status = %+v, want active CODING runtime 1/2 wrong max 3 cycle 3", st)
+	}
+	p1Iss, _ = env.gh.GetIssue(ctx, p1ID)
+	lastComment = p1Iss.Comments[len(p1Iss.Comments)-1].Body
+	if !strings.Contains(lastComment, "wrong answers `0/3`, runtime/timeout `1/2` (Cycle: `3`)") {
+		t.Fatalf("cycle 3 diagnostic comment = %q", lastComment)
+	}
+
+	_ = env.gh.RemoveLabel(ctx, p1ID, DefaultSolverLabel)
+	env.clock.Advance(2 * time.Minute)
+	env.tracker.Register("v5", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+	env.solver.SetSolveError(errors.New("boom 2"))
+	if err := env.rec.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce(cycle 3 runtime 2) error = %v", err)
+	}
+
+	p1Iss, _ = env.gh.GetIssue(ctx, p1ID)
+	if !slices.Contains(p1Iss.Labels, DefaultStuckLabel) {
+		t.Fatalf("cycle 3 failure 2 expected %s label, got %v", DefaultStuckLabel, p1Iss.Labels)
+	}
+	lastComment = p1Iss.Comments[len(p1Iss.Comments)-1].Body
+	if !strings.Contains(lastComment, "wrong answers `0/3`, runtime/timeout `2/2` (Cycle: `3`)") {
+		t.Fatalf("cycle 3 stuck comment = %q", lastComment)
+	}
+
+	// Cycle 4: capped at Cycle 3 budgets (3/2).
+	reactivate(4, 3, 2)
 }
