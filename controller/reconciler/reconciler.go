@@ -152,6 +152,7 @@ type Reconciler struct {
 	solutions             *pb.StoredSolutionsMap
 	dryRunAutoClaimLogged map[string]struct{}
 	needsLabelRepair      map[int64]bool
+	transitionCommented   map[int64]bool
 	lastSweepAt           time.Time
 	orphanState           map[int64]orphanCleanupState
 
@@ -242,6 +243,7 @@ func New(deps Deps, cfg Config) *Reconciler {
 		solutions:             &pb.StoredSolutionsMap{Entries: make(map[string]*pb.VerifiedSolution)},
 		dryRunAutoClaimLogged: make(map[string]struct{}),
 		needsLabelRepair:      make(map[int64]bool),
+		transitionCommented:   make(map[int64]bool),
 		orphanState:           make(map[int64]orphanCleanupState),
 		solutionsSnap:         make(map[string]SolutionSummary),
 		orphanedSnap:          make(map[string]int32),
@@ -493,22 +495,7 @@ func (r *Reconciler) UnstickPuzzle(ctx context.Context, p *pb.PuzzleKey) (*pb.Un
 		return nil, err
 	}
 
-	attempts, err := r.loadAttemptsLocked(ctx, y, d, part)
-	if err != nil {
-		return nil, err
-	}
-	if attempts.GetIssueId() <= 0 && removed.GetIssueId() > 0 {
-		attempts.IssueId = removed.GetIssueId()
-	}
-	attempts.WrongAnswerRetries = 0
-	attempts.RuntimeRetries = 0
-	attempts.LastRecordedVersion = ""
-	if attempts.GetCycle() <= 1 {
-		attempts.Cycle = 2
-	} else {
-		attempts.Cycle++
-	}
-	if err := r.saveAttemptsLocked(ctx, attempts); err != nil {
+	if _, err := r.prepareNextCycleAttemptsLocked(ctx, y, d, part, removed.GetIssueId()); err != nil {
 		return nil, err
 	}
 
@@ -518,6 +505,28 @@ func (r *Reconciler) UnstickPuzzle(ctx context.Context, p *pb.PuzzleKey) (*pb.Un
 		PreviousReason:      removed.GetReason(),
 		RemainingStuckCount: remaining,
 	}, nil
+}
+
+func (r *Reconciler) prepareNextCycleAttemptsLocked(ctx context.Context, y, d, part int32, removedIssueID int64) (*pb.StoredPuzzleAttempts, error) {
+	attempts, err := r.loadAttemptsLocked(ctx, y, d, part)
+	if err != nil {
+		return nil, err
+	}
+	if attempts.GetIssueId() <= 0 && removedIssueID > 0 {
+		attempts.IssueId = removedIssueID
+	}
+	if attempts.GetCycle() <= 1 {
+		attempts.Cycle = 2
+	} else {
+		attempts.Cycle++
+	}
+	attempts.WrongAnswerRetries = 0
+	attempts.RuntimeRetries = 0
+	attempts.LastRecordedVersion = ""
+	if err := r.saveAttemptsLocked(ctx, attempts); err != nil {
+		return nil, err
+	}
+	return attempts, nil
 }
 
 // Status returns a lock-safe point-in-time snapshot of the active issue,
@@ -630,71 +639,30 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 		return nil, err
 	}
 
-	if attempts.GetIssueId() > 0 {
-		iss, err := r.deps.GitHub.GetIssue(ctx, attempts.GetIssueId())
+	priorIssueID := attempts.GetIssueId()
+
+	// Step A: Close prior cycle's parked issue first so githubridge deduplication
+	// against open issues with the same title does not block Cycle N >= 2 creation.
+	if attempts.GetCycle() >= 2 && priorIssueID > 0 {
+		iss, err := r.deps.GitHub.GetIssue(ctx, priorIssueID)
 		if err != nil && !errors.Is(err, github.ErrIssueNotFound) {
 			return nil, err
 		}
 		if err == nil && iss.State == github.IssueStateOpen {
-			if slices.Contains(iss.Labels, r.cfg.StuckLabel) {
-				if err := r.deps.GitHub.RemoveLabel(ctx, iss.Number, r.cfg.StuckLabel); err != nil {
+			if !r.transitionCommented[priorIssueID] {
+				if err := r.deps.GitHub.CommentOnIssue(ctx, priorIssueID, formatCycleTransitionComment(y, d, p, attempts.GetCycle())); err != nil {
 					return nil, err
 				}
+				r.transitionCommented[priorIssueID] = true
 			}
-			for _, lbl := range iss.Labels {
-				if strings.HasPrefix(lbl, FailureLabelPrefix) {
-					if err := r.deps.GitHub.RemoveLabel(ctx, iss.Number, lbl); err != nil {
-						return nil, err
-					}
-				}
-			}
-			if err := r.ensureSolverAssigneeLocked(ctx, iss.Number, iss.Assignees); err != nil {
+			if err := r.deps.GitHub.CloseIssue(ctx, priorIssueID); err != nil {
 				return nil, err
 			}
-			if !slices.Contains(iss.Labels, r.cfg.SolverLabel) {
-				if err := r.deps.GitHub.AddLabel(ctx, iss.Number, r.cfg.SolverLabel); err != nil {
-					return nil, err
-				}
-			}
-			maxWrong, maxRuntime := effectiveBudgets(r.cfg, attempts.GetCycle())
-			comment := formatNewCycleComment(newCycleParams{
-				Year:                y,
-				Day:                 d,
-				Part:                p,
-				Cycle:               attempts.GetCycle(),
-				MaxWrongRetries:     maxWrong,
-				MaxRuntimeRetries:   maxRuntime,
-				RejectedAnswerCount: len(attempts.GetRejectedAnswers()),
-				Bounds:              attempts.GetBounds(),
-				SolverLabel:         r.cfg.SolverLabel,
-			})
-			if err := r.deps.GitHub.CommentOnIssue(ctx, iss.Number, comment); err != nil {
-				return nil, err
-			}
-
-			nowUnix := r.cfg.Now().Unix()
-			openedAt := iss.OpenedAtUnix
-			if openedAt <= 0 {
-				openedAt = nowUnix
-			}
-			reused := &pb.StoredActiveIssue{
-				IssueId:       iss.Number,
-				Puzzle:        clonePuzzleKey(nextKey),
-				OpenedAtUnix:  openedAt,
-				Phase:         pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
-				UpdatedAtUnix: nowUnix,
-			}
-			if err := r.saveActiveIssueWithAttemptsLocked(ctx, reused, attempts); err != nil {
-				return nil, err
-			}
-			return &pb.PostNextProblemResponse{
-				Action:      pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ADOPTED,
-				ActiveIssue: r.activeStatusSnapshot(),
-				Reason:      "reused_unstuck_issue",
-			}, nil
 		}
+		delete(r.transitionCommented, priorIssueID)
 	}
 
+	// Step B: Crash-recovery adoption of an already-open issue matching the canonical title.
 	openIssues, err := r.deps.GitHub.ListOpenIssues(ctx)
 	if err != nil {
 		return nil, err
@@ -703,12 +671,6 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 		parsed, ok := puzzle.ParseIssueTitle(iss.Title)
 		if !ok || parsed.GetYear() != y || parsed.GetDay() != d || parsed.GetPart() != p {
 			continue
-		}
-		if hasAttemptHistory(attempts) && attempts.GetIssueId() != iss.Number {
-			attempts.IssueId = iss.Number
-			if err := r.saveAttemptsLocked(ctx, attempts); err != nil {
-				return nil, err
-			}
 		}
 		openedAt := iss.OpenedAtUnix
 		if openedAt <= 0 {
@@ -728,8 +690,27 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 			Phase:         phase,
 			UpdatedAtUnix: r.cfg.Now().Unix(),
 		}
+		if attempts.GetCycle() >= 2 {
+			adopted.LastTestedVersion = latestTestedBuildVersion(attempts)
+		}
 		if err := r.saveActiveIssueWithAttemptsLocked(ctx, adopted, attempts); err != nil {
 			return nil, err
+		}
+		if hasAttemptHistory(attempts) && attempts.GetIssueId() != iss.Number {
+			attempts.IssueId = iss.Number
+			if err := r.saveAttemptsLocked(ctx, attempts); err != nil {
+				return nil, err
+			}
+		}
+		if attempts.GetCycle() >= 2 && priorIssueID > 0 && priorIssueID != iss.Number {
+			if err := r.deps.GitHub.CommentOnIssue(ctx, priorIssueID, formatCrossLinkComment(y, d, p, attempts.GetCycle(), iss.Number)); err != nil {
+				r.cfg.Logger.Warn("failed to post cross-link comment on closed prior issue",
+					"prior_issue_id", priorIssueID,
+					"new_issue_id", iss.Number,
+					"cycle", attempts.GetCycle(),
+					"err", err,
+				)
+			}
 		}
 		return &pb.PostNextProblemResponse{
 			Action:      pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_ADOPTED,
@@ -738,22 +719,43 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 		}, nil
 	}
 
+	// Step C: Create a fresh GitHub issue (clean-slate body for Cycle >= 2).
+	var body string
+	if attempts.GetCycle() >= 2 {
+		var puzzleInput []byte
+		if len(attempts.GetRejectedAnswers()) > 0 {
+			var err error
+			puzzleInput, err = r.deps.Vault.GetPuzzleInput(ctx, y, d)
+			if err != nil {
+				return nil, err
+			}
+		}
+		maxWrong, maxRuntime := effectiveBudgets(r.cfg, attempts.GetCycle())
+		body = formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              y,
+			Day:               d,
+			Part:              p,
+			Cycle:             attempts.GetCycle(),
+			MaxWrongRetries:   maxWrong,
+			MaxRuntimeRetries: maxRuntime,
+			RejectedAnswers:   attempts.GetRejectedAnswers(),
+			Bounds:            attempts.GetBounds(),
+			PuzzleInput:       puzzleInput,
+			SolverLabel:       r.cfg.SolverLabel,
+		})
+	} else {
+		body = formatIssueBody(y, d, p, r.cfg.SolverLabel)
+	}
+
 	nowUnix := r.cfg.Now().Unix()
 	id, createErr := r.deps.GitHub.CreateIssue(ctx, github.CreateIssueRequest{
 		Title:     puzzle.FormatIssueTitle(y, d, p),
-		Body:      formatIssueBody(y, d, p, r.cfg.SolverLabel),
+		Body:      body,
 		Labels:    []string{r.cfg.SolverLabel},
 		Assignees: []string{r.cfg.Assignee},
 	})
 	if id <= 0 {
 		return nil, createErr
-	}
-
-	if hasAttemptHistory(attempts) && attempts.GetIssueId() != id {
-		attempts.IssueId = id
-		if err := r.saveAttemptsLocked(ctx, attempts); err != nil {
-			return nil, err
-		}
 	}
 
 	created := &pb.StoredActiveIssue{
@@ -763,8 +765,30 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 		Phase:         pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
 		UpdatedAtUnix: nowUnix,
 	}
+	if attempts.GetCycle() >= 2 {
+		created.LastTestedVersion = latestTestedBuildVersion(attempts)
+	}
 	if err := r.saveActiveIssueWithAttemptsLocked(ctx, created, attempts); err != nil {
 		return nil, err
+	}
+	if hasAttemptHistory(attempts) && attempts.GetIssueId() != id {
+		attempts.IssueId = id
+		if err := r.saveAttemptsLocked(ctx, attempts); err != nil {
+			if createErr != nil {
+				r.needsLabelRepair[id] = true
+			}
+			return nil, err
+		}
+	}
+	if attempts.GetCycle() >= 2 && priorIssueID > 0 && priorIssueID != id {
+		if err := r.deps.GitHub.CommentOnIssue(ctx, priorIssueID, formatCrossLinkComment(y, d, p, attempts.GetCycle(), id)); err != nil {
+			r.cfg.Logger.Warn("failed to post cross-link comment on closed prior issue",
+				"prior_issue_id", priorIssueID,
+				"new_issue_id", id,
+				"cycle", attempts.GetCycle(),
+				"err", err,
+			)
+		}
 	}
 	if createErr != nil {
 		r.needsLabelRepair[id] = true
@@ -959,11 +983,11 @@ func (r *Reconciler) reconcileActiveIssueLocked(ctx context.Context, active *pb.
 
 	if r.cfg.DryRunSubmit {
 		if active.GetLastDryRunVersion() != "" && active.GetLastDryRunVersion() == snap.BuildVersion {
-			return nil
+			return r.updateActivePhaseLocked(ctx, active, pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY)
 		}
 	} else {
 		if active.GetLastTestedVersion() != "" && active.GetLastTestedVersion() == snap.BuildVersion {
-			return nil
+			return r.updateActivePhaseLocked(ctx, active, pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_WAITING_FOR_DEPLOY)
 		}
 		rem, _, err := r.refreshCooldownLocked(ctx)
 		if err != nil {
@@ -1765,6 +1789,21 @@ func hasCapability(caps []*pb.PuzzleKey, target *pb.PuzzleKey) bool {
 		}
 	}
 	return false
+}
+
+func latestTestedBuildVersion(attempts *pb.StoredPuzzleAttempts) string {
+	records := attempts.GetAttempts()
+	for i := len(records) - 1; i >= 0; i-- {
+		if records[i] == nil {
+			continue
+		}
+		v := strings.TrimSpace(records[i].GetBuildVersion())
+		if v == "" || strings.EqualFold(v, "unknown") {
+			continue
+		}
+		return v
+	}
+	return ""
 }
 
 func cloneStoredActiveIssue(st *pb.StoredActiveIssue) *pb.StoredActiveIssue {

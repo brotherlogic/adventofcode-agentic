@@ -281,18 +281,6 @@ type stuckSummaryParams struct {
 	StuckLabel         string
 }
 
-type newCycleParams struct {
-	Year                int32
-	Day                 int32
-	Part                int32
-	Cycle               int32
-	MaxWrongRetries     int32
-	MaxRuntimeRetries   int32
-	RejectedAnswerCount int
-	Bounds              *pb.NumericBounds
-	SolverLabel         string
-}
-
 func formatFailureDiagnosticComment(p failureDiagnosticParams) string {
 	solverLabel := strings.TrimSpace(p.SolverLabel)
 	if solverLabel == "" {
@@ -378,23 +366,6 @@ func formatStuckSummaryComment(p stuckSummaryParams) string {
 
 	fmt.Fprintf(&b, "\n### Operator Recovery\nRun `aocctl unstick --year %d --day %d --part %d` to clear parked state and re-queue this puzzle for a new cycle.",
 		p.Year, p.Day, p.Part)
-	return b.String()
-}
-
-func formatNewCycleComment(p newCycleParams) string {
-	solverLabel := strings.TrimSpace(p.SolverLabel)
-	if solverLabel == "" {
-		solverLabel = DefaultSolverLabel
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "Reactivating **%d Day %d Part %d** for attempt cycle `%d`.\n", p.Year, p.Day, p.Part, max(p.Cycle, 1))
-	fmt.Fprintf(&b, "- Fresh retry budgets: wrong answers `0/%d`, runtime/timeout `0/%d`\n", p.MaxWrongRetries, p.MaxRuntimeRetries)
-	fmt.Fprintf(&b, "- Preserved rejected answers: `%d`\n", max(p.RejectedAnswerCount, 0))
-	if boundsSummary := formatBoundsSummary(p.Bounds); boundsSummary != "" {
-		fmt.Fprintf(&b, "- Inferred numeric bounds: `%s`\n", boundsSummary)
-	}
-	fmt.Fprintf(&b, "\nRe-applying `%s` so automated solving can resume.", solverLabel)
 	return b.String()
 }
 

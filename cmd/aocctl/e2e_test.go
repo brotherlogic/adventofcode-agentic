@@ -1361,7 +1361,7 @@ func TestE2E_M4FailureRetryParkUnstickAndReuse(t *testing.T) {
 		t.Fatalf("/metrics still contains unstuck series:\n%s", metricsBody)
 	}
 
-	// 7. Solving Issue #2 advances to next turn and reuses open Issue #1 for cycle 2.
+	// 7. Solving Issue #2 closes parked Issue #1 and opens fresh Cycle 2 Issue #3.
 	if err := ghFake.RemoveLabel(ctx, 2, reconciler.DefaultSolverLabel); err != nil {
 		t.Fatalf("RemoveLabel(#2) error = %v", err)
 	}
@@ -1389,38 +1389,53 @@ func TestE2E_M4FailureRetryParkUnstickAndReuse(t *testing.T) {
 		t.Fatalf("issue #2 state = %s, want closed", iss2After.State)
 	}
 
-	iss1Reused, err := ghFake.GetIssue(ctx, 1)
+	iss1ClosedPrior, err := ghFake.GetIssue(ctx, 1)
 	if err != nil {
-		t.Fatalf("GetIssue(1) after reuse error = %v", err)
+		t.Fatalf("GetIssue(1) after clean-slate cycle 2 error = %v", err)
 	}
-	if iss1Reused.State != github.IssueStateOpen {
-		t.Fatalf("reused issue #1 state = %s, want open", iss1Reused.State)
+	if iss1ClosedPrior.State != github.IssueStateClosed {
+		t.Fatalf("prior parked issue #1 state = %s, want closed", iss1ClosedPrior.State)
 	}
-	if !slices.Contains(iss1Reused.Labels, reconciler.DefaultSolverLabel) {
-		t.Fatalf("reused issue #1 missing %s: %v", reconciler.DefaultSolverLabel, iss1Reused.Labels)
+	if !slices.Contains(iss1ClosedPrior.Labels, reconciler.DefaultStuckLabel) || !slices.Contains(iss1ClosedPrior.Labels, "failure:duplicate_answer") {
+		t.Fatalf("prior issue #1 lost stuck/failure labels: %v", iss1ClosedPrior.Labels)
 	}
-	if slices.Contains(iss1Reused.Labels, reconciler.DefaultStuckLabel) || slices.Contains(iss1Reused.Labels, "failure:duplicate_answer") {
-		t.Fatalf("reused issue #1 still carries stuck/failure labels: %v", iss1Reused.Labels)
+	if len(iss1ClosedPrior.Comments) != 5 {
+		t.Fatalf("prior issue #1 comments = %d, want 5", len(iss1ClosedPrior.Comments))
 	}
-	if len(iss1Reused.Comments) != 4 {
-		t.Fatalf("reused issue #1 comments = %d, want 4", len(iss1Reused.Comments))
+	if !strings.Contains(iss1ClosedPrior.Comments[3].Body, "Cycle `2`") || !strings.Contains(iss1ClosedPrior.Comments[3].Body, "closing this prior cycle issue") {
+		t.Fatalf("prior issue #1 missing cycle transition comment:\n%s", iss1ClosedPrior.Comments[3].Body)
 	}
-	if !strings.Contains(iss1Reused.Comments[3].Body, "attempt cycle `2`") {
-		t.Fatalf("reused issue #1 new-cycle comment missing cycle 2:\n%s", iss1Reused.Comments[3].Body)
+	if !strings.Contains(iss1ClosedPrior.Comments[4].Body, "#3") {
+		t.Fatalf("prior issue #1 missing cross-link comment to #3:\n%s", iss1ClosedPrior.Comments[4].Body)
+	}
+
+	iss3Cycle2, err := ghFake.GetIssue(ctx, 3)
+	if err != nil {
+		t.Fatalf("GetIssue(3) after clean-slate cycle 2 error = %v", err)
+	}
+	if iss3Cycle2.State != github.IssueStateOpen || iss3Cycle2.Title != "Solve 2015 Day 1 Part 1" {
+		t.Fatalf("fresh issue #3 unexpected: state=%s title=%q", iss3Cycle2.State, iss3Cycle2.Title)
+	}
+	if !slices.Contains(iss3Cycle2.Labels, reconciler.DefaultSolverLabel) {
+		t.Fatalf("fresh issue #3 missing %s: %v", reconciler.DefaultSolverLabel, iss3Cycle2.Labels)
+	}
+	if !strings.Contains(iss3Cycle2.Body, "Clean-Slate Retry Cycle 2") ||
+		!strings.Contains(iss3Cycle2.Body, "wrong answers `0/8`, runtime/timeout `0/5`") {
+		t.Fatalf("fresh issue #3 missing clean-slate cycle 2 body:\n%s", iss3Cycle2.Body)
 	}
 
 	code, stdout, stderr = runCLIAtClock("--addr", ctrlAddr, "status")
 	if code != 0 {
-		t.Fatalf("status after issue reuse exit code = %d, stderr = %q", code, stderr)
+		t.Fatalf("status after clean-slate cycle 2 exit code = %d, stderr = %q", code, stderr)
 	}
-	if !strings.Contains(stdout, "Active Issue: #1 (2015 Day 1 Part 1, phase=coding, age=0s, wrong=0/8, runtime=0/5, cycle=2)") {
-		t.Fatalf("status after reuse missing cycle=2 active issue:\n%s", stdout)
+	if !strings.Contains(stdout, "Active Issue: #3 (2015 Day 1 Part 1, phase=coding, age=0s, wrong=0/8, runtime=0/5, cycle=2)") {
+		t.Fatalf("status after clean-slate cycle 2 missing cycle=2 active issue:\n%s", stdout)
 	}
 
-	// 8. Verified CORRECT solve closes Issue #1 and opens Issue #3 (2015 Day 1 Part 2).
+	// 8. Verified CORRECT solve closes Issue #3 and opens Issue #4 (2015 Day 1 Part 2).
 	advanceClock(time.Second)
-	if err := ghFake.RemoveLabel(ctx, 1, reconciler.DefaultSolverLabel); err != nil {
-		t.Fatalf("RemoveLabel(#1) before final solve error = %v", err)
+	if err := ghFake.RemoveLabel(ctx, 3, reconciler.DefaultSolverLabel); err != nil {
+		t.Fatalf("RemoveLabel(#3) before final solve error = %v", err)
 	}
 	tracker.Register("v1.0.5", []*pb.PuzzleKey{
 		{Year: 2015, Day: 1, Part: 1},
@@ -1438,25 +1453,25 @@ func TestE2E_M4FailureRetryParkUnstickAndReuse(t *testing.T) {
 	if got := day1SubmitPosts.Load(); got != 2 {
 		t.Fatalf("day 1 submit POSTs after verified solve = %d, want 2", got)
 	}
-	iss1Closed, err := ghFake.GetIssue(ctx, 1)
+	iss3Closed, err := ghFake.GetIssue(ctx, 3)
 	if err != nil {
-		t.Fatalf("GetIssue(1) after final solve error = %v", err)
+		t.Fatalf("GetIssue(3) after final solve error = %v", err)
 	}
-	if iss1Closed.State != github.IssueStateClosed {
-		t.Fatalf("issue #1 state after verified solve = %s, want closed", iss1Closed.State)
+	if iss3Closed.State != github.IssueStateClosed {
+		t.Fatalf("issue #3 state after verified solve = %s, want closed", iss3Closed.State)
 	}
-	if len(iss1Closed.Comments) != 5 || !strings.Contains(iss1Closed.Comments[4].Body, "v1.0.5") {
-		t.Fatalf("issue #1 missing final verified comment: %+v", iss1Closed.Comments)
+	if len(iss3Closed.Comments) != 1 || !strings.Contains(iss3Closed.Comments[0].Body, "v1.0.5") {
+		t.Fatalf("issue #3 missing final verified comment: %+v", iss3Closed.Comments)
 	}
 
 	openFinal, err := ghFake.ListOpenIssues(ctx)
 	if err != nil {
 		t.Fatalf("ListOpenIssues() after final solve error = %v", err)
 	}
-	if len(openFinal) != 1 || openFinal[0].Number != 3 || openFinal[0].Title != "Solve 2015 Day 1 Part 2" {
+	if len(openFinal) != 1 || openFinal[0].Number != 4 || openFinal[0].Title != "Solve 2015 Day 1 Part 2" {
 		t.Fatalf("unexpected open issues after final solve: %+v", openFinal)
 	}
 	if !slices.Contains(openFinal[0].Labels, reconciler.DefaultSolverLabel) {
-		t.Fatalf("issue #3 missing %s: %v", reconciler.DefaultSolverLabel, openFinal[0].Labels)
+		t.Fatalf("issue #4 missing %s: %v", reconciler.DefaultSolverLabel, openFinal[0].Labels)
 	}
 }
