@@ -30,13 +30,21 @@ jobs:
       - name: Compute and push release tag
         id: tag
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
 
-          existing="$(git tag --points-at HEAD 'v*')"
+          existing="$(git tag --points-at HEAD --list 'v*' --sort=-v:refname | head -n 1)"
           if [[ -n "$existing" ]]; then
-            echo "HEAD is already tagged ($(printf '%s' "$existing" | paste -sd, -)); skipping."
-            echo "new_tag=" >> "$GITHUB_OUTPUT"
+            if [[ "${EVENT_NAME:-}" == "workflow_dispatch" || "${RUN_ATTEMPT:-1}" -gt 1 ]]; then
+              echo "HEAD is already tagged ($existing); reusing tag for upload (event=${EVENT_NAME:-unknown}, attempt=${RUN_ATTEMPT:-1})."
+              echo "new_tag=$existing" >> "$GITHUB_OUTPUT"
+            else
+              echo "HEAD is already tagged ($existing); skipping."
+              echo "new_tag=" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
 

@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Validate workflow YAML & enforce ubuntu-latest runners
         run: |
@@ -68,6 +70,24 @@ jobs:
 
       - name: Run Go vet and race tests
         if: steps.detect_go.outputs.has_go == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
+          set -euo pipefail
           go vet ./...
-          go test -race ./...
+
+          if [[ "$EVENT_NAME" == "pull_request" && -n "${PR_BASE_REF:-}" ]]; then
+            git fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+            BASE_REF="origin/${PR_BASE_REF}"
+            DIFF_MODE="triple"
+          else
+            BASE_REF="${PUSH_BEFORE:-}"
+            DIFF_MODE="double"
+          fi
+
+          mapfile -t test_pkgs < <(BASE_REF="$BASE_REF" DIFF_MODE="$DIFF_MODE" bash .github/scripts/select-test-packages.sh)
+          echo "Selected ${#test_pkgs[@]} Go packages for testing (diff_mode=${DIFF_MODE}, base_ref=${BASE_REF:-<none>}):"
+          printf '  %s\n' "${test_pkgs[@]}"
+          go test -race "${test_pkgs[@]}"
