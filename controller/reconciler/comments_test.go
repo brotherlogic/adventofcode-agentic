@@ -377,3 +377,310 @@ func TestFormatOrphanCloseComments(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatCleanSlateIssueBody(t *testing.T) {
+	t.Run("cycle_header_budgets_labels_and_workflow", func(t *testing.T) {
+		gotDefault := formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              2026,
+			Day:               7,
+			Part:              2,
+			Cycle:             2,
+			MaxWrongRetries:   8,
+			MaxRuntimeRetries: 5,
+		})
+		for _, want := range []string{
+			"2026 Day 7 Part 2",
+			"Clean-Slate Retry Cycle 2",
+			"`0/8`",
+			"`0/5`",
+			"aocctl spec --year 2026 --day 7 --part 2",
+			"Refs #<N>",
+			"do **not** use",
+			"Closes #<N>",
+			"`" + DefaultSolverLabel + "`",
+			"strictly metadata-only",
+		} {
+			if !strings.Contains(gotDefault, want) {
+				t.Fatalf("default clean-slate body missing %q:\n%s", want, gotDefault)
+			}
+		}
+
+		gotWhitespace := formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              2026,
+			Day:               7,
+			Part:              1,
+			Cycle:             3,
+			MaxWrongRetries:   10,
+			MaxRuntimeRetries: 6,
+			SolverLabel:       "  \t\n ",
+		})
+		for _, want := range []string{
+			"Clean-Slate Retry Cycle 3",
+			"`0/10`",
+			"`0/6`",
+			"`" + DefaultSolverLabel + "`",
+		} {
+			if !strings.Contains(gotWhitespace, want) {
+				t.Fatalf("whitespace label clean-slate body missing %q:\n%s", want, gotWhitespace)
+			}
+		}
+
+		gotCustom := formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              2026,
+			Day:               7,
+			Part:              1,
+			Cycle:             1, // should clamp to 2
+			MaxWrongRetries:   8,
+			MaxRuntimeRetries: 5,
+			SolverLabel:       "  custom-clean-label  ",
+		})
+		for _, want := range []string{
+			"Clean-Slate Retry Cycle 2",
+			"`custom-clean-label`",
+		} {
+			if !strings.Contains(gotCustom, want) {
+				t.Fatalf("custom/clamped clean-slate body missing %q:\n%s", want, gotCustom)
+			}
+		}
+		if strings.Contains(gotCustom, DefaultSolverLabel) {
+			t.Fatalf("custom clean-slate body should not contain DefaultSolverLabel:\n%s", gotCustom)
+		}
+	})
+
+	t.Run("part1_vs_part2_instructions", func(t *testing.T) {
+		p1 := formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              2025,
+			Day:               4,
+			Part:              1,
+			Cycle:             2,
+			MaxWrongRetries:   8,
+			MaxRuntimeRetries: 5,
+		})
+		if !strings.Contains(p1, "Rewrite Part 1 from scratch") {
+			t.Fatalf("Part 1 body missing clean-slate rewrite instruction:\n%s", p1)
+		}
+		if strings.Contains(p1, "keep Part 1 intact and passing") {
+			t.Fatalf("Part 1 body unexpectedly contained Part 2 preservation instruction:\n%s", p1)
+		}
+
+		p2 := formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              2025,
+			Day:               4,
+			Part:              2,
+			Cycle:             2,
+			MaxWrongRetries:   8,
+			MaxRuntimeRetries: 5,
+		})
+		for _, want := range []string{
+			"Rewrite Part 2 from scratch",
+			"keep Part 1 intact and passing",
+		} {
+			if !strings.Contains(p2, want) {
+				t.Fatalf("Part 2 body missing %q:\n%s", want, p2)
+			}
+		}
+	})
+
+	t.Run("deterministic_sorting_of_rejected_answers", func(t *testing.T) {
+		rejected := map[string]string{
+			"100":   "too_high",
+			"20":    "too_low",
+			"-5":    "too_low",
+			"3":     "wrong",
+			"beta":  "wrong",
+			"alpha": "",
+			"15a":   "wrong",
+		}
+		expectedLines := []string{
+			"- `-5` (`too_low`)",
+			"- `3` (`wrong`)",
+			"- `20` (`too_low`)",
+			"- `100` (`too_high`)",
+			"- `15a` (`wrong`)",
+			"- `alpha`",
+			"- `beta` (`wrong`)",
+		}
+
+		var baseline string
+		for i := 0; i < 20; i++ {
+			got := formatCleanSlateIssueBody(cleanSlateIssueParams{
+				Year:              2026,
+				Day:               7,
+				Part:              2,
+				Cycle:             2,
+				MaxWrongRetries:   8,
+				MaxRuntimeRetries: 5,
+				RejectedAnswers:   rejected,
+			})
+			if i == 0 {
+				baseline = got
+			} else if got != baseline {
+				t.Fatalf("non-deterministic output on iteration %d:\nwant:\n%s\ngot:\n%s", i, baseline, got)
+			}
+
+			lastIdx := -1
+			for _, line := range expectedLines {
+				idx := strings.Index(got, line)
+				if idx < 0 {
+					t.Fatalf("missing expected rejected answer line %q:\n%s", line, got)
+				}
+				if idx <= lastIdx {
+					t.Fatalf("line %q appeared out of order (idx=%d <= lastIdx=%d):\n%s", line, idx, lastIdx, got)
+				}
+				lastIdx = idx
+			}
+			if strings.Contains(got, "`alpha` ()") {
+				t.Fatalf("empty hint should not render empty parentheses:\n%s", got)
+			}
+		}
+	})
+
+	t.Run("privacy_redaction", func(t *testing.T) {
+		puzzleInput := []byte("short\nsecret-puzzle-line-1\nsecret-puzzle-line-2\n")
+		fakeSession := "session=" + strings.Repeat("c", 64)
+		fakeHex := strings.Repeat("0123456789abcdef", 4)
+		fakeAuth := "Authorization: Bearer tok_secret_999"
+
+		got := formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              2026,
+			Day:               7,
+			Part:              2,
+			Cycle:             2,
+			MaxWrongRetries:   8,
+			MaxRuntimeRetries: 5,
+			PuzzleInput:       puzzleInput,
+			RejectedAnswers: map[string]string{
+				"ans1 secret-puzzle-line-1": "wrong",
+				"ans2 " + fakeSession:       "wrong",
+				"ans3 " + fakeAuth:          "too_high",
+				"ans4 " + fakeHex:           "too_low",
+			},
+		})
+
+		for _, forbidden := range []string{
+			"secret-puzzle-line-1",
+			"secret-puzzle-line-2",
+			fakeSession,
+			"tok_secret_999",
+			fakeHex,
+		} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("clean-slate issue body leaked %q:\n%s", forbidden, got)
+			}
+		}
+		for _, marker := range []string{"[redacted-input]", "[redacted]"} {
+			if !strings.Contains(got, marker) {
+				t.Fatalf("clean-slate issue body missing %q:\n%s", marker, got)
+			}
+		}
+	})
+
+	t.Run("bounds_present_conflicting_and_nil", func(t *testing.T) {
+		present := formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              2026,
+			Day:               7,
+			Part:              2,
+			Cycle:             2,
+			MaxWrongRetries:   8,
+			MaxRuntimeRetries: 5,
+			Bounds:            &pb.NumericBounds{HasLower: true, Lower: 1234, HasUpper: true, Upper: 5000},
+		})
+		for _, want := range []string{"Known Objective Constraints", "Inferred Numeric Bounds", "1234 < answer < 5000"} {
+			if !strings.Contains(present, want) {
+				t.Fatalf("present bounds body missing %q:\n%s", want, present)
+			}
+		}
+
+		conflicting := formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              2026,
+			Day:               7,
+			Part:              2,
+			Cycle:             2,
+			MaxWrongRetries:   8,
+			MaxRuntimeRetries: 5,
+			Bounds:            &pb.NumericBounds{HasLower: true, Lower: 500, HasUpper: true, Upper: 100},
+		})
+		if !strings.Contains(conflicting, "conflicting") {
+			t.Fatalf("conflicting bounds body missing conflicting description:\n%s", conflicting)
+		}
+
+		nilBounds := formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              2026,
+			Day:               7,
+			Part:              2,
+			Cycle:             2,
+			MaxWrongRetries:   8,
+			MaxRuntimeRetries: 5,
+			RejectedAnswers:   map[string]string{"42": "wrong"},
+		})
+		if strings.Contains(nilBounds, "Inferred Numeric Bounds") {
+			t.Fatalf("nil bounds should omit Inferred Numeric Bounds line:\n%s", nilBounds)
+		}
+	})
+
+	t.Run("empty_rejected_answers_and_nil_bounds", func(t *testing.T) {
+		got := formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              2026,
+			Day:               7,
+			Part:              2,
+			Cycle:             2,
+			MaxWrongRetries:   8,
+			MaxRuntimeRetries: 5,
+		})
+		for _, forbidden := range []string{
+			"Known Objective Constraints",
+			"Previously Rejected Answers",
+			"Inferred Numeric Bounds",
+		} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("empty constraints body should omit %q:\n%s", forbidden, got)
+			}
+		}
+	})
+}
+
+func TestFormatCycleTransitionComment(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		nextCycle int32
+		wantCycle string
+	}{
+		{name: "cycle_2", nextCycle: 2, wantCycle: "Cycle `2`"},
+		{name: "cycle_3", nextCycle: 3, wantCycle: "Cycle `3`"},
+		{name: "clamped_below_2", nextCycle: 1, wantCycle: "Cycle `2`"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatCycleTransitionComment(2026, 7, 2, tc.nextCycle)
+			for _, want := range []string{"2026 Day 7 Part 2", tc.wantCycle, "clean-slate"} {
+				if !strings.Contains(got, want) {
+					t.Fatalf("transition comment missing %q:\n%s", want, got)
+				}
+			}
+			lower := strings.ToLower(got)
+			for _, forbidden := range []string{"session=", "cookie", "authorization", "token", "puzzle input", "--- day"} {
+				if strings.Contains(lower, forbidden) {
+					t.Fatalf("transition comment leaked forbidden token %q:\n%s", forbidden, got)
+				}
+			}
+		})
+	}
+}
+
+func TestFormatCrossLinkComment(t *testing.T) {
+	got := formatCrossLinkComment(2026, 7, 2, 2, 1400)
+	for _, want := range []string{"2026 Day 7 Part 2", "Cycle `2`", "#1400", "Clean-slate"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("cross-link comment missing %q:\n%s", want, got)
+		}
+	}
+	clamped := formatCrossLinkComment(2026, 7, 2, 1, 1401)
+	if !strings.Contains(clamped, "Cycle `2`") || !strings.Contains(clamped, "#1401") {
+		t.Fatalf("clamped cross-link comment unexpected:\n%s", clamped)
+	}
+	lower := strings.ToLower(got)
+	for _, forbidden := range []string{"session=", "cookie", "authorization", "token", "puzzle input", "--- day"} {
+		if strings.Contains(lower, forbidden) {
+			t.Fatalf("cross-link comment leaked forbidden token %q:\n%s", forbidden, got)
+		}
+	}
+}
