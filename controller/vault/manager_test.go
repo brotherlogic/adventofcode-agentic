@@ -2296,3 +2296,161 @@ func TestManagerHasHydratedCalendarsConcurrentSafety(t *testing.T) {
 		t.Errorf("final HasHydratedCalendars() = false, want true")
 	}
 }
+
+func TestManagerSelectAutoRetryCandidateHydrationAndSelection(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	parked := now.Add(-2 * time.Hour).Unix()
+
+	// 1. Hydration failure propagates error.
+	errStore := newFaultStore()
+	errStore.setReadErr(errors.New("pstore unavailable"))
+	errMgr := NewManager(errStore, newHookAoCClient(), newFaultGitHub(), func() time.Time { return now })
+	if got, ok, err := errMgr.SelectAutoRetryCandidate(ctx, func(*pb.PuzzleKey) (int32, error) {
+		return 1, nil
+	}, 3, time.Hour); err == nil || ok || got != nil {
+		t.Fatalf("SelectAutoRetryCandidate on hydration error = (%v, %v, %v), want non-nil error", got, ok, err)
+	}
+
+	// 2. Pre-seeded store hydrates lazily on SelectAutoRetryCandidate, selects lowest-cycle candidate,
+	//    returns a defensive clone, and does NOT hold m.mu while calling cycleOf.
+	st := newFaultStore()
+	calBytes, err := proto.Marshal(&pb.StoredStarCalendar{
+		Year:           2015,
+		DayStars:       map[int32]int32{1: 0, 2: 1},
+		TotalStars:     1,
+		LastSyncedUnix: now.Unix(),
+	})
+	if err != nil {
+		t.Fatalf("proto.Marshal calendar: %v", err)
+	}
+	if err := st.Write(ctx, KeyCalendar(2015), calBytes); err != nil {
+		t.Fatalf("seed calendar: %v", err)
+	}
+
+	stuckBytes, err := proto.Marshal(&pb.StoredStuckMap{
+		Entries: map[string]*pb.StuckEntry{
+			puzzle.KeyString(2015, 1, 1): {
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+				IssueId:      101,
+				Reason:       "wrong_answer",
+				ParkedAtUnix: parked,
+			},
+			puzzle.KeyString(2015, 2, 2): {
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 2, Part: 2},
+				IssueId:      102,
+				Reason:       "timeout",
+				ParkedAtUnix: parked,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("proto.Marshal stuck: %v", err)
+	}
+	if err := st.Write(ctx, KeyStuck, stuckBytes); err != nil {
+		t.Fatalf("seed stuck map: %v", err)
+	}
+
+	mgr := NewManager(st, newHookAoCClient(), newFaultGitHub(), func() time.Time { return now })
+	parkedInsideCallback := false
+	got, ok, err := mgr.SelectAutoRetryCandidate(ctx, func(k *pb.PuzzleKey) (int32, error) {
+		// Verify m.mu is not held during cycleOf by calling a write-locking Manager method once.
+		if !parkedInsideCallback {
+			parkedInsideCallback = true
+			if parkErr := mgr.ParkPuzzle(ctx, &pb.StuckEntry{
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 3, Part: 1},
+				IssueId:      103,
+				Reason:       "runtime_error",
+				ParkedAtUnix: parked,
+			}); parkErr != nil {
+				return 0, fmt.Errorf("ParkPuzzle inside cycleOf: %w", parkErr)
+			}
+		}
+		if k.GetDay() == 1 {
+			return 2, nil
+		}
+		return 1, nil
+	}, 3, time.Hour)
+	if err != nil {
+		t.Fatalf("SelectAutoRetryCandidate: %v", err)
+	}
+	if !ok || got == nil || got.GetPuzzle().GetDay() != 2 || got.GetPuzzle().GetPart() != 2 {
+		t.Fatalf("SelectAutoRetryCandidate = (%v, %v), want 2015-2-2", got, ok)
+	}
+	if !mgr.HasHydratedCalendars() {
+		t.Fatalf("expected Manager to be hydrated after SelectAutoRetryCandidate")
+	}
+
+	// Mutating returned clone must not affect internal Manager state.
+	got.Reason = "mutated"
+	for _, e := range mgr.StuckEntries() {
+		if e.GetPuzzle().GetDay() == 2 && e.GetReason() != "timeout" {
+			t.Fatalf("mutating returned candidate altered internal stuck entry: %+v", e)
+		}
+	}
+}
+
+func TestManagerSelectAutoRetryCandidateConcurrentSafety(t *testing.T) {
+	ctx := context.Background()
+	now := est(t, 2024, 12, 10, 12, 0, 0)
+	parked := now.Add(-2 * time.Hour).Unix()
+	_, _, _, mgr := newConfiguredTestSetup(t, now)
+
+	if _, err := mgr.SetCookie(ctx, testValidToken); err != nil {
+		t.Fatalf("SetCookie: %v", err)
+	}
+	for day := int32(1); day <= 5; day++ {
+		if err := mgr.ParkPuzzle(ctx, &pb.StuckEntry{
+			Puzzle:       &pb.PuzzleKey{Year: 2015, Day: day, Part: 1},
+			IssueId:      int64(200 + day),
+			Reason:       "wrong_answer",
+			ParkedAtUnix: parked,
+		}); err != nil {
+			t.Fatalf("ParkPuzzle day %d: %v", day, err)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for g := range 6 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			day := int32((worker % 5) + 1)
+			for i := range 25 {
+				switch i % 4 {
+				case 0:
+					_ = mgr.ParkPuzzle(ctx, &pb.StuckEntry{
+						Puzzle:       &pb.PuzzleKey{Year: 2015, Day: day, Part: 1},
+						IssueId:      int64(300 + i),
+						Reason:       "timeout",
+						ParkedAtUnix: parked,
+					})
+				case 1:
+					_, _, _ = mgr.UnstickPuzzle(ctx, 2015, day, 1)
+				case 2:
+					_ = mgr.RecordSolvedStar(ctx, 2015, day+10, 1)
+				case 3:
+					_ = mgr.Hydrate(ctx)
+				}
+			}
+		}(g)
+	}
+
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 40 {
+				_, _, err := mgr.SelectAutoRetryCandidate(ctx, func(k *pb.PuzzleKey) (int32, error) {
+					return (k.GetDay() % 2) + 1, nil
+				}, 3, time.Hour)
+				if err != nil {
+					t.Errorf("SelectAutoRetryCandidate error: %v", err)
+				}
+				_ = mgr.Snapshot()
+				_ = mgr.StuckEntries()
+			}
+		}()
+	}
+	wg.Wait()
+}
