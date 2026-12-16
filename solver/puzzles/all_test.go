@@ -11784,3 +11784,31 @@ func TestAllRegisters2026Day11Part1(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "3545")
 	}
 }
+
+func TestAllRegisters2026Day11Part2(t *testing.T) {
+	fn, ok := registry.Default().Lookup(registry.Key{Year: 2026, Day: 11, Part: 2})
+	if !ok || fn == nil {
+		t.Fatalf("expected importing solver/puzzles to register (2026, 11, 2)")
+	}
+
+	sample := "acc = acc + 48 if acc < 460\n" +
+		"acc = 1538 - acc\n" +
+		"acc = 2109 - acc if acc > 1055\n" +
+		"acc = acc + 513\n" +
+		"acc = acc + -8 if acc > 1554\n" +
+		"acc = 3937 - acc\n" +
+		"acc = 4773 - acc if acc > 2385\n" +
+		"acc = acc + 1 if acc > 2380\n" +
+		"acc = 4765 - acc if acc < 2382\n" +
+		"acc = acc + -1 if acc < 2384\n" +
+		"acc = 4769 - acc if acc < 2385\n" +
+		"acc = acc + -359\n"
+
+	got, err := fn(context.Background(), sample)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "40" {
+		t.Fatalf("got %q, want %q", got, "40")
+	}
+}
