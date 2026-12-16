@@ -88,6 +88,42 @@ func TestParseConfigDefaults(t *testing.T) {
 	if cfg.maxRuntimeRetries != 3 {
 		t.Fatalf("maxRuntimeRetries = %d, want 3", cfg.maxRuntimeRetries)
 	}
+	if cfg.cycle2MaxWrongAnswerRetries != reconciler.DefaultCycle2MaxWrongAnswerRetries {
+		t.Fatalf("cycle2MaxWrongAnswerRetries = %d, want %d", cfg.cycle2MaxWrongAnswerRetries, reconciler.DefaultCycle2MaxWrongAnswerRetries)
+	}
+	if cfg.cycle2MaxWrongAnswerRetries != 8 {
+		t.Fatalf("cycle2MaxWrongAnswerRetries = %d, want 8", cfg.cycle2MaxWrongAnswerRetries)
+	}
+	if cfg.cycle2MaxRuntimeRetries != reconciler.DefaultCycle2MaxRuntimeRetries {
+		t.Fatalf("cycle2MaxRuntimeRetries = %d, want %d", cfg.cycle2MaxRuntimeRetries, reconciler.DefaultCycle2MaxRuntimeRetries)
+	}
+	if cfg.cycle2MaxRuntimeRetries != 5 {
+		t.Fatalf("cycle2MaxRuntimeRetries = %d, want 5", cfg.cycle2MaxRuntimeRetries)
+	}
+	if cfg.cycle3MaxWrongAnswerRetries != reconciler.DefaultCycle3MaxWrongAnswerRetries {
+		t.Fatalf("cycle3MaxWrongAnswerRetries = %d, want %d", cfg.cycle3MaxWrongAnswerRetries, reconciler.DefaultCycle3MaxWrongAnswerRetries)
+	}
+	if cfg.cycle3MaxWrongAnswerRetries != 10 {
+		t.Fatalf("cycle3MaxWrongAnswerRetries = %d, want 10", cfg.cycle3MaxWrongAnswerRetries)
+	}
+	if cfg.cycle3MaxRuntimeRetries != reconciler.DefaultCycle3MaxRuntimeRetries {
+		t.Fatalf("cycle3MaxRuntimeRetries = %d, want %d", cfg.cycle3MaxRuntimeRetries, reconciler.DefaultCycle3MaxRuntimeRetries)
+	}
+	if cfg.cycle3MaxRuntimeRetries != 6 {
+		t.Fatalf("cycle3MaxRuntimeRetries = %d, want 6", cfg.cycle3MaxRuntimeRetries)
+	}
+	if cfg.maxAutoCycles != reconciler.DefaultMaxAutoCycles {
+		t.Fatalf("maxAutoCycles = %d, want %d", cfg.maxAutoCycles, reconciler.DefaultMaxAutoCycles)
+	}
+	if cfg.maxAutoCycles != 3 {
+		t.Fatalf("maxAutoCycles = %d, want 3", cfg.maxAutoCycles)
+	}
+	if cfg.autoRetryCooldown != reconciler.DefaultAutoRetryCooldown {
+		t.Fatalf("autoRetryCooldown = %v, want %v", cfg.autoRetryCooldown, reconciler.DefaultAutoRetryCooldown)
+	}
+	if cfg.autoRetryCooldown != time.Hour {
+		t.Fatalf("autoRetryCooldown = %v, want 1h", cfg.autoRetryCooldown)
+	}
 	if cfg.solverLabel != reconciler.DefaultSolverLabel {
 		t.Fatalf("solverLabel = %q, want %q", cfg.solverLabel, reconciler.DefaultSolverLabel)
 	}
@@ -127,6 +163,12 @@ func TestParseConfigValidation(t *testing.T) {
 		"--reconcile-interval=5s",
 		"--max-wrong-answer-retries=7",
 		"--max-runtime-retries=4",
+		"--cycle2-max-wrong-answer-retries=9",
+		"--cycle2-max-runtime-retries=6",
+		"--cycle3-max-wrong-answer-retries=12",
+		"--cycle3-max-runtime-retries=7",
+		"--max-auto-cycles=4",
+		"--auto-retry-cooldown=30m",
 		"--solver-label=custom-solve",
 		"--orphan-sweep-interval=2m",
 		"--stale-issue-threshold=30m",
@@ -140,6 +182,9 @@ func TestParseConfigValidation(t *testing.T) {
 		cfg.githubRepo != "myrepo" || cfg.githubCaller != "mycaller" ||
 		cfg.dryRunSubmit || cfg.reconcileInterval != 5*time.Second ||
 		cfg.maxWrongAnswerRetries != 7 || cfg.maxRuntimeRetries != 4 ||
+		cfg.cycle2MaxWrongAnswerRetries != 9 || cfg.cycle2MaxRuntimeRetries != 6 ||
+		cfg.cycle3MaxWrongAnswerRetries != 12 || cfg.cycle3MaxRuntimeRetries != 7 ||
+		cfg.maxAutoCycles != 4 || cfg.autoRetryCooldown != 30*time.Minute ||
 		cfg.solverLabel != "custom-solve" ||
 		cfg.orphanSweepInterval != 2*time.Minute ||
 		cfg.staleIssueThreshold != 30*time.Minute ||
@@ -164,6 +209,14 @@ func TestParseConfigValidation(t *testing.T) {
 		t.Fatalf("orphanHoldLabels = %#v, want non-nil empty slice", blankHoldCfg.orphanHoldLabels)
 	}
 
+	disabledAutoCfg, err := parseConfig([]string{"--max-auto-cycles=1"})
+	if err != nil {
+		t.Fatalf("parseConfig(--max-auto-cycles=1) error = %v", err)
+	}
+	if disabledAutoCfg.maxAutoCycles != 1 {
+		t.Fatalf("maxAutoCycles = %d, want 1", disabledAutoCfg.maxAutoCycles)
+	}
+
 	badArgs := [][]string{
 		{"--web-addr="},
 		{"--web-addr=   "},
@@ -180,6 +233,18 @@ func TestParseConfigValidation(t *testing.T) {
 		{"--max-wrong-answer-retries=-1"},
 		{"--max-runtime-retries=0"},
 		{"--max-runtime-retries=-2"},
+		{"--cycle2-max-wrong-answer-retries=0"},
+		{"--cycle2-max-wrong-answer-retries=-1"},
+		{"--cycle2-max-runtime-retries=0"},
+		{"--cycle2-max-runtime-retries=-1"},
+		{"--cycle3-max-wrong-answer-retries=0"},
+		{"--cycle3-max-wrong-answer-retries=-1"},
+		{"--cycle3-max-runtime-retries=0"},
+		{"--cycle3-max-runtime-retries=-1"},
+		{"--max-auto-cycles=0"},
+		{"--max-auto-cycles=-1"},
+		{"--auto-retry-cooldown=0s"},
+		{"--auto-retry-cooldown=-1m"},
 		{"--solver-label="},
 		{"--solver-label=   "},
 		{"--orphan-sweep-interval=0s"},
@@ -736,6 +801,133 @@ func TestRunWithDeps_PassesRetryBudgetsToReconciler(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for graceful shutdown")
+	}
+}
+
+func TestRunWithDeps_PassesSteppedRetryBudgetsToReconciler(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		cycle            int32
+		wantWrongRetries int32
+		wantRuntime      int32
+	}{
+		{
+			name:             "cycle_2",
+			cycle:            2,
+			wantWrongRetries: 11,
+			wantRuntime:      7,
+		},
+		{
+			name:             "cycle_3",
+			cycle:            3,
+			wantWrongRetries: 14,
+			wantRuntime:      9,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseConfig([]string{
+				"--grpc-addr=127.0.0.1:0",
+				"--metrics-addr=127.0.0.1:0",
+				"--web-addr=127.0.0.1:0",
+				"--solver-addr=127.0.0.1:1",
+				"--reconcile-interval=1h",
+				"--cycle2-max-wrong-answer-retries=11",
+				"--cycle2-max-runtime-retries=7",
+				"--cycle3-max-wrong-answer-retries=14",
+				"--cycle3-max-runtime-retries=9",
+				"--max-auto-cycles=2",
+				"--auto-retry-cooldown=2h",
+			})
+			if err != nil {
+				t.Fatalf("parseConfig() error = %v", err)
+			}
+
+			st := store.NewMemoryStore()
+			activeBytes, err := proto.Marshal(&pb.StoredActiveIssue{
+				IssueId:      42,
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+				Phase:        pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+				OpenedAtUnix: time.Now().Unix(),
+			})
+			if err != nil {
+				t.Fatalf("proto.Marshal(active) error = %v", err)
+			}
+			if err := st.Write(context.Background(), vault.KeyActiveIssue, activeBytes); err != nil {
+				t.Fatalf("st.Write(active) error = %v", err)
+			}
+			attemptsBytes, err := proto.Marshal(&pb.StoredPuzzleAttempts{
+				Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+				Cycle:  tc.cycle,
+			})
+			if err != nil {
+				t.Fatalf("proto.Marshal(attempts) error = %v", err)
+			}
+			if err := st.Write(context.Background(), vault.KeyAttempts(2015, 1, 1), attemptsBytes); err != nil {
+				t.Fatalf("st.Write(attempts) error = %v", err)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			type addrs struct {
+				grpc    string
+				metrics string
+				web     string
+			}
+			readyCh := make(chan addrs, 1)
+			errCh := make(chan error, 1)
+
+			go func() {
+				errCh <- runWithDeps(ctx, cfg, runDeps{
+					store:          st,
+					gh:             github.NewFakeClient(),
+					hydrateTimeout: time.Second,
+				}, func(grpcAddr, metricsAddr, webAddr string) {
+					readyCh <- addrs{grpc: grpcAddr, metrics: metricsAddr, web: webAddr}
+				})
+			}()
+
+			var bound addrs
+			select {
+			case bound = <-readyCh:
+			case runErr := <-errCh:
+				t.Fatalf("runWithDeps() exited prematurely: %v", runErr)
+			case <-time.After(5 * time.Second):
+				t.Fatalf("timed out waiting for controller startup")
+			}
+
+			conn, err := grpc.NewClient(bound.grpc, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				t.Fatalf("grpc.NewClient() error = %v", err)
+			}
+			client := pb.NewControllerServiceClient(conn)
+			callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer callCancel()
+
+			resp, err := client.GetStatus(callCtx, &pb.GetStatusRequest{})
+			_ = conn.Close()
+			if err != nil {
+				t.Fatalf("GetStatus() error = %v", err)
+			}
+			ai := resp.GetActiveIssue()
+			if !ai.GetHasActive() ||
+				ai.GetAttemptCycle() != tc.cycle ||
+				ai.GetMaxWrongAnswerRetries() != tc.wantWrongRetries ||
+				ai.GetMaxRuntimeRetries() != tc.wantRuntime {
+				t.Fatalf("ActiveIssue = %+v, want HasActive=true AttemptCycle=%d MaxWrongAnswerRetries=%d MaxRuntimeRetries=%d",
+					ai, tc.cycle, tc.wantWrongRetries, tc.wantRuntime)
+			}
+
+			cancel()
+			select {
+			case runErr := <-errCh:
+				if runErr != nil {
+					t.Fatalf("runWithDeps() returned error on shutdown: %v", runErr)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("timed out waiting for graceful shutdown")
+			}
+		})
 	}
 }
 

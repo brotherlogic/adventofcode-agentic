@@ -35,27 +35,33 @@ import (
 const defaultHydrationTimeout = 5 * time.Second
 
 type config struct {
-	grpcAddr           string
-	metricsAddr        string
-	webAddr            string
-	solverAddr         string
-	stalenessThreshold time.Duration
-	solveTimeout       time.Duration
-	maxMsgBytes        int
-	aocBaseURL         string
-	aocContact         string
-	aocMinInterval     time.Duration
-	githubOwner        string
-	githubRepo         string
-	githubCaller       string
-	dryRunSubmit          bool
-	reconcileInterval     time.Duration
-	maxWrongAnswerRetries int
-	maxRuntimeRetries     int
-	solverLabel           string
-	orphanSweepInterval   time.Duration
-	staleIssueThreshold   time.Duration
-	orphanHoldLabels      []string
+	grpcAddr                    string
+	metricsAddr                 string
+	webAddr                     string
+	solverAddr                  string
+	stalenessThreshold          time.Duration
+	solveTimeout                time.Duration
+	maxMsgBytes                 int
+	aocBaseURL                  string
+	aocContact                  string
+	aocMinInterval              time.Duration
+	githubOwner                 string
+	githubRepo                  string
+	githubCaller                string
+	dryRunSubmit                bool
+	reconcileInterval           time.Duration
+	maxWrongAnswerRetries       int
+	maxRuntimeRetries           int
+	cycle2MaxWrongAnswerRetries int
+	cycle2MaxRuntimeRetries     int
+	cycle3MaxWrongAnswerRetries int
+	cycle3MaxRuntimeRetries     int
+	maxAutoCycles               int
+	autoRetryCooldown           time.Duration
+	solverLabel                 string
+	orphanSweepInterval         time.Duration
+	staleIssueThreshold         time.Duration
+	orphanHoldLabels            []string
 }
 
 func parseConfig(args []string) (config, error) {
@@ -78,6 +84,12 @@ func parseConfig(args []string) (config, error) {
 	fs.DurationVar(&cfg.reconcileInterval, "reconcile-interval", reconciler.DefaultReconcileInterval, "Interval between periodic puzzle reconciliation ticks")
 	fs.IntVar(&cfg.maxWrongAnswerRetries, "max-wrong-answer-retries", reconciler.DefaultMaxWrongAnswerRetries, "Maximum wrong-answer retries before parking a puzzle as stuck")
 	fs.IntVar(&cfg.maxRuntimeRetries, "max-runtime-retries", reconciler.DefaultMaxRuntimeRetries, "Maximum runtime/timeout retries before parking a puzzle as stuck")
+	fs.IntVar(&cfg.cycle2MaxWrongAnswerRetries, "cycle2-max-wrong-answer-retries", reconciler.DefaultCycle2MaxWrongAnswerRetries, "Maximum wrong-answer retries for attempt cycle 2 before parking a puzzle as stuck")
+	fs.IntVar(&cfg.cycle2MaxRuntimeRetries, "cycle2-max-runtime-retries", reconciler.DefaultCycle2MaxRuntimeRetries, "Maximum runtime/timeout retries for attempt cycle 2 before parking a puzzle as stuck")
+	fs.IntVar(&cfg.cycle3MaxWrongAnswerRetries, "cycle3-max-wrong-answer-retries", reconciler.DefaultCycle3MaxWrongAnswerRetries, "Maximum wrong-answer retries for attempt cycle 3 and above before parking a puzzle as stuck")
+	fs.IntVar(&cfg.cycle3MaxRuntimeRetries, "cycle3-max-runtime-retries", reconciler.DefaultCycle3MaxRuntimeRetries, "Maximum runtime/timeout retries for attempt cycle 3 and above before parking a puzzle as stuck")
+	fs.IntVar(&cfg.maxAutoCycles, "max-auto-cycles", reconciler.DefaultMaxAutoCycles, "Maximum attempt cycle automatically triggered for parked puzzles (1 disables auto-retries)")
+	fs.DurationVar(&cfg.autoRetryCooldown, "auto-retry-cooldown", reconciler.DefaultAutoRetryCooldown, "Minimum duration a puzzle must remain parked before automatic clean-slate retry")
 	fs.StringVar(&cfg.solverLabel, "solver-label", reconciler.DefaultSolverLabel, "GitHub label used for solver baton-pass")
 	fs.DurationVar(&cfg.orphanSweepInterval, "orphan-sweep-interval", reconciler.DefaultOrphanSweepInterval, "Interval between periodic orphan puzzle issue audit sweeps")
 	fs.DurationVar(&cfg.staleIssueThreshold, "stale-issue-threshold", reconciler.DefaultStaleIssueThreshold, "Elapsed duration in waiting_for_deploy before flagging an active issue as stalled")
@@ -134,6 +146,24 @@ func parseConfig(args []string) (config, error) {
 	}
 	if cfg.maxRuntimeRetries <= 0 {
 		return config{}, errors.New("--max-runtime-retries must be positive")
+	}
+	if cfg.cycle2MaxWrongAnswerRetries <= 0 {
+		return config{}, errors.New("--cycle2-max-wrong-answer-retries must be positive")
+	}
+	if cfg.cycle2MaxRuntimeRetries <= 0 {
+		return config{}, errors.New("--cycle2-max-runtime-retries must be positive")
+	}
+	if cfg.cycle3MaxWrongAnswerRetries <= 0 {
+		return config{}, errors.New("--cycle3-max-wrong-answer-retries must be positive")
+	}
+	if cfg.cycle3MaxRuntimeRetries <= 0 {
+		return config{}, errors.New("--cycle3-max-runtime-retries must be positive")
+	}
+	if cfg.maxAutoCycles < 1 {
+		return config{}, errors.New("--max-auto-cycles must be at least 1")
+	}
+	if cfg.autoRetryCooldown <= 0 {
+		return config{}, errors.New("--auto-retry-cooldown must be positive")
 	}
 	if strings.TrimSpace(cfg.solverLabel) == "" {
 		return config{}, errors.New("--solver-label must not be empty")
@@ -210,16 +240,22 @@ func runWithDeps(ctx context.Context, cfg config, deps runDeps, onReady func(grp
 		Tracker:  tracker,
 		Solver:   solverClient,
 	}, reconciler.Config{
-		DryRunSubmit:          cfg.dryRunSubmit,
-		ReconcileInterval:     cfg.reconcileInterval,
-		SolveTimeout:          cfg.solveTimeout,
-		SolverLabel:           cfg.solverLabel,
-		MaxWrongAnswerRetries: cfg.maxWrongAnswerRetries,
-		MaxRuntimeRetries:     cfg.maxRuntimeRetries,
-		OrphanSweepInterval:   cfg.orphanSweepInterval,
-		StaleIssueThreshold:   cfg.staleIssueThreshold,
-		HoldLabels:            cfg.orphanHoldLabels,
-		Recorder:              recorder,
+		DryRunSubmit:                cfg.dryRunSubmit,
+		ReconcileInterval:           cfg.reconcileInterval,
+		SolveTimeout:                cfg.solveTimeout,
+		SolverLabel:                 cfg.solverLabel,
+		MaxWrongAnswerRetries:       cfg.maxWrongAnswerRetries,
+		MaxRuntimeRetries:           cfg.maxRuntimeRetries,
+		MaxAutoCycles:               cfg.maxAutoCycles,
+		AutoRetryCooldown:           cfg.autoRetryCooldown,
+		Cycle2MaxWrongAnswerRetries: cfg.cycle2MaxWrongAnswerRetries,
+		Cycle2MaxRuntimeRetries:     cfg.cycle2MaxRuntimeRetries,
+		Cycle3MaxWrongAnswerRetries: cfg.cycle3MaxWrongAnswerRetries,
+		Cycle3MaxRuntimeRetries:     cfg.cycle3MaxRuntimeRetries,
+		OrphanSweepInterval:         cfg.orphanSweepInterval,
+		StaleIssueThreshold:         cfg.staleIssueThreshold,
+		HoldLabels:                  cfg.orphanHoldLabels,
+		Recorder:                    recorder,
 	})
 
 	hydrateCtx, hydrateCancel := context.WithTimeout(ctx, hydrateTimeout)
