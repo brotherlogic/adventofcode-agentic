@@ -57,6 +57,7 @@ func TestReleaseWorkflowContracts(t *testing.T) {
 		"tags:",
 		"'v*'",
 		"workflow_call:",
+		"workflow_dispatch:",
 		"inputs:",
 		"tag:",
 		"required: true",
@@ -206,6 +207,11 @@ func setupTagTestRepo(t *testing.T, existingTags []string, tagOnHead []string, c
 
 func runTagScript(t *testing.T, workDir, script string) (string, string) {
 	t.Helper()
+	return runTagScriptWithEnv(t, workDir, script, nil)
+}
+
+func runTagScriptWithEnv(t *testing.T, workDir, script string, extraEnv []string) (string, string) {
+	t.Helper()
 	outFile := filepath.Join(t.TempDir(), "github_output")
 	if err := os.WriteFile(outFile, nil, 0o644); err != nil {
 		t.Fatalf("create GITHUB_OUTPUT file: %v", err)
@@ -213,7 +219,7 @@ func runTagScript(t *testing.T, workDir, script string) (string, string) {
 
 	cmd := exec.Command("bash", "-c", script)
 	cmd.Dir = workDir
-	cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+outFile)
+	cmd.Env = append(append(os.Environ(), "GITHUB_OUTPUT="+outFile), extraEnv...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("tag script failed: %v\noutput:\n%s", err, string(out))
@@ -322,6 +328,32 @@ func TestTagWorkflowShellScript(t *testing.T) {
 		originTags := strings.Fields(runGit(t, originDir, "tag", "--list"))
 		if len(originTags) != 2 {
 			t.Fatalf("origin tags = %v, want 2 tags", originTags)
+		}
+	})
+
+	t.Run("reuses_existing_tag_on_rerun", func(t *testing.T) {
+		workDir, originDir := setupTagTestRepo(t, nil, []string{"v0.230.0", "v0.231.0"}, true)
+		_, newTag := runTagScriptWithEnv(t, workDir, script, []string{"EVENT_NAME=push", "RUN_ATTEMPT=2"})
+		if newTag != "v0.231.0" {
+			t.Fatalf("got new_tag=%q, want v0.231.0", newTag)
+		}
+
+		originTags := strings.Fields(runGit(t, originDir, "tag", "--list"))
+		if len(originTags) != 2 {
+			t.Fatalf("origin tags = %v, want 2 tags (no new tag created)", originTags)
+		}
+	})
+
+	t.Run("reuses_existing_tag_on_workflow_dispatch", func(t *testing.T) {
+		workDir, originDir := setupTagTestRepo(t, nil, []string{"v0.231.0"}, true)
+		_, newTag := runTagScriptWithEnv(t, workDir, script, []string{"EVENT_NAME=workflow_dispatch", "RUN_ATTEMPT=1"})
+		if newTag != "v0.231.0" {
+			t.Fatalf("got new_tag=%q, want v0.231.0", newTag)
+		}
+
+		originTags := strings.Fields(runGit(t, originDir, "tag", "--list"))
+		if len(originTags) != 1 {
+			t.Fatalf("origin tags = %v, want 1 tag (no new tag created)", originTags)
 		}
 	})
 }
