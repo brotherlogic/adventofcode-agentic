@@ -233,7 +233,8 @@ time {
   color: var(--text-muted);
 }
 
-.badge-warn {
+.badge-warn,
+.badge-cycle {
   border-color: var(--tier-medium);
   color: var(--tier-medium);
 }
