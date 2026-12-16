@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -23,6 +25,119 @@ var (
 	authHeaderPattern = regexp.MustCompile(`(?i)(cookie|authorization|token|secret)\s*[:=]\s*(?:(?:bearer|basic)\s+)?\S+`)
 	longHexPattern    = regexp.MustCompile(`[0-9a-fA-F]{64,}`)
 )
+
+type cleanSlateIssueParams struct {
+	Year              int32
+	Day               int32
+	Part              int32
+	Cycle             int32
+	MaxWrongRetries   int32
+	MaxRuntimeRetries int32
+	RejectedAnswers   map[string]string
+	Bounds            *pb.NumericBounds
+	PuzzleInput       []byte
+	SolverLabel       string
+}
+
+func formatCleanSlateIssueBody(p cleanSlateIssueParams) string {
+	label := strings.TrimSpace(p.SolverLabel)
+	if label == "" {
+		label = DefaultSolverLabel
+	}
+	cycle := max(p.Cycle, 2)
+	maxWrong := max(p.MaxWrongRetries, 0)
+	maxRuntime := max(p.MaxRuntimeRetries, 0)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Solve Advent of Code **%d Day %d Part %d** — **Clean-Slate Retry Cycle %d**.\n\n", p.Year, p.Day, p.Part, cycle)
+	fmt.Fprintf(&b, "- **Fresh Retry Budgets:** wrong answers `0/%d`, runtime/timeout `0/%d`.\n", maxWrong, maxRuntime)
+	fmt.Fprintf(&b, "- **Puzzle Spec:** `aocctl spec --year %d --day %d --part %d` — re-read the full puzzle specification from scratch and question any prior interpretations.\n", p.Year, p.Day, p.Part)
+	if p.Part == 2 {
+		fmt.Fprintf(&b, "- **Clean-Slate Requirement:** Rewrite Part %d from scratch rather than incrementally patching the existing implementation on `main` — **keep Part 1 intact and passing**.\n", p.Part)
+	} else {
+		fmt.Fprintf(&b, "- **Clean-Slate Requirement:** Rewrite Part %d from scratch rather than incrementally patching the existing implementation on `main`.\n", p.Part)
+	}
+	fmt.Fprintf(&b, "- **Workflow:** Implement the clean-slate solver for (%d, %d, %d), open a PR referencing this issue with `Refs #<N>` (do **not** use `Closes #<N>`), merge the PR, and remove the `%s` label once ready so the Controller can verify and close this issue upon AoC acceptance.\n", p.Year, p.Day, p.Part, label)
+	b.WriteString("- **Privacy Notice:** This issue is strictly metadata-only; never paste puzzle prose, real puzzle input, or session cookies into issues or comments.")
+
+	boundsSummary := formatBoundsSummary(p.Bounds)
+	rejectedLines := formatRejectedAnswerLines(p.RejectedAnswers, p.PuzzleInput)
+	if boundsSummary != "" || len(rejectedLines) > 0 {
+		b.WriteString("\n\n### Known Objective Constraints")
+		if boundsSummary != "" {
+			fmt.Fprintf(&b, "\n- **Inferred Numeric Bounds:** `%s`", boundsSummary)
+		}
+		if len(rejectedLines) > 0 {
+			b.WriteString("\n\n#### Previously Rejected Answers")
+			for _, line := range rejectedLines {
+				b.WriteByte('\n')
+				b.WriteString(line)
+			}
+		}
+	}
+	return b.String()
+}
+
+func compareRejectedAnswerKeys(a, b string) int {
+	ia, errA := strconv.ParseInt(strings.TrimSpace(a), 10, 64)
+	ib, errB := strconv.ParseInt(strings.TrimSpace(b), 10, 64)
+	switch {
+	case errA == nil && errB == nil:
+		if ia < ib {
+			return -1
+		}
+		if ia > ib {
+			return 1
+		}
+		return strings.Compare(a, b)
+	case errA == nil:
+		return -1
+	case errB == nil:
+		return 1
+	default:
+		return strings.Compare(a, b)
+	}
+}
+
+func formatRejectedAnswerLines(rejected map[string]string, puzzleInput []byte) []string {
+	if len(rejected) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(rejected))
+	for k := range rejected {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, compareRejectedAnswerKeys)
+
+	lines := make([]string, 0, len(keys))
+	for _, ans := range keys {
+		sanitizedAns := sanitizeAnswerText(ans, puzzleInput)
+		if sanitizedAns == "" {
+			continue
+		}
+		hint := stripControlAndCollapse(rejected[ans])
+		if hint != "" {
+			lines = append(lines, fmt.Sprintf("- `%s` (`%s`)", sanitizedAns, hint))
+		} else {
+			lines = append(lines, fmt.Sprintf("- `%s`", sanitizedAns))
+		}
+	}
+	return lines
+}
+
+func formatCycleTransitionComment(year, day, part, nextCycle int32) string {
+	return fmt.Sprintf(
+		"Advancing **%d Day %d Part %d** to clean-slate retry Cycle `%d`; closing this prior cycle issue before opening a fresh issue.",
+		year, day, part, max(nextCycle, 2),
+	)
+}
+
+func formatCrossLinkComment(year, day, part, cycle int32, newIssueID int64) string {
+	return fmt.Sprintf(
+		"Clean-slate retry Cycle `%d` for **%d Day %d Part %d** is now tracked in #%d.",
+		max(cycle, 2), year, day, part, newIssueID,
+	)
+}
 
 func formatIssueBody(year, day, part int32, solverLabel string) string {
 	label := strings.TrimSpace(solverLabel)
