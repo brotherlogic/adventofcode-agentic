@@ -41,6 +41,18 @@ const (
 	DefaultMaxWrongAnswerRetries = 5
 	// DefaultMaxRuntimeRetries is the default runtime/timeout retry budget per attempt cycle.
 	DefaultMaxRuntimeRetries = 3
+	// DefaultMaxAutoCycles is the default maximum attempt cycle automatically triggered for parked puzzles.
+	DefaultMaxAutoCycles = 3
+	// DefaultAutoRetryCooldown is the default minimum time a puzzle must remain parked before automatic retry.
+	DefaultAutoRetryCooldown = time.Hour
+	// DefaultCycle2MaxWrongAnswerRetries is the default wrong-answer retry budget for attempt cycle 2.
+	DefaultCycle2MaxWrongAnswerRetries = 8
+	// DefaultCycle2MaxRuntimeRetries is the default runtime/timeout retry budget for attempt cycle 2.
+	DefaultCycle2MaxRuntimeRetries = 5
+	// DefaultCycle3MaxWrongAnswerRetries is the default wrong-answer retry budget for attempt cycle 3 and above.
+	DefaultCycle3MaxWrongAnswerRetries = 10
+	// DefaultCycle3MaxRuntimeRetries is the default runtime/timeout retry budget for attempt cycle 3 and above.
+	DefaultCycle3MaxRuntimeRetries = 6
 	// DefaultOrphanSweepInterval is the default periodic orphan issue audit sweep interval.
 	DefaultOrphanSweepInterval = 5 * time.Minute
 	// DefaultStaleIssueThreshold is the default elapsed time in WAITING_FOR_DEPLOY before flagging a stall.
@@ -84,8 +96,14 @@ type Config struct {
 	Assignee              string
 	SolverLabel           string
 	StuckLabel            string
-	MaxWrongAnswerRetries int
-	MaxRuntimeRetries     int
+	MaxWrongAnswerRetries       int
+	MaxRuntimeRetries           int
+	MaxAutoCycles               int
+	AutoRetryCooldown           time.Duration
+	Cycle2MaxWrongAnswerRetries int
+	Cycle2MaxRuntimeRetries     int
+	Cycle3MaxWrongAnswerRetries int
+	Cycle3MaxRuntimeRetries     int
 	OrphanSweepInterval   time.Duration
 	StaleIssueThreshold   time.Duration
 	OrphanCloseCooldown   time.Duration
@@ -167,6 +185,24 @@ func New(deps Deps, cfg Config) *Reconciler {
 	}
 	if cfg.MaxRuntimeRetries <= 0 {
 		cfg.MaxRuntimeRetries = DefaultMaxRuntimeRetries
+	}
+	if cfg.MaxAutoCycles <= 0 {
+		cfg.MaxAutoCycles = DefaultMaxAutoCycles
+	}
+	if cfg.AutoRetryCooldown <= 0 {
+		cfg.AutoRetryCooldown = DefaultAutoRetryCooldown
+	}
+	if cfg.Cycle2MaxWrongAnswerRetries <= 0 {
+		cfg.Cycle2MaxWrongAnswerRetries = DefaultCycle2MaxWrongAnswerRetries
+	}
+	if cfg.Cycle2MaxRuntimeRetries <= 0 {
+		cfg.Cycle2MaxRuntimeRetries = DefaultCycle2MaxRuntimeRetries
+	}
+	if cfg.Cycle3MaxWrongAnswerRetries <= 0 {
+		cfg.Cycle3MaxWrongAnswerRetries = DefaultCycle3MaxWrongAnswerRetries
+	}
+	if cfg.Cycle3MaxRuntimeRetries <= 0 {
+		cfg.Cycle3MaxRuntimeRetries = DefaultCycle3MaxRuntimeRetries
 	}
 	if cfg.OrphanSweepInterval <= 0 {
 		cfg.OrphanSweepInterval = DefaultOrphanSweepInterval
@@ -620,13 +656,14 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 					return nil, err
 				}
 			}
+			maxWrong, maxRuntime := effectiveBudgets(r.cfg, attempts.GetCycle())
 			comment := formatNewCycleComment(newCycleParams{
 				Year:                y,
 				Day:                 d,
 				Part:                p,
 				Cycle:               attempts.GetCycle(),
-				MaxWrongRetries:     int32(r.cfg.MaxWrongAnswerRetries),
-				MaxRuntimeRetries:   int32(r.cfg.MaxRuntimeRetries),
+				MaxWrongRetries:     maxWrong,
+				MaxRuntimeRetries:   maxRuntime,
 				RejectedAnswerCount: len(attempts.GetRejectedAnswers()),
 				Bounds:              attempts.GetBounds(),
 				SolverLabel:         r.cfg.SolverLabel,
@@ -1227,9 +1264,10 @@ func (r *Reconciler) recordFailureAndActLocked(ctx context.Context, active *pb.S
 		}
 	}
 
+	maxWrong, maxRuntime := effectiveBudgets(r.cfg, attempts.GetCycle())
 	pendingAction := pb.PendingIssueAction_PENDING_ISSUE_ACTION_PARK
-	if attempts.GetWrongAnswerRetries() < int32(r.cfg.MaxWrongAnswerRetries) &&
-		attempts.GetRuntimeRetries() < int32(r.cfg.MaxRuntimeRetries) {
+	if attempts.GetWrongAnswerRetries() < maxWrong &&
+		attempts.GetRuntimeRetries() < maxRuntime {
 		pendingAction = pb.PendingIssueAction_PENDING_ISSUE_ACTION_RETRY
 	}
 
@@ -1260,6 +1298,7 @@ func (r *Reconciler) completePendingActionLocked(ctx context.Context, active *pb
 	}
 
 	priorHint := priorHintForPending(attempts, active)
+	maxWrong, maxRuntime := effectiveBudgets(r.cfg, attempts.GetCycle())
 
 	switch active.GetPendingAction() {
 	case pb.PendingIssueAction_PENDING_ISSUE_ACTION_RETRY:
@@ -1276,9 +1315,9 @@ func (r *Reconciler) completePendingActionLocked(ctx context.Context, active *pb
 				DurationMs:         active.GetPendingDurationMs(),
 				Cooldown:           time.Duration(active.GetPendingCooldownSeconds()) * time.Second,
 				WrongAnswerRetries: attempts.GetWrongAnswerRetries(),
-				MaxWrongRetries:    int32(r.cfg.MaxWrongAnswerRetries),
+				MaxWrongRetries:    maxWrong,
 				RuntimeRetries:     attempts.GetRuntimeRetries(),
-				MaxRuntimeRetries:  int32(r.cfg.MaxRuntimeRetries),
+				MaxRuntimeRetries:  maxRuntime,
 				Cycle:              attempts.GetCycle(),
 				Answer:             active.GetPendingAnswer(),
 				PriorHint:          priorHint,
@@ -1319,9 +1358,9 @@ func (r *Reconciler) completePendingActionLocked(ctx context.Context, active *pb
 				BuildVersion:       active.GetPendingBuildVersion(),
 				DurationMs:         active.GetPendingDurationMs(),
 				WrongAnswerRetries: attempts.GetWrongAnswerRetries(),
-				MaxWrongRetries:    int32(r.cfg.MaxWrongAnswerRetries),
+				MaxWrongRetries:    maxWrong,
 				RuntimeRetries:     attempts.GetRuntimeRetries(),
-				MaxRuntimeRetries:  int32(r.cfg.MaxRuntimeRetries),
+				MaxRuntimeRetries:  maxRuntime,
 				Cycle:              attempts.GetCycle(),
 				Answer:             active.GetPendingAnswer(),
 				PriorHint:          priorHint,
@@ -1674,11 +1713,29 @@ func (r *Reconciler) activeStatusSnapshot() *pb.ActiveIssueStatus {
 	return buildActiveIssueStatus(r.activeIssue, r.activeRetry, r.cfg, r.cfg.Now())
 }
 
+func effectiveBudgets(cfg Config, cycle int32) (maxWrong int32, maxRuntime int32) {
+	c1Wrong, c1Runtime := int32(cfg.MaxWrongAnswerRetries), int32(cfg.MaxRuntimeRetries)
+	c2Wrong := max(int32(cfg.Cycle2MaxWrongAnswerRetries), c1Wrong)
+	c2Runtime := max(int32(cfg.Cycle2MaxRuntimeRetries), c1Runtime)
+	c3Wrong := max(int32(cfg.Cycle3MaxWrongAnswerRetries), c2Wrong)
+	c3Runtime := max(int32(cfg.Cycle3MaxRuntimeRetries), c2Runtime)
+	switch {
+	case cycle <= 1:
+		return c1Wrong, c1Runtime
+	case cycle == 2:
+		return c2Wrong, c2Runtime
+	default:
+		return c3Wrong, c3Runtime
+	}
+}
+
 func buildActiveIssueStatus(st *pb.StoredActiveIssue, retry activeRetrySnapshot, cfg Config, now time.Time) *pb.ActiveIssueStatus {
 	if st == nil {
 		return &pb.ActiveIssueStatus{HasActive: false}
 	}
 	age := max(now.Sub(time.Unix(st.GetOpenedAtUnix(), 0)).Seconds(), 0)
+	cycle := max(retry.attemptCycle, 1)
+	maxWrong, maxRuntime := effectiveBudgets(cfg, cycle)
 	return &pb.ActiveIssueStatus{
 		HasActive:             true,
 		IssueId:               st.GetIssueId(),
@@ -1689,10 +1746,10 @@ func buildActiveIssueStatus(st *pb.StoredActiveIssue, retry activeRetrySnapshot,
 		LastDryRunVersion:     st.GetLastDryRunVersion(),
 		AgeSeconds:            age,
 		WrongAnswerRetries:    retry.wrongAnswerRetries,
-		MaxWrongAnswerRetries: int32(cfg.MaxWrongAnswerRetries),
+		MaxWrongAnswerRetries: maxWrong,
 		RuntimeRetries:        retry.runtimeRetries,
-		MaxRuntimeRetries:     int32(cfg.MaxRuntimeRetries),
-		AttemptCycle:          max(retry.attemptCycle, 1),
+		MaxRuntimeRetries:     maxRuntime,
+		AttemptCycle:          cycle,
 	}
 }
 
