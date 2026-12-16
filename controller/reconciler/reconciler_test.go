@@ -4912,3 +4912,497 @@ func TestCleanSlateCrashRecovery(t *testing.T) {
 		}
 	})
 }
+
+func seedDrainedCalendars(t *testing.T, env *testEnv, overrides map[string]int32) {
+	t.Helper()
+	latestYear := puzzle.LatestEligibleYear(env.clock.Now())
+	yearStars := make(map[int32]int32)
+	for y := puzzle.FirstAoCYear; y <= latestYear; y++ {
+		days := puzzle.DaysInYear(y)
+		dayMap := make(map[int32]int32, days)
+		var total int32
+		for d := int32(1); d <= days; d++ {
+			stars := int32(2)
+			if override, ok := overrides[fmt.Sprintf("%d-%d", y, d)]; ok {
+				stars = override
+			}
+			dayMap[d] = stars
+			total += stars
+		}
+		env.aoc.SetStars(y, &aoc.StarCalendar{Year: y, Stars: dayMap})
+		yearStars[y] = total
+	}
+	env.aoc.SetEvents(&aoc.EventSummary{YearStars: yearStars})
+	env.seedValidCookie(t)
+}
+
+func TestAutoRetryQueueDrainedFallback(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("normal_queue_takes_priority_over_cooled_down_parked_puzzle", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		seedDrainedCalendars(t, env, map[string]int32{
+			"2015-1": 0,
+			"2015-2": 0,
+		})
+		env.aoc.SetInput(2015, 2, []byte("1x1x1\n"))
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		priorID, err := env.gh.CreateIssue(ctx, github.CreateIssueRequest{
+			Title:  puzzle.FormatIssueTitle(2015, 1, 1),
+			Labels: []string{DefaultStuckLabel, FailureLabelPrefix + FailureClassWrong},
+		})
+		if err != nil {
+			t.Fatalf("CreateIssue(parked) error = %v", err)
+		}
+		if err := env.vault.ParkPuzzle(ctx, &pb.StuckEntry{
+			Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+			IssueId:      priorID,
+			Reason:       FailureClassWrong,
+			ParkedAtUnix: env.clock.Now().Add(-2 * time.Hour).Unix(),
+		}); err != nil {
+			t.Fatalf("ParkPuzzle() error = %v", err)
+		}
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce() error = %v", err)
+		}
+		st, _, _ := env.rec.Status()
+		if !st.GetHasActive() || st.GetPuzzle().GetYear() != 2015 || st.GetPuzzle().GetDay() != 2 || st.GetPuzzle().GetPart() != 1 {
+			t.Fatalf("active issue = %+v, want normal queue puzzle 2015-2-1", st)
+		}
+		stuck := env.vault.StuckEntries()
+		if len(stuck) != 1 || stuck[0].GetPuzzle().GetDay() != 1 {
+			t.Fatalf("expected 2015-1-1 to remain parked while normal queue has work, got %+v", stuck)
+		}
+	})
+
+	t.Run("queue_drained_auto_retry_via_reconcile_and_post_next_all_reasons", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		seedDrainedCalendars(t, env, map[string]int32{
+			"2015-1": 1,
+			"2015-2": 1,
+			"2015-3": 1,
+			"2015-4": 1,
+		})
+		for d := int32(1); d <= 4; d++ {
+			env.aoc.SetInput(2015, d, []byte("input\n"))
+		}
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		// Seed 2015-1-2 at Cycle 2 (wrong_answer), and Days 2..4 Part 2 at Cycle 1
+		// covering timeout, runtime_error, and duplicate_answer.
+		parkAt := env.clock.Now().Unix()
+		seedParked := func(day, cycle int32, reason string) int64 {
+			t.Helper()
+			id, err := env.gh.CreateIssue(ctx, github.CreateIssueRequest{
+				Title:  puzzle.FormatIssueTitle(2015, day, 2),
+				Labels: []string{DefaultStuckLabel, FailureLabelPrefix + reason},
+			})
+			if err != nil {
+				t.Fatalf("CreateIssue(2015-%d-2) error = %v", day, err)
+			}
+			att := &pb.StoredPuzzleAttempts{
+				Puzzle:  &pb.PuzzleKey{Year: 2015, Day: day, Part: 2},
+				IssueId: id,
+				Cycle:   cycle,
+			}
+			if err := env.rec.saveAttemptsLocked(ctx, att); err != nil {
+				t.Fatalf("saveAttemptsLocked(2015-%d-2) error = %v", day, err)
+			}
+			if err := env.vault.ParkPuzzle(ctx, &pb.StuckEntry{
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: day, Part: 2},
+				IssueId:      id,
+				Reason:       reason,
+				ParkedAtUnix: parkAt,
+			}); err != nil {
+				t.Fatalf("ParkPuzzle(2015-%d-2) error = %v", day, err)
+			}
+			return id
+		}
+
+		id1 := seedParked(1, 2, FailureClassWrong)
+		id2 := seedParked(2, 1, FailureClassTimeout)
+		id3 := seedParked(3, 1, FailureClassRuntimeError)
+		id4 := seedParked(4, 1, FailureClassDuplicateAnswer)
+
+		// Before cooldown elapses: NextEligiblePuzzle and PostNextProblem report all_solved_or_parked.
+		env.clock.Advance(30 * time.Minute)
+		nextKey, _, nextReason, err := env.vault.NextEligiblePuzzle(ctx)
+		if err != nil || nextKey != nil || nextReason != "all_solved_or_parked" {
+			t.Fatalf("NextEligiblePuzzle(before cooldown) = (%v, %q, %v), want (nil, all_solved_or_parked, nil)", nextKey, nextReason, err)
+		}
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(before cooldown) error = %v", err)
+		}
+		if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_NONE || resp.GetReason() != "all_solved_or_parked" {
+			t.Fatalf("PostNextProblem(before cooldown) = %+v, want NONE/all_solved_or_parked", resp)
+		}
+
+		// After cooldown elapses: GetStatus.NextPuzzle path (NextEligiblePuzzle) still reports
+		// all_solved_or_parked until ReconcileOnce/PostNextProblem unsticks a candidate.
+		env.clock.Advance(35 * time.Minute)
+		nextKey, _, nextReason, err = env.vault.NextEligiblePuzzle(ctx)
+		if err != nil || nextKey != nil || nextReason != "all_solved_or_parked" {
+			t.Fatalf("NextEligiblePuzzle(after cooldown) = (%v, %q, %v), want (nil, all_solved_or_parked, nil)", nextKey, nextReason, err)
+		}
+
+		// 1) ReconcileOnce picks lowest-cycle (1), oldest coord: 2015-2-2 (timeout).
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(auto-retry 2015-2-2) error = %v", err)
+		}
+		st, _, _ := env.rec.Status()
+		if !st.GetHasActive() || st.GetPuzzle().GetDay() != 2 || st.GetPuzzle().GetPart() != 2 || st.GetAttemptCycle() != 2 {
+			t.Fatalf("active after ReconcileOnce = %+v, want 2015-2-2 cycle 2", st)
+		}
+		iss2, _ := env.gh.GetIssue(ctx, id2)
+		if iss2.State != github.IssueStateClosed {
+			t.Fatalf("expected prior parked issue %d closed, got %q", id2, iss2.State)
+		}
+		// Solve 2015-2-2 and clear active issue so we can trigger the next auto-retry via PostNextProblem.
+		_ = env.gh.RemoveLabel(ctx, st.GetIssueId(), DefaultSolverLabel)
+		env.tracker.Register("v-solve-2", []*pb.PuzzleKey{{Year: 2015, Day: 2, Part: 2}})
+		env.solver.SetSolveResponse(2015, 2, 2, &pb.SolveResponse{Answer: "42", DurationMs: 2, BuildVersion: "v-solve-2"})
+		env.aoc.SetSubmitResult(2015, 2, 2, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(solve 2015-2-2) error = %v", err)
+		}
+
+		// Wait: solving 2015-2-2 triggers reconcile completion, which clears active and waits for next tick (or triggers next).
+		// Check whether 2015-3-2 (runtime_error, Cycle 1->2) was picked or pick it via PostNextProblem.
+		if cur, _, _ := env.rec.Status(); cur.GetHasActive() {
+			if cur.GetPuzzle().GetDay() != 3 || cur.GetAttemptCycle() != 2 {
+				t.Fatalf("unexpected active after solving 2015-2-2: %+v", cur)
+			}
+		} else {
+			postResp, err := env.rec.PostNextProblem(ctx)
+			if err != nil {
+				t.Fatalf("PostNextProblem(2015-3-2) error = %v", err)
+			}
+			if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED ||
+				postResp.GetActiveIssue().GetPuzzle().GetDay() != 3 ||
+				postResp.GetActiveIssue().GetAttemptCycle() != 2 {
+				t.Fatalf("PostNextProblem(2015-3-2) = %+v, want CREATED 2015-3-2 cycle 2", postResp)
+			}
+		}
+		iss3, _ := env.gh.GetIssue(ctx, id3)
+		if iss3.State != github.IssueStateClosed {
+			t.Fatalf("expected prior parked issue %d closed, got %q", id3, iss3.State)
+		}
+
+		// Solve 2015-3-2 cleanly, clear active, and test PostNextProblem directly for 2015-4-2 (duplicate_answer).
+		cur, _, _ := env.rec.Status()
+		_ = env.gh.RemoveLabel(ctx, cur.GetIssueId(), DefaultSolverLabel)
+		env.clock.Advance(2 * time.Minute)
+		env.tracker.Register("v-solve-3", []*pb.PuzzleKey{{Year: 2015, Day: 3, Part: 2}})
+		env.solver.SetSolveResponse(2015, 3, 2, &pb.SolveResponse{Answer: "43", DurationMs: 2, BuildVersion: "v-solve-3"})
+		env.aoc.SetSubmitResult(2015, 3, 2, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(solve 2015-3-2) error = %v", err)
+		}
+		// Reset active if already posted, or invoke PostNextProblem if not active.
+		cur, _, _ = env.rec.Status()
+		if !cur.GetHasActive() {
+			postResp, err := env.rec.PostNextProblem(ctx)
+			if err != nil {
+				t.Fatalf("PostNextProblem(2015-4-2) error = %v", err)
+			}
+			if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED ||
+				postResp.GetActiveIssue().GetPuzzle().GetDay() != 4 ||
+				postResp.GetActiveIssue().GetAttemptCycle() != 2 {
+				t.Fatalf("PostNextProblem(2015-4-2) = %+v, want CREATED 2015-4-2 cycle 2", postResp)
+			}
+			cur = postResp.GetActiveIssue()
+		}
+		if cur.GetPuzzle().GetDay() != 4 || cur.GetAttemptCycle() != 2 {
+			t.Fatalf("expected 2015-4-2 cycle 2 next, got %+v", cur)
+		}
+		iss4, _ := env.gh.GetIssue(ctx, id4)
+		if iss4.State != github.IssueStateClosed {
+			t.Fatalf("expected prior parked issue %d closed, got %q", id4, iss4.State)
+		}
+
+		// Solve 2015-4-2; now only Cycle 2 2015-1-2 (wrong_answer) remains -> advances to Cycle 3!
+		_ = env.gh.RemoveLabel(ctx, cur.GetIssueId(), DefaultSolverLabel)
+		env.clock.Advance(2 * time.Minute)
+		env.tracker.Register("v-solve-4", []*pb.PuzzleKey{{Year: 2015, Day: 4, Part: 2}})
+		env.solver.SetSolveResponse(2015, 4, 2, &pb.SolveResponse{Answer: "44", DurationMs: 2, BuildVersion: "v-solve-4"})
+		env.aoc.SetSubmitResult(2015, 4, 2, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(solve 2015-4-2) error = %v", err)
+		}
+		cur, _, _ = env.rec.Status()
+		if !cur.GetHasActive() {
+			postResp, err := env.rec.PostNextProblem(ctx)
+			if err != nil {
+				t.Fatalf("PostNextProblem(2015-1-2 cycle 3) error = %v", err)
+			}
+			cur = postResp.GetActiveIssue()
+		}
+		if !cur.GetHasActive() || cur.GetPuzzle().GetDay() != 1 || cur.GetPuzzle().GetPart() != 2 || cur.GetAttemptCycle() != 3 {
+			t.Fatalf("expected 2015-1-2 cycle 3 after all Cycle 1 entries cleared, got %+v", cur)
+		}
+		iss1, _ := env.gh.GetIssue(ctx, id1)
+		if iss1.State != github.IssueStateClosed {
+			t.Fatalf("expected prior parked issue %d closed, got %q", id1, iss1.State)
+		}
+		if len(env.vault.StuckEntries()) != 0 {
+			t.Fatalf("expected empty stuck map after all candidates unstuck, got %+v", env.vault.StuckEntries())
+		}
+	})
+
+	t.Run("full_automatic_cycle_1_to_2_to_3_stepped_budgets_and_cycle_3_cap", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		seedDrainedCalendars(t, env, map[string]int32{
+			"2015-1": 0,
+		})
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		exhaustWrongAnswers := func(cycle int32, count int, verPrefix string) int64 {
+			t.Helper()
+			st, _, _ := env.rec.Status()
+			id := st.GetIssueId()
+			for i := 1; i <= count; i++ {
+				_ = env.gh.RemoveLabel(ctx, id, DefaultSolverLabel)
+				env.clock.Advance(2 * time.Minute)
+				ver := fmt.Sprintf("%s-%d", verPrefix, i)
+				env.tracker.Register(ver, []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+				env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{
+					Answer:       fmt.Sprintf("%d", int(cycle)*100+i),
+					DurationMs:   3,
+					BuildVersion: ver,
+				})
+				env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeWrong, WaitDuration: time.Minute})
+				if err := env.rec.ReconcileOnce(ctx); err != nil {
+					t.Fatalf("ReconcileOnce(cycle %d attempt %d) error = %v", cycle, i, err)
+				}
+			}
+			st, _, _ = env.rec.Status()
+			if st.GetHasActive() {
+				t.Fatalf("expected puzzle parked after %d wrong answers in cycle %d, still active: %+v", count, cycle, st)
+			}
+			iss, _ := env.gh.GetIssue(ctx, id)
+			if !slices.Contains(iss.Labels, DefaultStuckLabel) {
+				t.Fatalf("expected %s on issue %d after exhausting cycle %d", DefaultStuckLabel, id, cycle)
+			}
+			return id
+		}
+
+		// Cycle 1: 5/3 budget.
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(cycle 1 start) error = %v", err)
+		}
+		st, _, _ := env.rec.Status()
+		if !st.GetHasActive() || st.GetAttemptCycle() != 1 || st.GetMaxWrongAnswerRetries() != 5 || st.GetMaxRuntimeRetries() != 3 {
+			t.Fatalf("cycle 1 initial status = %+v, want cycle 1 max 5/3", st)
+		}
+		c1ID := exhaustWrongAnswers(1, 5, "c1")
+
+		// Cooldown elapses -> ReconcileOnce auto-triggers Cycle 2 (8/5 budget).
+		env.clock.Advance(DefaultAutoRetryCooldown)
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(auto-retry cycle 2) error = %v", err)
+		}
+		st, _, _ = env.rec.Status()
+		c2ID := st.GetIssueId()
+		if !st.GetHasActive() || c2ID == c1ID || st.GetAttemptCycle() != 2 ||
+			st.GetMaxWrongAnswerRetries() != 8 || st.GetMaxRuntimeRetries() != 5 ||
+			st.GetWrongAnswerRetries() != 0 || st.GetRuntimeRetries() != 0 {
+			t.Fatalf("cycle 2 initial status = %+v, want new issue != %d cycle 2 max 8/5", st, c1ID)
+		}
+		c1Iss, _ := env.gh.GetIssue(ctx, c1ID)
+		if c1Iss.State != github.IssueStateClosed {
+			t.Fatalf("expected Cycle 1 issue %d closed", c1ID)
+		}
+		c2Iss, _ := env.gh.GetIssue(ctx, c2ID)
+		if !strings.Contains(c2Iss.Body, "Clean-Slate Retry Cycle 2") || !strings.Contains(c2Iss.Body, "wrong answers `0/8`, runtime/timeout `0/5`") {
+			t.Fatalf("Cycle 2 body missing stepped budget:\n%s", c2Iss.Body)
+		}
+		exhaustWrongAnswers(2, 8, "c2")
+
+		// Cooldown elapses -> PostNextProblem auto-triggers Cycle 3 (10/6 budget).
+		env.clock.Advance(DefaultAutoRetryCooldown)
+		postResp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(auto-retry cycle 3) error = %v", err)
+		}
+		if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_CREATED {
+			t.Fatalf("PostNextProblem(cycle 3) action = %v, want CREATED", postResp.GetAction())
+		}
+		st, _, _ = env.rec.Status()
+		c3ID := st.GetIssueId()
+		if !st.GetHasActive() || c3ID == c2ID || st.GetAttemptCycle() != 3 ||
+			st.GetMaxWrongAnswerRetries() != 10 || st.GetMaxRuntimeRetries() != 6 ||
+			st.GetWrongAnswerRetries() != 0 || st.GetRuntimeRetries() != 0 {
+			t.Fatalf("cycle 3 initial status = %+v, want new issue != %d cycle 3 max 10/6", st, c2ID)
+		}
+		c2Iss, _ = env.gh.GetIssue(ctx, c2ID)
+		if c2Iss.State != github.IssueStateClosed {
+			t.Fatalf("expected Cycle 2 issue %d closed", c2ID)
+		}
+		c3Iss, _ := env.gh.GetIssue(ctx, c3ID)
+		if !strings.Contains(c3Iss.Body, "Clean-Slate Retry Cycle 3") || !strings.Contains(c3Iss.Body, "wrong answers `0/10`, runtime/timeout `0/6`") {
+			t.Fatalf("Cycle 3 body missing stepped budget:\n%s", c3Iss.Body)
+		}
+		exhaustWrongAnswers(3, 10, "c3")
+
+		// Cycle 3 exhausted: stays parked indefinitely even after 24h cooldown until manual UnstickPuzzle.
+		env.clock.Advance(24 * time.Hour)
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(post-cycle-3) error = %v", err)
+		}
+		if cur, _, _ := env.rec.Status(); cur.GetHasActive() {
+			t.Fatalf("expected no auto-retry after Cycle 3 exhaustion, got active %+v", cur)
+		}
+		postResp, err = env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(post-cycle-3) error = %v", err)
+		}
+		if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_NONE || len(env.vault.StuckEntries()) != 1 {
+			t.Fatalf("expected puzzle to remain parked after Cycle 3 exhaustion, resp=%+v stuck=%+v", postResp, env.vault.StuckEntries())
+		}
+
+		// Manual UnstickPuzzle advances Cycle 3 -> Cycle 4 using clean-slate fresh issue flow and 10/6 budget.
+		if _, err := env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}); err != nil {
+			t.Fatalf("UnstickPuzzle(cycle 4) error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(cycle 4) error = %v", err)
+		}
+		st, _, _ = env.rec.Status()
+		c4ID := st.GetIssueId()
+		if !st.GetHasActive() || c4ID == c3ID || st.GetAttemptCycle() != 4 ||
+			st.GetMaxWrongAnswerRetries() != 10 || st.GetMaxRuntimeRetries() != 6 {
+			t.Fatalf("cycle 4 status = %+v, want new issue != %d cycle 4 max 10/6", st, c3ID)
+		}
+		c3Iss, _ = env.gh.GetIssue(ctx, c3ID)
+		if c3Iss.State != github.IssueStateClosed {
+			t.Fatalf("expected Cycle 3 issue %d closed on manual unstick", c3ID)
+		}
+	})
+
+	t.Run("max_auto_cycles_one_disables_auto_retry_manual_unstick_still_works", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		seedDrainedCalendars(t, env, map[string]int32{"2015-1": 0})
+		env.rec = env.newReconciler(false, func(c *Config) {
+			c.MaxAutoCycles = 1
+			c.MaxWrongAnswerRetries = 1
+		})
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		// Start and park Cycle 1.
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(start) error = %v", err)
+		}
+		st, _, _ := env.rec.Status()
+		c1ID := st.GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, c1ID, DefaultSolverLabel)
+		env.clock.Advance(2 * time.Minute)
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "99", DurationMs: 2, BuildVersion: "v1"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeWrong, WaitDuration: time.Minute})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(park) error = %v", err)
+		}
+
+		// Even after 24h, MaxAutoCycles == 1 never auto-retries.
+		env.clock.Advance(24 * time.Hour)
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(disabled auto-retry) error = %v", err)
+		}
+		if cur, _, _ := env.rec.Status(); cur.GetHasActive() {
+			t.Fatalf("expected no active issue when MaxAutoCycles=1, got %+v", cur)
+		}
+		postResp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem(disabled auto-retry) error = %v", err)
+		}
+		if postResp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_NONE || len(env.vault.StuckEntries()) != 1 {
+			t.Fatalf("expected puzzle to remain parked when MaxAutoCycles=1, resp=%+v", postResp)
+		}
+
+		// Manual UnstickPuzzle still advances to Cycle 2 clean-slate issue.
+		if _, err := env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}); err != nil {
+			t.Fatalf("UnstickPuzzle() error = %v", err)
+		}
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(manual cycle 2) error = %v", err)
+		}
+		st, _, _ = env.rec.Status()
+		if !st.GetHasActive() || st.GetIssueId() == c1ID || st.GetAttemptCycle() != 2 {
+			t.Fatalf("expected fresh Cycle 2 issue after manual unstick, got %+v", st)
+		}
+	})
+
+	t.Run("load_attempts_error_during_candidate_scan_leaves_stuck_map_untouched", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		seedDrainedCalendars(t, env, map[string]int32{
+			"2015-1": 1,
+			"2015-2": 1,
+		})
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		parkAt := env.clock.Now().Add(-2 * time.Hour).Unix()
+		for _, day := range []int32{1, 2} {
+			id, _ := env.gh.CreateIssue(ctx, github.CreateIssueRequest{
+				Title:  puzzle.FormatIssueTitle(2015, day, 2),
+				Labels: []string{DefaultStuckLabel, FailureLabelPrefix + FailureClassWrong},
+			})
+			if err := env.vault.ParkPuzzle(ctx, &pb.StuckEntry{
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: day, Part: 2},
+				IssueId:      id,
+				Reason:       FailureClassWrong,
+				ParkedAtUnix: parkAt,
+			}); err != nil {
+				t.Fatalf("ParkPuzzle(2015-%d-2) error = %v", day, err)
+			}
+		}
+
+		failAttemptsRead := true
+		env.st.readFn = func(ctx context.Context, key string) ([]byte, error) {
+			if failAttemptsRead && key == vault.KeyAttempts(2015, 1, 2) {
+				return nil, errors.New("simulated pstore attempts read failure")
+			}
+			return env.st.MemoryStore.Read(ctx, key)
+		}
+
+		if err := env.rec.ReconcileOnce(ctx); err == nil {
+			t.Fatalf("expected ReconcileOnce error when loadAttemptsLocked fails during candidate scan")
+		}
+		if _, err := env.rec.PostNextProblem(ctx); err == nil {
+			t.Fatalf("expected PostNextProblem error when loadAttemptsLocked fails during candidate scan")
+		}
+		if cur, _, _ := env.rec.Status(); cur.GetHasActive() {
+			t.Fatalf("expected no active issue created when candidate scan errored, got %+v", cur)
+		}
+		stuck := env.vault.StuckEntries()
+		if len(stuck) != 2 || stuck[0].GetPuzzle().GetDay() != 1 || stuck[1].GetPuzzle().GetDay() != 2 {
+			t.Fatalf("expected stuck map untouched [day 1, day 2], got %+v", stuck)
+		}
+
+		// Clearing the pstore error allows deterministic selection of 2015-1-2 first.
+		failAttemptsRead = false
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(after error cleared) error = %v", err)
+		}
+		st, _, _ := env.rec.Status()
+		if !st.GetHasActive() || st.GetPuzzle().GetDay() != 1 || st.GetPuzzle().GetPart() != 2 || st.GetAttemptCycle() != 2 {
+			t.Fatalf("expected 2015-1-2 cycle 2 selected first once recovered, got %+v", st)
+		}
+		stuck = env.vault.StuckEntries()
+		if len(stuck) != 1 || stuck[0].GetPuzzle().GetDay() != 2 {
+			t.Fatalf("expected only 2015-2-2 left in stuck map, got %+v", stuck)
+		}
+	})
+}

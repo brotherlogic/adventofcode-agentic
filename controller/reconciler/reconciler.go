@@ -622,11 +622,37 @@ func (r *Reconciler) ensureOrPostNextLocked(ctx context.Context) (*pb.PostNextPr
 		return nil, vault.ErrSessionExpired
 	}
 	if nextKey == nil {
-		return &pb.PostNextProblemResponse{
-			Action:      pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_NONE,
-			ActiveIssue: &pb.ActiveIssueStatus{HasActive: false},
-			Reason:      reason,
-		}, nil
+		if r.cfg.MaxAutoCycles > 1 {
+			cycleLookup := func(k *pb.PuzzleKey) (int32, error) {
+				attempts, err := r.loadAttemptsLocked(ctx, k.GetYear(), k.GetDay(), k.GetPart())
+				if err != nil {
+					return 0, err
+				}
+				return attempts.GetCycle(), nil
+			}
+			candidate, ok, err := r.deps.Vault.SelectAutoRetryCandidate(ctx, cycleLookup, int32(r.cfg.MaxAutoCycles), r.cfg.AutoRetryCooldown)
+			if err != nil {
+				return nil, err
+			}
+			if ok && candidate != nil && candidate.GetPuzzle() != nil {
+				cy, cd, cp := candidate.GetPuzzle().GetYear(), candidate.GetPuzzle().GetDay(), candidate.GetPuzzle().GetPart()
+				removed, _, err := r.deps.Vault.UnstickPuzzle(ctx, cy, cd, cp)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := r.prepareNextCycleAttemptsLocked(ctx, cy, cd, cp, removed.GetIssueId()); err != nil {
+					return nil, err
+				}
+				nextKey = clonePuzzleKey(candidate.GetPuzzle())
+			}
+		}
+		if nextKey == nil {
+			return &pb.PostNextProblemResponse{
+				Action:      pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_NONE,
+				ActiveIssue: &pb.ActiveIssueStatus{HasActive: false},
+				Reason:      reason,
+			}, nil
+		}
 	}
 
 	y, d, p := nextKey.GetYear(), nextKey.GetDay(), nextKey.GetPart()
