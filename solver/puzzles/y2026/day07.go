@@ -1331,6 +1331,7 @@ type day07XCandidate struct {
 	u2x            float64
 	u2y            float64
 	isExact        bool
+	isThinExact    bool
 	isExact1       bool
 	isExact2       bool
 	ea1            int64
@@ -1511,7 +1512,7 @@ func day07ExtractBoxSortedX(pts []day07ShiftedPt, sortedX []int, xLo, xHi, yLo, 
 
 func day07CandidateTier(c day07XCandidate, subsetLen int) int {
 	if c.isVoid {
-		if c.minArmLLR >= 14.0 {
+		if c.minArmLLR >= 6.5 {
 			return 1 // Tier C: Void-X fallback
 		}
 		return -1
@@ -1520,7 +1521,9 @@ func day07CandidateTier(c day07XCandidate, subsetLen int) int {
 		return -1
 	}
 	if c.minArm < 3 && subsetLen > 16 && c.localPurity < 0.75 {
-		return -1
+		if !(c.isThinExact && c.minArm >= 2 && c.minArmLLR >= 6.0) {
+			return -1
+		}
 	}
 	reqS := 3
 	if subsetLen <= 20 {
@@ -1990,6 +1993,7 @@ func day07ScoreLinesAtCenter(l1, l2 day07CandLine, cxInt, cyInt *big.Int, u1x, u
 				u2x:            u2x,
 				u2y:            u2y,
 				isExact:        l1.isExact && l2.isExact,
+				isThinExact:    l1.isExact && l2.isExact && !l1.exact.isBand && !l2.exact.isBand,
 				isExact1:       l1.isExact,
 				isExact2:       l2.isExact,
 				ea1:            ea1,
@@ -2069,7 +2073,51 @@ func day07TrySymmetrySnap(pts []day07ShiftedPt, posArmIDs, negArmIDs []int, cx0,
 	return bestC.x, bestC.y, true
 }
 
-func day07EvalCandPair(l1, l2 day07CandLine, pts []day07ShiftedPt, subsetLen int, small bool, rhoBase float64) (day07XCandidate, bool) {
+func day07SnapUniqueCenterPoint(pts []day07ShiftedPt, sortedX []int, cx, cy, maxDist float64, l1, l2 *day07CandLine) (int64, int64, bool) {
+	if len(sortedX) == 0 || maxDist <= 0 {
+		return 0, 0, false
+	}
+	searchR := maxDist * 3.5
+	candIDs := day07ExtractBoxSortedX(pts, sortedX, cx-searchR, cx+searchR, cy-searchR, cy+searchR)
+	if len(candIDs) == 0 {
+		return 0, 0, false
+	}
+	bestID := -1
+	d1 := math.Inf(1)
+	d2 := math.Inf(1)
+	for _, id := range candIDs {
+		d := math.Hypot(float64(pts[id].sx)-cx, float64(pts[id].sy)-cy)
+		if d < d1 {
+			d2 = d1
+			d1 = d
+			bestID = id
+		} else if d < d2 {
+			d2 = d
+		}
+	}
+	if bestID < 0 || d1 > maxDist {
+		return 0, 0, false
+	}
+	if !math.IsInf(d2, 1) && d2 < 3.0*math.Max(d1, 0.5) {
+		return 0, 0, false
+	}
+	pt := pts[bestID]
+	if l1 != nil && !l1.isExact {
+		dev1 := math.Abs(l1.approx.a*float64(pt.sx) + l1.approx.b*float64(pt.sy) - l1.approx.c)
+		if dev1 > math.Max(1.5, 0.6*l1.effW) {
+			return 0, 0, false
+		}
+	}
+	if l2 != nil && !l2.isExact {
+		dev2 := math.Abs(l2.approx.a*float64(pt.sx) + l2.approx.b*float64(pt.sy) - l2.approx.c)
+		if dev2 > math.Max(1.5, 0.6*l2.effW) {
+			return 0, 0, false
+		}
+	}
+	return pt.sx, pt.sy, true
+}
+
+func day07EvalCandPair(l1, l2 day07CandLine, pts []day07ShiftedPt, sortedX []int, subsetLen int, small bool, rhoBase float64) (day07XCandidate, bool) {
 	if math.Abs(l1.ux) < 0.15 || math.Abs(l1.uy) < 0.15 || math.Abs(l2.ux) < 0.15 || math.Abs(l2.uy) < 0.15 {
 		return day07XCandidate{}, false
 	}
@@ -2182,6 +2230,14 @@ func day07EvalCandPair(l1, l2 day07CandLine, pts []day07ShiftedPt, subsetLen int
 		if snapCand, okSnap := day07ScoreLinesAtCenter(l1, l2, big.NewInt(mx), big.NewInt(my), u1x, u1y, u2x, u2y, pts, subsetLen, small, rhoBase, 0); okSnap &&
 			snapCand.minArm >= 3 && snapCand.score >= bestCand.score*0.92 {
 			bestCand = snapCand
+		}
+	} else if !l1.isExact && !l2.isExact {
+		snapMax := math.Max(2.0, 0.25*(l1.effW+l2.effW))
+		if ux, uy, okPt := day07SnapUniqueCenterPoint(pts, sortedX, float64(cx1), float64(cy1), snapMax, &l1, &l2); okPt {
+			if snapCand, okSnap := day07ScoreLinesAtCenter(l1, l2, big.NewInt(ux), big.NewInt(uy), u1x, u1y, u2x, u2y, pts, subsetLen, small, rhoBase, 0); okSnap &&
+				snapCand.minArm >= 3 && snapCand.score >= bestCand.score*0.92 {
+				bestCand = snapCand
+			}
 		}
 	}
 
@@ -3031,23 +3087,20 @@ func day07FindSymmetryCands(ctx context.Context, pts []day07ShiftedPt, subset []
 		}
 
 		// Path B2: Shape-agnostic symmetric X for curved / serif / hollow-block / pixel-art X's.
-		if len(qNE.ids) >= 2 && len(qSW.ids) >= 2 && len(qNW.ids) >= 2 && len(qSE.ids) >= 2 &&
-			qNE.maxR >= 1.5*qNE.minR && qSW.maxR >= 1.5*qSW.minR &&
-			qNW.maxR >= 1.5*qNW.minR && qSE.maxR >= 1.5*qSE.minR {
-
+		if len(qNE.ids) >= 2 && len(qSW.ids) >= 2 && len(qNW.ids) >= 2 && len(qSE.ids) >= 2 {
 			maxOuterR := math.Max(math.Max(qNE.maxR, qSW.maxR), math.Max(qNW.maxR, qSE.maxR))
 			if maxOuterR <= 0 {
 				continue
 			}
 
-			// Count all subset points inside radius maxOuterR that fall into the 4 cardinal wedges.
+			// Count subset points in the outer annulus [0.45*maxOuterR, maxOuterR] falling in the 4 cardinal wedges.
 			localIDs := day07ExtractBoxSortedX(pts, sortedX, float64(cx)-maxOuterR, float64(cx)+maxOuterR, float64(cy)-maxOuterR, float64(cy)+maxOuterR)
 			cardCount := 0
 			for _, id := range localIDs {
 				dx := float64(pts[id].sx - cx)
 				dy := float64(pts[id].sy - cy)
 				r := math.Hypot(dx, dy)
-				if r < 0.15*maxOuterR || r > maxOuterR {
+				if r < 0.45*maxOuterR || r > maxOuterR {
 					continue
 				}
 				adx, ady := math.Abs(dx), math.Abs(dy)
@@ -3056,12 +3109,21 @@ func day07FindSymmetryCands(ctx context.Context, pts []day07ShiftedPt, subset []
 				}
 			}
 
+			radialSpreadOK := qNE.maxR >= 1.5*qNE.minR && qSW.maxR >= 1.5*qSW.minR &&
+				qNW.maxR >= 1.5*qNW.minR && qSE.maxR >= 1.5*qSE.minR
+			tightCornerSpreadOK := cardCount == 0 &&
+				qNE.maxR >= 1.08*qNE.minR && qSW.maxR >= 1.08*qSW.minR &&
+				qNW.maxR >= 1.08*qNW.minR && qSE.maxR >= 1.08*qSE.minR
+			if !radialSpreadOK && !tightCornerSpreadOK {
+				continue
+			}
+
 			diagTotal := len(qNE.ids) + len(qSW.ids) + len(qNW.ids) + len(qSE.ids)
 			if cardCount > 0 && diagTotal < 3*cardCount {
 				continue
 			}
 
-			cardArea := 4.0 * 0.5 * cardAngle * (maxOuterR*maxOuterR - (0.15*maxOuterR)*(0.15*maxOuterR))
+			cardArea := 4.0 * 0.5 * cardAngle * (maxOuterR*maxOuterR - (0.45*maxOuterR)*(0.45*maxOuterR))
 			diagSectorArea := 0.5 * diagAngle * maxOuterR * maxOuterR
 			rhoCard := float64(cardCount) / math.Max(cardArea, 1.0)
 			if cardCount == 0 {
@@ -3170,7 +3232,7 @@ func day07FindTier2Lines(ctx context.Context, pts []day07ShiftedPt, subset []int
 		if tMax-tMin < math.Max(4.0, 5.0*tol) {
 			return
 		}
-		key := fmt.Sprintf("%v:%.3f:%.3f:%.1f:%d", cand.pos, cand.a, cand.b, cand.c, len(cand.pts))
+		key := fmt.Sprintf("%v:%.3f:%.3f:%.1f:%.1f:%d", cand.pos, cand.a, cand.b, cand.c, tol, len(cand.pts))
 		if seenKey[key] {
 			return
 		}
@@ -3185,11 +3247,14 @@ func day07FindTier2Lines(ctx context.Context, pts []day07ShiftedPt, subset []int
 	if robustSpan >= 32 {
 		tols = append(tols, 4.0)
 	}
+	if robustSpan >= 64 {
+		tols = append(tols, 8.0)
+	}
 	if robustSpan > 150 {
-		capTol := math.Min(0.08*robustSpan, 200.0)
-		for _, frac := range []float64{0.01, 0.025} {
+		capTol := math.Min(0.10*robustSpan, 300.0)
+		for _, frac := range []float64{0.01, 0.025, 0.05, 0.08} {
 			t := math.Min(frac*robustSpan, capTol)
-			if t > 5.0 {
+			if t > 9.0 {
 				tols = append(tols, t)
 			}
 		}
@@ -3200,12 +3265,38 @@ func day07FindTier2Lines(ctx context.Context, pts []day07ShiftedPt, subset []int
 		pos    bool
 	}
 	var dirs []projDir
-	for deg := 12; deg <= 78; deg += 2 {
-		rad := float64(deg) * math.Pi / 180.0
+	seenAngle := make(map[int]bool)
+	addDir := func(an, bn float64, pos bool) {
+		if an < 0 {
+			an, bn = -an, -bn
+		}
+		angKey := int(math.Round(math.Atan2(an, bn) * 10000.0))
+		if pos {
+			angKey += 1000000
+		}
+		if seenAngle[angKey] {
+			return
+		}
+		seenAngle[angKey] = true
+		dirs = append(dirs, projDir{an: an, bn: bn, pos: pos})
+	}
+	for halfDeg := 20; halfDeg <= 160; halfDeg++ {
+		rad := float64(halfDeg) * 0.5 * math.Pi / 180.0
 		an := math.Sin(rad)
 		bn := math.Cos(rad)
-		dirs = append(dirs, projDir{an: an, bn: -bn, pos: true})
-		dirs = append(dirs, projDir{an: an, bn: bn, pos: false})
+		addDir(an, -bn, true)
+		addDir(an, bn, false)
+	}
+	rationalSlopes := [][2]float64{
+		{1, 2}, {2, 1}, {2, 3}, {3, 2}, {3, 4}, {4, 3},
+		{1, 3}, {3, 1}, {2, 5}, {5, 2}, {3, 5}, {5, 3},
+	}
+	for _, rs := range rationalSlopes {
+		norm := math.Hypot(rs[0], rs[1])
+		an := rs[1] / norm
+		bn := rs[0] / norm
+		addDir(an, -bn, true)
+		addDir(an, bn, false)
 	}
 
 	type projPt struct {
@@ -3266,6 +3357,11 @@ func day07FindTier2Lines(ctx context.Context, pts []day07ShiftedPt, subset []int
 					ids = append(ids, projBuf[k].id)
 				}
 				if fa, fb, fc, fPos, ok := day07FitOrthogonalWithRatio(pts, ids, 5.0); ok && fPos == dir.pos {
+					for _, tightTol := range []float64{1.0, 2.0, 4.0, 8.0} {
+						if tightTol < tol {
+							addCand(day07BuildApproxLineFromPts(dir.pos, fa, fb, fc, pts, subset, tightTol), tightTol)
+						}
+					}
 					addCand(day07BuildApproxLineFromPts(dir.pos, fa, fb, fc, pts, subset, tol), tol)
 				}
 				kept++
@@ -3276,6 +3372,133 @@ func day07FindTier2Lines(ctx context.Context, pts []day07ShiftedPt, subset []int
 		}
 	}
 
+	// Deterministic pair-seeded exact-angle RANSAC for crisp capture of jittered/Bresenham lines.
+	if len(subset) >= 8 && robustSpan > 0 {
+		m := len(subset)
+		maxPairs := 4000
+		if m > 800 {
+			maxPairs = 2000
+		}
+		minSep := math.Max(6.0, 0.08*robustSpan)
+		rng := rand.New(rand.NewSource(20260703))
+		type ransacHit struct {
+			a, b, c float64
+			pos     bool
+			cnt     int
+			tol     float64
+		}
+		var posHits15, negHits15, posHits35, negHits35 []ransacHit
+		seenModel := make(map[string]bool)
+
+		evalPair := func(p1, p2 day07ShiftedPt) {
+			dx := float64(p2.sx - p1.sx)
+			dy := float64(p2.sy - p1.sy)
+			dist := math.Hypot(dx, dy)
+			if dist < minSep {
+				return
+			}
+			ux, uy := math.Abs(dx)/dist, math.Abs(dy)/dist
+			if ux < 0.15 || uy < 0.15 {
+				return
+			}
+			a := -dy / dist
+			b := dx / dist
+			if a < 0 {
+				a, b = -a, -b
+			}
+			c := a*float64(p1.sx) + b*float64(p1.sy)
+			pos := b < 0
+			mKey := fmt.Sprintf("%v:%d:%d:%d", pos, int(math.Round(a*200)), int(math.Round(b*200)), int(math.Round(c/4.0)))
+			if seenModel[mKey] {
+				return
+			}
+			seenModel[mKey] = true
+
+			c15, c35 := 0, 0
+			for _, id := range subset {
+				pt := pts[id]
+				dev := math.Abs(a*float64(pt.sx) + b*float64(pt.sy) - c)
+				if dev <= 3.5 {
+					c35++
+					if dev <= 1.5 {
+						c15++
+					}
+				}
+			}
+			if c15 >= 4 {
+				h := ransacHit{a: a, b: b, c: c, pos: pos, cnt: c15, tol: 1.5}
+				if pos {
+					posHits15 = append(posHits15, h)
+				} else {
+					negHits15 = append(negHits15, h)
+				}
+			}
+			if c35 >= 4 {
+				h := ransacHit{a: a, b: b, c: c, pos: pos, cnt: c35, tol: 3.5}
+				if pos {
+					posHits35 = append(posHits35, h)
+				} else {
+					negHits35 = append(negHits35, h)
+				}
+			}
+		}
+
+		totalPairs := m * (m - 1) / 2
+		if totalPairs <= maxPairs {
+			for i := 0; i < m; i++ {
+				if i&63 == 0 {
+					if err := ctx.Err(); err != nil {
+						return nil, nil, err
+					}
+				}
+				p1 := pts[subset[i]]
+				for j := i + 1; j < m; j++ {
+					evalPair(p1, pts[subset[j]])
+				}
+			}
+		} else {
+			for iter := 0; iter < maxPairs; iter++ {
+				if iter&511 == 0 {
+					if err := ctx.Err(); err != nil {
+						return nil, nil, err
+					}
+				}
+				i := rng.Intn(m)
+				j := rng.Intn(m)
+				if i == j {
+					continue
+				}
+				evalPair(pts[subset[i]], pts[subset[j]])
+			}
+		}
+
+		emitTopHits := func(hits []ransacHit) {
+			sort.Slice(hits, func(i, j int) bool { return hits[i].cnt > hits[j].cnt })
+			if len(hits) > 12 {
+				hits = hits[:12]
+			}
+			for _, h := range hits {
+				var inlierIDs []int
+				for _, id := range subset {
+					pt := pts[id]
+					if math.Abs(h.a*float64(pt.sx)+h.b*float64(pt.sy)-h.c) <= h.tol {
+						inlierIDs = append(inlierIDs, id)
+					}
+				}
+				if fa, fb, fc, fPos, ok := day07FitOrthogonalTrimmed(pts, inlierIDs, 4.5); ok && fPos == h.pos {
+					if h.tol > 1.0 {
+						addCand(day07BuildApproxLineFromPts(h.pos, fa, fb, fc, pts, subset, 1.0), 1.0)
+					}
+					addCand(day07BuildApproxLineFromPts(h.pos, fa, fb, fc, pts, subset, h.tol), h.tol)
+				}
+			}
+		}
+		emitTopHits(posHits15)
+		emitTopHits(negHits15)
+		emitTopHits(posHits35)
+		emitTopHits(negHits35)
+	}
+
 	var posLines, negLines []day07ApproxLine
 	for _, c := range allCands {
 		if c.pos {
@@ -3284,15 +3507,19 @@ func day07FindTier2Lines(ctx context.Context, pts []day07ShiftedPt, subset []int
 			negLines = append(negLines, c)
 		}
 	}
-	sort.Slice(posLines, func(i, j int) bool { return len(posLines[i].pts) > len(posLines[j].pts) })
-	sort.Slice(negLines, func(i, j int) bool { return len(negLines[i].pts) > len(negLines[j].pts) })
-	if len(posLines) > 20 {
-		posLines = posLines[:20]
+	sortApprox := func(lines []day07ApproxLine) []day07ApproxLine {
+		sort.Slice(lines, func(i, j int) bool {
+			if len(lines[i].pts) != len(lines[j].pts) {
+				return len(lines[i].pts) > len(lines[j].pts)
+			}
+			return lines[i].effW < lines[j].effW
+		})
+		if len(lines) > 30 {
+			return lines[:30]
+		}
+		return lines
 	}
-	if len(negLines) > 20 {
-		negLines = negLines[:20]
-	}
-	return posLines, negLines, nil
+	return sortApprox(posLines), sortApprox(negLines), nil
 }
 
 type day07TemplatePeak struct {
@@ -3338,12 +3565,12 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 
 	const gridSize = 64
 	const gridPad = 6
-	radii := []int{4, 7, 11, 16, 22, 26}
+	radii := []int{3, 4, 7, 11, 16, 22, 26}
 	halfWidths := []int{0, 1, 2, 3}
 	type aspectSpec struct {
 		ax, ay int
 	}
-	aspects := []aspectSpec{{1, 1}, {2, 3}, {3, 2}, {1, 2}, {2, 1}}
+	aspects := []aspectSpec{{1, 1}, {2, 3}, {3, 2}, {1, 2}, {2, 1}, {3, 1}, {1, 3}, {5, 2}, {2, 5}}
 
 	scanBox := func(bx0, bx1, by0, by1 float64) error {
 		dx := math.Max(bx1-bx0, 1.0)
@@ -3452,7 +3679,7 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 					minWedge = w
 				}
 			}
-			if minWedge < 5 {
+			if minWedge < 4 {
 				return
 			}
 			rhoN := float64(wN) / float64(wedgeNS)
@@ -3478,7 +3705,7 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 			dNW := day07PoissonDepletionLLR(float64(aNW), lamArm)
 			dSE := day07PoissonDepletionLLR(float64(aSE), lamArm)
 			minArmDepl := math.Min(math.Min(dNE, dSW), math.Min(dNW, dSE))
-			if minArmDepl >= 6.0 {
+			if minArmDepl >= 4.5 {
 				sumDepl := dNE + dSW + dNW + dSE
 				voidPeaks = append(voidPeaks, day07VoidPeak{
 					cx0:        originX + float64(cx)*cellW,
@@ -3502,7 +3729,7 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 				if t == 0 && r < 7 {
 					continue
 				}
-				if r == 4 && t > 1 {
+				if r <= 4 && t > 1 {
 					continue
 				}
 				if t > r/3 {
@@ -3766,7 +3993,7 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 			}
 			for _, l1 := range posW {
 				for _, l2 := range negW {
-					if cand, ok := day07EvalCandPair(l1, l2, pts, m, true, rhoGlobal); ok {
+					if cand, ok := day07EvalCandPair(l1, l2, pts, localIDs, m, true, rhoGlobal); ok {
 						insertTop(cand)
 					}
 				}
@@ -3801,7 +4028,7 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 		var posLine, negLine day07CandLine
 		hasPosLine, hasNegLine := false, false
 		if len(posArmIDs) >= 4 {
-			if fa, fb, fc, fPos, ok := day07FitOrthogonalTrimmed(pts, posArmIDs, 4.5); ok && fPos {
+			if fa, fb, fc, fPos, ok := day07FitOrthogonalTrimmed(pts, posArmIDs, 2.8); ok && fPos {
 				ap := day07BuildApproxLineFromPts(true, fa, fb, fc, pts, localIDs, tol)
 				if len(ap.pts) >= 4 {
 					ux, uy := -ap.b, ap.a
@@ -3814,7 +4041,7 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 			}
 		}
 		if len(negArmIDs) >= 4 {
-			if fa, fb, fc, fPos, ok := day07FitOrthogonalTrimmed(pts, negArmIDs, 4.5); ok && !fPos {
+			if fa, fb, fc, fPos, ok := day07FitOrthogonalTrimmed(pts, negArmIDs, 2.8); ok && !fPos {
 				ap := day07BuildApproxLineFromPts(false, fa, fb, fc, pts, localIDs, tol)
 				if len(ap.pts) >= 4 {
 					ux, uy := -ap.b, ap.a
@@ -3827,13 +4054,175 @@ func day07Find2DTemplateCands(ctx context.Context, pts []day07ShiftedPt, subset 
 			}
 		}
 		if hasPosLine && hasNegLine {
-			if cand, ok := day07EvalCandPair(posLine, negLine, pts, m, true, rhoGlobal); ok && cand.minArm >= 3 {
+			if cand, ok := day07EvalCandPair(posLine, negLine, pts, localIDs, m, true, rhoGlobal); ok && cand.minArm >= 3 {
 				insertTop(cand)
 			}
 			if mx, my, snapped := day07TrySymmetrySnap(pts, posArmIDs, negArmIDs, int64(math.Round(pk.cx0)), int64(math.Round(pk.cy0)), math.Max(15.0, 0.25*maxR)); snapped {
 				if snapCand, okSnap := day07ScoreLinesAtCenter(posLine, negLine, big.NewInt(mx), big.NewInt(my), posLine.ux, posLine.uy, negLine.ux, negLine.uy, pts, m, true, rhoGlobal, 0); okSnap && snapCand.minArm >= 3 {
 					insertTop(snapCand)
 				}
+			}
+		}
+
+		// Direct continuous 2D-shape X evaluation for thick/bold/wide-band/curved X peaks.
+		if len(localIDs) >= 12 {
+			rx := math.Max(pk.rx, 4.0)
+			ry := math.Max(pk.ry, 4.0)
+			rBox := math.Max(rx, ry)
+			armSlope := math.Min(math.Max(ry/rx, 0.25), 4.0)
+			diagNorm := math.Hypot(armSlope, 1.0)
+			halfStroke := math.Max(1.5, 0.5*pk.strokeW)
+			step2D := math.Max(1.0, math.Min(halfStroke*0.5, rBox*0.04))
+			armLen := math.Hypot(rx, ry)
+			boxArea := (2.3 * rx) * (2.3 * ry)
+			bgArea := math.Max(boxArea-4.0*armLen*(2.0*halfStroke), 1.0)
+
+			eval2DCenter := func(cxF, cyF float64) (day07XCandidate, bool) {
+				var kNE, kSW, kNW, kSE, bgPts, cardPts int
+				l1Set := make(map[int]bool)
+				l2Set := make(map[int]bool)
+				for _, id := range localIDs {
+					dx := float64(pts[id].sx) - cxF
+					dy := float64(pts[id].sy) - cyF
+					if math.Abs(dx) > 1.15*rx || math.Abs(dy) > 1.15*ry {
+						continue
+					}
+					if math.Abs(dx) <= halfStroke && math.Abs(dy) <= halfStroke {
+						continue
+					}
+					uDist := math.Abs(dy-armSlope*dx) / diagNorm
+					vDist := math.Abs(dy+armSlope*dx) / diagNorm
+					inU := uDist <= halfStroke
+					inV := vDist <= halfStroke
+					if inU && !inV {
+						l1Set[id] = true
+						if dx > 0 {
+							kNE++
+						} else {
+							kSW++
+						}
+					} else if inV && !inU {
+						l2Set[id] = true
+						if dx < 0 {
+							kNW++
+						} else {
+							kSE++
+						}
+					} else if inU && inV {
+						if dx*dy >= 0 {
+							l1Set[id] = true
+							if dx > 0 {
+								kNE++
+							} else {
+								kSW++
+							}
+						} else {
+							l2Set[id] = true
+							if dx < 0 {
+								kNW++
+							} else {
+								kSE++
+							}
+						}
+					} else {
+						bgPts++
+						rr := math.Hypot(dx, dy)
+						if rr >= 0.25*rBox && rr <= rBox {
+							adx, ady := math.Abs(dx), math.Abs(dy)
+							if adx <= 0.35*ady || ady <= 0.35*adx {
+								cardPts++
+							}
+						}
+					}
+				}
+				minArm := kNE
+				maxArm := kNE
+				for _, v := range []int{kSW, kNW, kSE} {
+					if v < minArm {
+						minArm = v
+					}
+					if v > maxArm {
+						maxArm = v
+					}
+				}
+				diagTot := kNE + kSW + kNW + kSE
+				if minArm < 3 || diagTot < 3*cardPts {
+					return day07XCandidate{}, false
+				}
+				rhoBg := math.Max(float64(bgPts)/bgArea, rhoGlobal)
+				lamArm := rhoBg * armLen * (2.0 * halfStroke)
+				llrNE := day07PoissonLLR(float64(kNE), lamArm)
+				llrSW := day07PoissonLLR(float64(kSW), lamArm)
+				llrNW := day07PoissonLLR(float64(kNW), lamArm)
+				llrSE := day07PoissonLLR(float64(kSE), lamArm)
+				minArmLLR := math.Min(math.Min(llrNE, llrSW), math.Min(llrNW, llrSE))
+				if minArmLLR < 6.0 {
+					return day07XCandidate{}, false
+				}
+				sumLLR := llrNE + llrSW + llrNW + llrSE
+				excessLLR := math.Min(sumLLR-4.0*minArmLLR, 4.0*minArmLLR)
+				balFactor := float64(minArm) / math.Max(float64(maxArm), 1.0)
+				symmRank, symmFac := 1, 1.08
+				if math.Abs(armSlope-1.0) < 0.08 {
+					symmRank, symmFac = 2, 1.15
+				}
+				u1x := 1.0 / diagNorm
+				u1y := armSlope / diagNorm
+				u2x := 1.0 / diagNorm
+				u2y := -armSlope / diagNorm
+				cxI := int64(math.Round(cxF))
+				cyI := int64(math.Round(cyF))
+				return day07XCandidate{
+					score:       (minArmLLR + 0.15*excessLLR) * balFactor * symmFac,
+					minArmLLR:   minArmLLR,
+					minArm:      minArm,
+					symmRank:    symmRank,
+					symmFac:     symmFac,
+					totalPts:    diagTot,
+					bestR:       rBox,
+					cx:          big.NewInt(cxI),
+					cy:          big.NewInt(cyI),
+					cxS:         float64(cxI),
+					cyS:         float64(cyI),
+					k1L:         kSW,
+					k1R:         kNE,
+					k2L:         kNW,
+					k2R:         kSE,
+					w1Eff:       2.0 * halfStroke,
+					w2Eff:       2.0 * halfStroke,
+					u1x:         u1x,
+					u1y:         u1y,
+					u2x:         u2x,
+					u2y:         u2y,
+					balFactor:   balFactor,
+					localPurity: 1.0,
+					l1Set:       l1Set,
+					l2Set:       l2Set,
+				}, true
+			}
+
+			var best2D day07XCandidate
+			found2D := false
+			for dyStep := -2; dyStep <= 2; dyStep++ {
+				for dxStep := -2; dxStep <= 2; dxStep++ {
+					cand, ok := eval2DCenter(pk.cx0+float64(dxStep)*step2D, pk.cy0+float64(dyStep)*step2D)
+					if ok && (!found2D || cand.minArmLLR > best2D.minArmLLR+1e-6 || (math.Abs(cand.minArmLLR-best2D.minArmLLR) <= 1e-6 && cand.score > best2D.score)) {
+						best2D = cand
+						found2D = true
+					}
+				}
+			}
+			if found2D {
+				if mx, my, snapped := day07TrySymmetrySnap(pts, posArmIDs, negArmIDs, best2D.cx.Int64(), best2D.cy.Int64(), math.Max(15.0, 0.25*rBox)); snapped {
+					if snap2D, okSnap := eval2DCenter(float64(mx), float64(my)); okSnap && snap2D.minArmLLR >= best2D.minArmLLR*0.90 {
+						best2D = snap2D
+					}
+				} else if ux, uy, okPt := day07SnapUniqueCenterPoint(pts, sortedX, best2D.cxS, best2D.cyS, math.Max(2.0, 0.08*rBox), nil, nil); okPt {
+					if snap2D, okSnap := eval2DCenter(float64(ux), float64(uy)); okSnap && snap2D.minArmLLR >= best2D.minArmLLR*0.90 {
+						best2D = snap2D
+					}
+				}
+				insertTop(best2D)
 			}
 		}
 	}
@@ -3992,7 +4381,7 @@ func day07RefineVoidX(pts []day07ShiftedPt, sortedX []int, vp day07VoidPeak) (in
 		dNW := day07PoissonDepletionLLR(float64(aNW), lamArm)
 		dSE := day07PoissonDepletionLLR(float64(aSE), lamArm)
 		minArmDepl := math.Min(math.Min(dNE, dSW), math.Min(dNW, dSE))
-		if minArmDepl < 14.0 {
+		if minArmDepl < 6.5 {
 			return 0, 0, 0, false
 		}
 
@@ -4070,14 +4459,47 @@ func day07LocalLatticeStep(pts []day07ShiftedPt, bgIDs []int, a, b int64) float6
 	if len(diffs) < 3 {
 		return 1.0
 	}
-	sort.Slice(diffs, func(i, j int) bool { return diffs[i] < diffs[j] })
-	return float64(diffs[len(diffs)/2])
+	g := diffs[0]
+	for i := 1; i < len(diffs); i++ {
+		g = gcd64(g, diffs[i])
+		if g == 1 {
+			break
+		}
+	}
+	if g >= 2 {
+		return float64(g)
+	}
+	counts := make(map[int64]int, len(diffs))
+	var modeStep int64
+	modeCount := 0
+	for _, d := range diffs {
+		c := counts[d] + 1
+		counts[d] = c
+		if c > modeCount || (c == modeCount && d < modeStep) {
+			modeCount = c
+			modeStep = d
+		}
+	}
+	if modeStep >= 2 && modeCount*2 >= len(diffs) {
+		multCount := 0
+		for _, d := range diffs {
+			if d%modeStep == 0 {
+				multCount++
+			}
+		}
+		if multCount*4 >= len(diffs)*3 {
+			return float64(modeStep)
+		}
+	}
+	return 1.0
 }
 
-func day07ParallelLineBaseline(pts []day07ShiftedPt, bgIDs []int, a, b int64, cxS, cyS, ux, uy, r float64) (float64, float64) {
+func day07ParallelLineBaseline(pts []day07ShiftedPt, bgIDs []int, a, b int64, cxS, cyS, ux, uy, r, rhoEff float64) (float64, float64) {
 	if len(bgIDs) < 12 {
 		return 0, 0
 	}
+	norm := math.Hypot(float64(a), float64(b))
+	lamBin := rhoEff * r * (1.0 / math.Max(norm, 1.0))
 	cCenter := float64(a)*cxS + float64(b)*cyS
 	tCenter := ux*cxS + uy*cyS
 	leftCounts := make(map[int64]int)
@@ -4107,7 +4529,11 @@ func day07ParallelLineBaseline(pts []day07ShiftedPt, bgIDs []int, a, b int64, cx
 			vals = append(vals, v)
 		}
 		sort.Ints(vals)
-		return float64(vals[len(vals)-3])
+		v := float64(vals[len(vals)-3])
+		if v < 3 || day07PoissonLLR(v, math.Max(lamBin, 1e-6)) <= 4.0+math.Log(float64(len(m))) {
+			return 0
+		}
+		return v
 	}
 	return thirdLargest(leftCounts), thirdLargest(rightCounts)
 }
@@ -4146,6 +4572,9 @@ func day07RescoreLocalDensity(cand day07XCandidate, pts []day07ShiftedPt, sorted
 		if cand.l1Set[id] || cand.l2Set[id] {
 			continue
 		}
+		if cand.isSymmShape && math.Hypot(px-cand.cxS, py-cand.cyS) < 0.45*cand.bestR {
+			continue
+		}
 		nBgOuter++
 		if px >= xInLo && px <= xInHi && py >= yInLo && py <= yInHi {
 			nBgInner++
@@ -4158,7 +4587,7 @@ func day07RescoreLocalDensity(cand day07XCandidate, pts []day07ShiftedPt, sorted
 			}
 			if px >= xCoreLo && px <= xCoreHi && py >= yCoreLo && py <= yCoreHi {
 				nBgCore++
-				if px >= xTightLo && px <= xTightHi && py >= yTightLo && py <= yTightHi {
+				if !cand.isSymmShape && px >= xTightLo && px <= xTightHi && py >= yTightLo && py <= yTightHi {
 					nBgTight++
 				}
 			}
@@ -4166,6 +4595,18 @@ func day07RescoreLocalDensity(cand day07XCandidate, pts []day07ShiftedPt, sorted
 	}
 
 	nTotalBg := len(sortedX) - cand.totalPts
+	if cand.isSymmShape && len(sortedX) <= 32 {
+		innerWaistPts := 0
+		for _, id := range sortedX {
+			if cand.l1Set[id] || cand.l2Set[id] {
+				continue
+			}
+			if math.Hypot(float64(pts[id].sx)-cand.cxS, float64(pts[id].sy)-cand.cyS) < 0.45*cand.bestR {
+				innerWaistPts++
+			}
+		}
+		nTotalBg -= innerWaistPts
+	}
 	var rhoGlobalBg float64
 	if nTotalBg <= 0 {
 		rhoGlobalBg = 0.05 / math.Max(globalArea, 1.0)
@@ -4218,7 +4659,7 @@ func day07RescoreLocalDensity(cand day07XCandidate, pts []day07ShiftedPt, sorted
 		}
 	}
 	if cand.isSymmShape && cardBgInner > 0 {
-		cardArea := 4.0 * 0.5 * (2.0 * math.Atan(0.35)) * (1.05 * r) * (1.05 * r)
+		cardArea := 4.0 * 0.5 * (2.0 * math.Atan(0.35)) * ((1.05*r)*(1.05*r) - (0.45*r)*(0.45*r))
 		if rc := float64(cardBgInner) / math.Max(cardArea, 1.0); rc > rhoLocal {
 			rhoLocal = rc
 		}
@@ -4268,22 +4709,23 @@ func day07RescoreLocalDensity(cand day07XCandidate, pts []day07ShiftedPt, sorted
 	lam2L := rhoEff2 * r * w2Eff
 	lam2R := lam2L
 	if cand.isExact1 && len(bgInnerIDs) >= 12 {
-		p3L, p3R := day07ParallelLineBaseline(pts, bgInnerIDs, cand.ea1, cand.eb1, cand.cxS, cand.cyS, cand.u1x, cand.u1y, r)
+		p3L, p3R := day07ParallelLineBaseline(pts, bgInnerIDs, cand.ea1, cand.eb1, cand.cxS, cand.cyS, cand.u1x, cand.u1y, r, rhoEff1)
 		lam1L = math.Max(lam1L, p3L)
 		lam1R = math.Max(lam1R, p3R)
 	}
 	if cand.isExact2 && len(bgInnerIDs) >= 12 {
-		p3L, p3R := day07ParallelLineBaseline(pts, bgInnerIDs, cand.ea2, cand.eb2, cand.cxS, cand.cyS, cand.u2x, cand.u2y, r)
+		p3L, p3R := day07ParallelLineBaseline(pts, bgInnerIDs, cand.ea2, cand.eb2, cand.cxS, cand.cyS, cand.u2x, cand.u2y, r, rhoEff2)
 		lam2L = math.Max(lam2L, p3L)
 		lam2R = math.Max(lam2R, p3R)
 	}
 	if !cand.isSymmShape && len(bgInnerIDs) >= 12 {
-		stripBaseline := func(ux, uy, wEff float64) (float64, float64) {
+		stripBaseline := func(ux, uy, wEff, rhoArm float64) (float64, float64) {
 			if ux == 0 && uy == 0 {
 				return 0, 0
 			}
 			nx, ny := -uy, ux
 			binW := math.Max(wEff, 1.5)
+			lamBin := rhoArm * r * binW
 			halfW := 0.5 * wEff
 			leftBins := make(map[int]int)
 			rightBins := make(map[int]int)
@@ -4319,20 +4761,26 @@ func day07RescoreLocalDensity(cand day07XCandidate, pts []day07ShiftedPt, sorted
 					vals = append(vals, v)
 				}
 				sort.Ints(vals)
+				var v float64
 				if len(vals) >= 3 {
-					return float64(vals[len(vals)-3])
+					v = float64(vals[len(vals)-3])
+				} else {
+					v = float64(vals[len(vals)-2]) * 0.75
 				}
-				return float64(vals[len(vals)-2]) * 0.75
+				if v < 3 || day07PoissonLLR(v, math.Max(lamBin, 1e-6)) <= 4.0+math.Log(float64(len(m))) {
+					return 0
+				}
+				return v
 			}
 			return secondOrThird(leftBins), secondOrThird(rightBins)
 		}
 		if cand.u1x != 0 || cand.u1y != 0 {
-			sL, sR := stripBaseline(cand.u1x, cand.u1y, w1Eff)
+			sL, sR := stripBaseline(cand.u1x, cand.u1y, w1Eff, rhoEff1)
 			lam1L = math.Max(lam1L, sL)
 			lam1R = math.Max(lam1R, sR)
 		}
 		if cand.u2x != 0 || cand.u2y != 0 {
-			sL, sR := stripBaseline(cand.u2x, cand.u2y, w2Eff)
+			sL, sR := stripBaseline(cand.u2x, cand.u2y, w2Eff, rhoEff2)
 			lam2L = math.Max(lam2L, sL)
 			lam2R = math.Max(lam2R, sR)
 		}
@@ -4463,10 +4911,39 @@ func day07DetectXOnSubset(ctx context.Context, pts []day07ShiftedPt, subset []in
 			return day07XCandidate{}, false, err
 		}
 		for _, l2 := range negExactW {
-			if cand, ok := day07EvalCandPair(l1, l2, pts, m, small, rhoBase); ok {
+			if cand, ok := day07EvalCandPair(l1, l2, pts, sortedX, m, small, rhoBase); ok {
 				insertTop(cand)
 			}
 		}
+	}
+
+	pairSameSign := func(cands []day07CandLine, minArmReq int, maxCos float64) error {
+		limit := len(cands)
+		if limit > 15 {
+			limit = 15
+		}
+		for i := 0; i < limit; i++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			l1 := cands[i]
+			for j := i + 1; j < limit; j++ {
+				l2 := cands[j]
+				if math.Abs(l1.ux*l2.ux+l1.uy*l2.uy) > maxCos {
+					continue
+				}
+				if cand, ok := day07EvalCandPair(l1, l2, pts, sortedX, m, small, rhoBase); ok && cand.minArm >= minArmReq {
+					insertTop(cand)
+				}
+			}
+		}
+		return nil
+	}
+	if err := pairSameSign(posExactW, 0, 0.866); err != nil {
+		return day07XCandidate{}, false, err
+	}
+	if err := pairSameSign(negExactW, 0, 0.866); err != nil {
+		return day07XCandidate{}, false, err
 	}
 
 	var voidPeaks []day07VoidPeak
@@ -4510,10 +4987,16 @@ func day07DetectXOnSubset(ctx context.Context, pts []day07ShiftedPt, subset []in
 					return day07XCandidate{}, false, err
 				}
 				for _, l2 := range negApproxW {
-					if cand, ok := day07EvalCandPair(l1, l2, pts, m, true, rhoBase); ok && cand.minArm >= 3 {
+					if cand, ok := day07EvalCandPair(l1, l2, pts, sortedX, m, true, rhoBase); ok && cand.minArm >= 3 {
 						insertTop(cand)
 					}
 				}
+			}
+			if err := pairSameSign(posApproxW, 3, 0.866); err != nil {
+				return day07XCandidate{}, false, err
+			}
+			if err := pairSameSign(negApproxW, 3, 0.866); err != nil {
+				return day07XCandidate{}, false, err
 			}
 
 			// Detector D: Multi-scale 2D X-template & Void-X peaks.
@@ -4553,7 +5036,7 @@ func day07DetectXOnSubset(ctx context.Context, pts []day07ShiftedPt, subset []in
 	// Tier C fallback: Void-X peaks (only used if no Tier S/A or strong Tier B positive X exists).
 	if !found || best.tier < 2 {
 		for _, vp := range voidPeaks {
-			if vx, vy, minArmDepl, ok := day07RefineVoidX(pts, sortedX, vp); ok && minArmDepl >= 14.0 {
+			if vx, vy, minArmDepl, ok := day07RefineVoidX(pts, sortedX, vp); ok && minArmDepl >= 6.5 {
 				symmRank, symmFac := 1, 1.08
 				if vp.ax == vp.ay {
 					symmRank, symmFac = 2, 1.15
@@ -5054,6 +5537,61 @@ func solveDay07Part2(ctx context.Context, input string) (string, error) {
 
 	center, err := findDay07GiantXV2(ctx, allPoints, subsets)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", err
+		}
+		hasNonInt := false
+		for _, pt := range data.known {
+			if !pt.x.IsInt() || !pt.y.IsInt() {
+				hasNonInt = true
+				break
+			}
+		}
+		if hasNonInt {
+			dedupRounded := func(filter func(name string) bool) []day07IntPoint {
+				seen := make(map[string]bool)
+				var out []day07IntPoint
+				for name, pt := range data.known {
+					if filter != nil && !filter(name) {
+						continue
+					}
+					xi := day07RoundRatToBigInt(pt.x)
+					yi := day07RoundRatToBigInt(pt.y)
+					key := xi.String() + "," + yi.String()
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+					out = append(out, day07IntPoint{x: xi, y: yi})
+				}
+				sort.Slice(out, func(i, j int) bool {
+					if cmp := out[i].x.Cmp(out[j].x); cmp != 0 {
+						return cmp < 0
+					}
+					return out[i].y.Cmp(out[j].y) < 0
+				})
+				return out
+			}
+			roundedAll := dedupRounded(nil)
+			var roundedSubsets [][]day07IntPoint
+			addRoundedSubset := func(sub []day07IntPoint, maxFrac bool) {
+				if len(sub) < 4 || len(sub) >= len(roundedAll) {
+					return
+				}
+				if maxFrac && len(roundedAll) >= 20 && len(sub)*10 >= len(roundedAll)*9 {
+					return
+				}
+				roundedSubsets = append(roundedSubsets, sub)
+			}
+			addRoundedSubset(dedupRounded(func(name string) bool { return data.sinks[name] }), false)
+			if len(data.shovelVars) > 0 {
+				addRoundedSubset(dedupRounded(func(name string) bool { return data.sinks[name] && !data.shovelVars[name] }), false)
+				addRoundedSubset(dedupRounded(func(name string) bool { return !data.shovelVars[name] }), false)
+			}
+			if rCenter, rErr := findDay07GiantXV2(ctx, roundedAll, roundedSubsets); rErr == nil {
+				return fmt.Sprintf("%s,%s", rCenter.x.String(), rCenter.y.String()), nil
+			}
+		}
 		return "", err
 	}
 
