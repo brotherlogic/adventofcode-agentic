@@ -828,6 +828,20 @@ func TestSolveDay07Part2DistractorsAndInvalid(t *testing.T) {
 		{name: "only regular lattice", input: buildLattice},
 	}
 
+	for seed := int64(1); seed <= 5; seed++ {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(9000 + seed))
+		appendDay07Noise(&sb, &idx, rng, 468, 10000, 15000, 12800, 14700)
+		invalidCases = append(invalidCases, struct {
+			name  string
+			input string
+		}{
+			name:  fmt.Sprintf("pure_random_468_seed_%d", seed),
+			input: sb.String(),
+		})
+	}
+
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, err := solveDay07Part2(context.Background(), tc.input); err == nil {
@@ -847,6 +861,219 @@ func TestSolveDay07Part2ContextCanceled(t *testing.T) {
 	if _, err := solveDay07Part2(ctx, sb.String()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got error %v, want context.Canceled", err)
 	}
+}
+
+func TestSolveDay07Part2Sparse468AndDetectorGaps(t *testing.T) {
+	t.Run("exact 4pt per arm 45-deg X in 468 points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(46801))
+		appendDay07Noise(&sb, &idx, rng, 452, 10000, 15000, 12800, 14700)
+		appendDay07XPoints(&sb, &idx, 12450, 13750, 1, 1, 1, -1, []int64{-800, -520, -280, -90, 90, 280, 520, 800}, false)
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12450,13750" {
+			t.Fatalf("got %q, want %q", got, "12450,13750")
+		}
+	})
+
+	t.Run("exact 4pt per arm coprime 7/11 X in 468 points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(46802))
+		appendDay07Noise(&sb, &idx, rng, 452, 10000, 15000, 12800, 14700)
+		appendDay07XPoints(&sb, &idx, 12600, 13700, 11, 7, 11, -7, []int64{-20, -14, -8, -3, 3, 8, 14, 20}, false)
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12600,13700" {
+			t.Fatalf("got %q, want %q", got, "12600,13700")
+		}
+	})
+
+	t.Run("jittered +-1 45-deg giant X R=1200 in 468 points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(46803))
+		appendDay07Noise(&sb, &idx, rng, 420, 10000, 15000, 12800, 14700)
+		cx, cy := int64(12500), int64(13750)
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx, cy)
+		idx++
+		for k := int64(-1200); k <= 1200; k += 100 {
+			if k == 0 {
+				continue
+			}
+			j1 := rng.Int63n(3) - 1
+			j2 := rng.Int63n(3) - 1
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k, cy+k+j1)
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k, cy-k+j2)
+			idx++
+		}
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12500,13750" {
+			t.Fatalf("got %q, want %q", got, "12500,13750")
+		}
+	})
+
+	t.Run("bresenham rounded 31-deg slope +-0.6 giant X R=1500 in 468 points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(46804))
+		appendDay07Noise(&sb, &idx, rng, 420, 10000, 15000, 12800, 14700)
+		cx, cy := int64(12500), int64(13750)
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx, cy)
+		idx++
+		for dx := int64(-1500); dx <= 1500; dx += 125 {
+			if dx == 0 {
+				continue
+			}
+			dy := int64(math.Round(0.6 * float64(dx)))
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+dx, cy+dy)
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+dx, cy-dy)
+			idx++
+		}
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12500,13750" {
+			t.Fatalf("got %q, want %q", got, "12500,13750")
+		}
+	})
+
+	t.Run("exact thin minArm=2 8-pt giant X in 468 points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(46805))
+		appendDay07Noise(&sb, &idx, rng, 460, 10000, 15000, 12800, 14700)
+		appendDay07XPoints(&sb, &idx, 12345, 13654, 1, 1, 1, -1, []int64{-120, -45, 45, 120}, false)
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12345,13654" {
+			t.Fatalf("got %q, want %q", got, "12345,13654")
+		}
+	})
+
+	t.Run("rotated exact X with two positive slopes +1/4 and +3/1 in 468 points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(46806))
+		appendDay07Noise(&sb, &idx, rng, 452, 10000, 15000, 12800, 14700)
+		appendDay07XPoints(&sb, &idx, 12500, 13700, 4, 1, 1, 3, []int64{-80, -50, -30, -10, 10, 30, 50, 80}, false)
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12500,13700" {
+			t.Fatalf("got %q, want %q", got, "12500,13700")
+		}
+	})
+
+	t.Run("thick bold wide-band X aspect 5:2 in 5000x2000 box with unique center", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(46807))
+		cx, cy := int64(12500), int64(13750)
+		// Emit unique center point at crossing.
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx, cy)
+		idx++
+		// 48 points in a wide 5:2 bold X (half-span X=500, Y=200, stroke width ~15% of radius).
+		for s := int64(-480); s <= 480; s += 80 {
+			if s == 0 {
+				continue
+			}
+			for _, w := range []int64{-24, 0, 24} {
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+s+w, cy+(s*2)/5)
+				idx++
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+s+w, cy-(s*2)/5)
+				idx++
+			}
+		}
+		// Remaining background noise up to 468 points outside the immediate X box.
+		for idx < 468 {
+			x := 10000 + rng.Int63n(5001)
+			y := 12800 + rng.Int63n(1901)
+			if x >= cx-550 && x <= cx+550 && y >= cy-250 && y <= cy+250 {
+				continue
+			}
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), x, y)
+			idx++
+		}
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12500,13750" {
+			t.Fatalf("got %q, want %q", got, "12500,13750")
+		}
+	})
+
+	t.Run("12-vertex hollow block-letter X with inner cardinal notches at 0.25R", func(t *testing.T) {
+		cx, cy := int64(12500), int64(13750)
+		// Outer corner vertices around R~100 (maxR/minR ~ 1.25) plus inner cardinal notches at 0.25R.
+		pts := [][2]int64{
+			{75, 100}, {95, 100}, {100, 75},
+			{-75, 100}, {-95, 100}, {-100, 75},
+			{75, -100}, {95, -100}, {100, -75},
+			{-75, -100}, {-95, -100}, {-100, -75},
+			// Inner cardinal notches at distance 25 (= 0.25*100)
+			{0, 25}, {0, -25}, {25, 0}, {-25, 0},
+		}
+		var sb strings.Builder
+		for i, p := range pts {
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(i), cx+p[0], cy+p[1])
+		}
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12500,13750" {
+			t.Fatalf("got %q, want %q", got, "12500,13750")
+		}
+	})
+
+	t.Run("negative-space void-X carved out of 468-point field", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		cx, cy := int64(12500), int64(13750)
+		// 24x22 grid = 528 cells minus carved X leaves ~460 points.
+		for gy := int64(-11); gy <= 10; gy++ {
+			for gx := int64(-12); gx <= 11; gx++ {
+				if gx >= -8 && gx <= 8 && gy >= -8 && gy <= 8 {
+					d1 := gx - gy
+					if d1 < 0 {
+						d1 = -d1
+					}
+					d2 := gx + gy
+					if d2 < 0 {
+						d2 = -d2
+					}
+					if d1 <= 1 || d2 <= 1 {
+						continue
+					}
+				}
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+gx*10, cy+gy*10)
+				idx++
+			}
+		}
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12500,13750" {
+			t.Fatalf("got %q, want %q", got, "12500,13750")
+		}
+	})
 }
 
 func TestDay07Part2Registered(t *testing.T) {
