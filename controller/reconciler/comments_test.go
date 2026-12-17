@@ -591,6 +591,84 @@ func TestFormatCleanSlateIssueBody(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("clean_slate_protocol", func(t *testing.T) {
+		p1 := formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              2025,
+			Day:               4,
+			Part:              1,
+			Cycle:             2,
+			MaxWrongRetries:   8,
+			MaxRuntimeRetries: 5,
+		})
+		for _, want := range []string{
+			"### Clean-Slate Protocol (Follow In Order)",
+			"1. **Read the spec cold first:**",
+			"2. **Do not anchor on or reuse the failed Part 1 code:**",
+			"3. **Identify what not to repeat without reading code:**",
+			"4. **Delete the old Part 1 implementation before coding:**",
+			"5. **Challenge assumptions & document the shift:**",
+			"`aocctl spec --year 2025 --day 4 --part 1`",
+			"`solver/puzzles/y2025/day04.go`",
+			"`git log -n 10 --oneline -- solver/puzzles/y2025/day04*.go`",
+			"Remove the existing Part 1 code and tests completely before implementing a fresh solver from a blank slate.",
+		} {
+			if !strings.Contains(p1, want) {
+				t.Fatalf("Part 1 clean-slate protocol missing %q:\n%s", want, p1)
+			}
+		}
+		for _, forbidden := range []string{
+			"keep Part 1 intact and passing",
+			"day04_part2.go",
+			"aocctl spec --year 2025 --day 4 --part 2",
+		} {
+			if strings.Contains(p1, forbidden) {
+				t.Fatalf("Part 1 clean-slate protocol unexpectedly contained %q:\n%s", forbidden, p1)
+			}
+		}
+
+		p2 := formatCleanSlateIssueBody(cleanSlateIssueParams{
+			Year:              2025,
+			Day:               4,
+			Part:              2,
+			Cycle:             2,
+			MaxWrongRetries:   8,
+			MaxRuntimeRetries: 5,
+			Bounds:            &pb.NumericBounds{HasLower: true, Lower: 100},
+		})
+		for _, want := range []string{
+			"### Clean-Slate Protocol (Follow In Order)",
+			"1. **Read the spec cold first:**",
+			"2. **Do not anchor on or reuse the failed Part 2 code:**",
+			"3. **Identify what not to repeat without reading code:**",
+			"4. **Delete the old Part 2 implementation before coding:**",
+			"5. **Challenge assumptions & document the shift:**",
+			"`aocctl spec --year 2025 --day 4 --part 1`",
+			"`aocctl spec --year 2025 --day 4 --part 2`",
+			"`solver/puzzles/y2025/day04.go`",
+			"`git log -n 10 --oneline -- solver/puzzles/y2025/day04*.go`",
+			"`day04_part2.go`",
+			"`day04_part2_test.go`",
+			"`day04.go`",
+			"keep Part 1 intact and passing",
+		} {
+			if !strings.Contains(p2, want) {
+				t.Fatalf("Part 2 clean-slate protocol missing %q:\n%s", want, p2)
+			}
+		}
+		protoIdx := strings.Index(p2, "### Clean-Slate Protocol (Follow In Order)")
+		constraintsIdx := strings.Index(p2, "### Known Objective Constraints")
+		if protoIdx < 0 || constraintsIdx < 0 || protoIdx >= constraintsIdx {
+			t.Fatalf("expected Clean-Slate Protocol before Known Objective Constraints (protoIdx=%d, constraintsIdx=%d):\n%s", protoIdx, constraintsIdx, p2)
+		}
+
+		lower := strings.ToLower(p2)
+		for _, forbidden := range []string{"session=", "cookie:", "authorization", "--- day", "--- part two ---", "your puzzle answer was"} {
+			if strings.Contains(lower, forbidden) {
+				t.Fatalf("clean-slate protocol leaked forbidden token %q:\n%s", forbidden, p2)
+			}
+		}
+	})
 }
 
 func TestFormatCycleTransitionComment(t *testing.T) {
