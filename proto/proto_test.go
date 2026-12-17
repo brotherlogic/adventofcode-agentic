@@ -428,3 +428,112 @@ func TestBackfillAttemptsMessagesAndServiceMethod(t *testing.T) {
 		t.Fatalf("expected Unimplemented from UnimplementedControllerServiceServer.BackfillAttempts, got %v", status.Code(err))
 	}
 }
+
+func TestVerifiedSolutionAttemptsRoundTrip(t *testing.T) {
+	cases := []int32{0, 1, 4}
+	for _, attempts := range cases {
+		want := &pb.VerifiedSolution{
+			Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2},
+			Answer:       "1795",
+			SolvedAtUnix: 1700006000,
+			BuildVersion: "v0.614.0",
+			DurationMs:   5,
+			DurationUs:   5123,
+			Attempts:     attempts,
+		}
+		var got pb.VerifiedSolution
+		assertRoundTrip(t, want, &got)
+		if got.GetAttempts() != attempts {
+			t.Fatalf("VerifiedSolution.Attempts mismatch: got %d, want %d", got.GetAttempts(), attempts)
+		}
+	}
+
+	wantMap := &pb.StoredSolutionsMap{
+		Entries: map[string]*pb.VerifiedSolution{
+			"2015-1-1": {
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+				Answer:       "74",
+				SolvedAtUnix: 1700006001,
+				BuildVersion: "v0.614.0",
+				DurationMs:   1,
+				DurationUs:   1100,
+				Attempts:     1,
+			},
+			"2015-1-2": {
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2},
+				Answer:       "1795",
+				SolvedAtUnix: 1700006002,
+				BuildVersion: "v0.614.0",
+				DurationMs:   2,
+				DurationUs:   2200,
+				Attempts:     4,
+			},
+			"2025-12-2": {
+				Puzzle:       &pb.PuzzleKey{Year: 2025, Day: 12, Part: 2},
+				Answer:       "auto",
+				SolvedAtUnix: 1700006003,
+				BuildVersion: "auto-claim",
+				Attempts:     0,
+			},
+		},
+	}
+	var gotMap pb.StoredSolutionsMap
+	assertRoundTrip(t, wantMap, &gotMap)
+	if got := gotMap.GetEntries()["2015-1-1"].GetAttempts(); got != 1 {
+		t.Fatalf("StoredSolutionsMap 2015-1-1 Attempts mismatch: got %d, want 1", got)
+	}
+	if got := gotMap.GetEntries()["2015-1-2"].GetAttempts(); got != 4 {
+		t.Fatalf("StoredSolutionsMap 2015-1-2 Attempts mismatch: got %d, want 4", got)
+	}
+	if got := gotMap.GetEntries()["2025-12-2"].GetAttempts(); got != 0 {
+		t.Fatalf("StoredSolutionsMap 2025-12-2 Attempts mismatch: got %d, want 0", got)
+	}
+}
+
+func TestStoredSolutionsMapLegacyWithoutAttemptsBackwardsCompatibility(t *testing.T) {
+	puzzleBytes, err := proto.Marshal(&pb.PuzzleKey{Year: 2015, Day: 1, Part: 1})
+	if err != nil {
+		t.Fatalf("marshal PuzzleKey failed: %v", err)
+	}
+
+	// Legacy VerifiedSolution payload with fields 1..6 only (omitting attempts field 7).
+	var legacyVerifiedRaw []byte
+	legacyVerifiedRaw = appendLegacyBytesField(legacyVerifiedRaw, 1, puzzleBytes)
+	legacyVerifiedRaw = appendLegacyBytesField(legacyVerifiedRaw, 2, []byte("280"))
+	legacyVerifiedRaw = appendLegacyVarintField(legacyVerifiedRaw, 3, 1700005000)
+	legacyVerifiedRaw = appendLegacyBytesField(legacyVerifiedRaw, 4, []byte("v0.613.0"))
+	legacyVerifiedRaw = appendLegacyVarintField(legacyVerifiedRaw, 5, 19)
+	legacyVerifiedRaw = appendLegacyVarintField(legacyVerifiedRaw, 6, 19420)
+
+	// Map entry message: field 1 = key string, field 2 = VerifiedSolution bytes.
+	var mapEntryRaw []byte
+	mapEntryRaw = appendLegacyBytesField(mapEntryRaw, 1, []byte("2015-1-1"))
+	mapEntryRaw = appendLegacyBytesField(mapEntryRaw, 2, legacyVerifiedRaw)
+
+	// StoredSolutionsMap: field 1 = repeated map entry.
+	var legacyMapRaw []byte
+	legacyMapRaw = appendLegacyBytesField(legacyMapRaw, 1, mapEntryRaw)
+
+	var gotMap pb.StoredSolutionsMap
+	if err := proto.Unmarshal(legacyMapRaw, &gotMap); err != nil {
+		t.Fatalf("unmarshal legacy StoredSolutionsMap failed: %v", err)
+	}
+
+	entry, ok := gotMap.GetEntries()["2015-1-1"]
+	if !ok {
+		t.Fatalf("expected entry 2015-1-1 in unmarshaled StoredSolutionsMap, got keys: %v", gotMap.GetEntries())
+	}
+	if entry.GetPuzzle().GetYear() != 2015 ||
+		entry.GetPuzzle().GetDay() != 1 ||
+		entry.GetPuzzle().GetPart() != 1 ||
+		entry.GetAnswer() != "280" ||
+		entry.GetSolvedAtUnix() != 1700005000 ||
+		entry.GetBuildVersion() != "v0.613.0" ||
+		entry.GetDurationMs() != 19 ||
+		entry.GetDurationUs() != 19420 {
+		t.Fatalf("unexpected legacy VerifiedSolution fields: %+v", entry)
+	}
+	if entry.GetAttempts() != 0 {
+		t.Fatalf("expected legacy VerifiedSolution Attempts == 0, got %d", entry.GetAttempts())
+	}
+}
