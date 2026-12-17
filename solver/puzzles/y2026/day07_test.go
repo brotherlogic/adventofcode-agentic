@@ -828,7 +828,7 @@ func TestSolveDay07Part2DistractorsAndInvalid(t *testing.T) {
 		{name: "only regular lattice", input: buildLattice},
 	}
 
-	for seed := int64(1); seed <= 5; seed++ {
+	for seed := int64(1); seed <= 10; seed++ {
 		var sb strings.Builder
 		idx := 0
 		rng := rand.New(rand.NewSource(9000 + seed))
@@ -838,6 +838,22 @@ func TestSolveDay07Part2DistractorsAndInvalid(t *testing.T) {
 			input string
 		}{
 			name:  fmt.Sprintf("pure_random_468_seed_%d", seed),
+			input: sb.String(),
+		})
+	}
+
+	// Normal SHOVEL tree with between & from rules inside 450 random noise points (no X).
+	{
+		var sb strings.Builder
+		sb.WriteString(day07SampleInput)
+		idx := 100
+		rng := rand.New(rand.NewSource(9099))
+		appendDay07Noise(&sb, &idx, rng, 450, 10000, 15000, 12800, 14700)
+		invalidCases = append(invalidCases, struct {
+			name  string
+			input string
+		}{
+			name:  "shovel_tree_plus_450_noise_no_X",
 			input: sb.String(),
 		})
 	}
@@ -1072,6 +1088,212 @@ func TestSolveDay07Part2Sparse468AndDetectorGaps(t *testing.T) {
 		}
 		if got != "12500,13750" {
 			t.Fatalf("got %q, want %q", got, "12500,13750")
+		}
+	})
+}
+
+func TestSolveDay07Part2GraphSegmentAndCompactVariants(t *testing.T) {
+	t.Run("shared-midpoint between X (5 points) in 463 noise points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(47001))
+		appendDay07Noise(&sb, &idx, rng, 463, 10000, 15000, 12800, 14700)
+		cx, cy := int64(12345), int64(13678)
+		nA, nB, nC, nD, nM := day07NameOf(idx), day07NameOf(idx+1), day07NameOf(idx+2), day07NameOf(idx+3), day07NameOf(idx+4)
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", nA, cx-210, cy-190)
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", nB, cx+210, cy+190)
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", nC, cx-190, cy+210)
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", nD, cx+190, cy-210)
+		fmt.Fprintf(&sb, "%s is between %s and %s\n", nM, nA, nB)
+		fmt.Fprintf(&sb, "%s is between %s and %s\n", nM, nC, nD)
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12345,13678" {
+			t.Fatalf("got %q, want %q", got, "12345,13678")
+		}
+	})
+
+	t.Run("crossing giant from segments X in 463 noise points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(47002))
+		appendDay07Noise(&sb, &idx, rng, 463, 10000, 15000, 12800, 14700)
+		cx, cy := int64(12400), int64(13800)
+		n1, n2, n3, n4 := day07NameOf(idx), day07NameOf(idx+1), day07NameOf(idx+2), day07NameOf(idx+3)
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", n1, cx-350, cy-350)
+		fmt.Fprintf(&sb, "%s is +700,+700 from %s\n", n2, n1)
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", n3, cx-350, cy+350)
+		fmt.Fprintf(&sb, "%s is +700,-700 from %s\n", n4, n3)
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12400,13800" {
+			t.Fatalf("got %q, want %q", got, "12400,13800")
+		}
+	})
+
+	t.Run("edge-drawn 12-vertex hollow block-letter X embedded in 456 noise points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(47003))
+		appendDay07Noise(&sb, &idx, rng, 456, 10000, 15000, 12800, 14700)
+		cx, cy := int64(13100), int64(13500)
+		outline := [][2]int64{
+			{-30, 50}, {-15, 50}, {0, 20}, {15, 50}, {30, 50}, {12, 0},
+			{30, -50}, {15, -50}, {0, -20}, {-15, -50}, {-30, -50}, {-12, 0},
+		}
+		names := make([]string, len(outline))
+		for i := range outline {
+			names[i] = day07NameOf(idx)
+			idx++
+		}
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", names[0], cx+outline[0][0], cy+outline[0][1])
+		for i := 1; i < len(outline); i++ {
+			dx := outline[i][0] - outline[i-1][0]
+			dy := outline[i][1] - outline[i-1][1]
+			fmt.Fprintf(&sb, "%s is %+d,%+d from %s\n", names[i], dx, dy, names[i-1])
+		}
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "13100,13500" {
+			t.Fatalf("got %q, want %q", got, "13100,13500")
+		}
+	})
+
+	t.Run("compact jittered Bresenham X radius 40 in 450 uniform noise points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(47004))
+		appendDay07Noise(&sb, &idx, rng, 450, 10000, 15000, 12800, 14700)
+		cx, cy := int64(11800), int64(13400)
+		fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx, cy)
+		idx++
+		for k := int64(-40); k <= 40; k += 8 {
+			if k == 0 {
+				continue
+			}
+			j1 := rng.Int63n(3) - 1
+			j2 := rng.Int63n(3) - 1
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k, cy+k+j1)
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k, cy-k+j2)
+			idx++
+		}
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "11800,13400" {
+			t.Fatalf("got %q, want %q", got, "11800,13400")
+		}
+	})
+
+	t.Run("thick jittered X with internal noise near arms and center", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(47005))
+		appendDay07Noise(&sb, &idx, rng, 410, 10000, 15000, 12800, 14700)
+		cx, cy := int64(12500), int64(13750)
+		// Add background points inside the X bounding box including near center/arms.
+		appendDay07Noise(&sb, &idx, rng, 20, cx-250, cx+250, cy-250, cy+250)
+		for k := int64(-240); k <= 240; k += 24 {
+			if k == 0 {
+				continue
+			}
+			j1 := rng.Int63n(5) - 2
+			j2 := rng.Int63n(5) - 2
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k, cy+k+j1)
+			idx++
+			fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k, cy-k+j2)
+			idx++
+		}
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12500,13750" {
+			t.Fatalf("got %q, want %q", got, "12500,13750")
+		}
+	})
+
+	t.Run("steep flat aspect-ratio 1:10 X in 452 noise points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(47006))
+		appendDay07Noise(&sb, &idx, rng, 452, 10000, 15000, 12800, 14700)
+		appendDay07XPoints(&sb, &idx, 12700, 13600, 10, 1, 10, -1, []int64{-80, -60, -40, -20, 20, 40, 60, 80}, false)
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12700,13600" {
+			t.Fatalf("got %q, want %q", got, "12700,13600")
+		}
+	})
+
+	t.Run("classic 5x7 AoC pixel-art letter X in 450 noise points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(47007))
+		appendDay07Noise(&sb, &idx, rng, 450, 10000, 15000, 12800, 14700)
+		cx, cy := int64(11500), int64(13200)
+		glyph := []string{
+			"#...#",
+			"#...#",
+			".#.#.",
+			"..#..",
+			".#.#.",
+			"#...#",
+			"#...#",
+		}
+		for r, row := range glyph {
+			for c, ch := range row {
+				if ch == '#' {
+					px := cx + int64(c-2)*12
+					py := cy + int64(3-r)*12
+					fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), px, py)
+					idx++
+				}
+			}
+		}
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "11500,13200" {
+			t.Fatalf("got %q, want %q", got, "11500,13200")
+		}
+	})
+
+	t.Run("fat hollow block-letter X (~25% stroke width) in 420 noise points", func(t *testing.T) {
+		var sb strings.Builder
+		idx := 0
+		rng := rand.New(rand.NewSource(47008))
+		appendDay07Noise(&sb, &idx, rng, 420, 10000, 15000, 12800, 14700)
+		cx, cy := int64(12200), int64(13900)
+		// Two parallel borders per arm separated by ~25% of half-span (R=100, border offset +-12).
+		for _, off := range []int64{-12, 12} {
+			for k := int64(-96); k <= 96; k += 16 {
+				if k >= -16 && k <= 16 {
+					continue
+				}
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k, cy+k+off)
+				idx++
+				fmt.Fprintf(&sb, "%s is at %d,%d\n", day07NameOf(idx), cx+k, cy-k+off)
+				idx++
+			}
+		}
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "12200,13900" {
+			t.Fatalf("got %q, want %q", got, "12200,13900")
 		}
 	})
 }
