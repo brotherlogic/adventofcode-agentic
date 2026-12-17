@@ -16,6 +16,7 @@ import (
 
 	"github.com/brotherlogic/adventofcode-agentic/controller/aoc"
 	"github.com/brotherlogic/adventofcode-agentic/controller/metrics"
+	"github.com/brotherlogic/adventofcode-agentic/controller/reconciler"
 	"github.com/brotherlogic/adventofcode-agentic/controller/solverclient"
 	"github.com/brotherlogic/adventofcode-agentic/controller/state"
 	"github.com/brotherlogic/adventofcode-agentic/controller/vault"
@@ -28,10 +29,11 @@ import (
 const DefaultSolveTimeout = 60 * time.Second
 
 // Reconciler is the narrow subset of controller/reconciler.Reconciler
-// required by Server for PostNextProblem, UnstickPuzzle, and expanded GetStatus RPCs.
+// required by Server for PostNextProblem, UnstickPuzzle, BackfillAttempts, and expanded GetStatus RPCs.
 type Reconciler interface {
 	PostNextProblem(ctx context.Context) (*pb.PostNextProblemResponse, error)
 	UnstickPuzzle(ctx context.Context, p *pb.PuzzleKey) (*pb.UnstickPuzzleResponse, error)
+	BackfillAttempts(ctx context.Context, entries []reconciler.BackfillEntry, overwrite, dryRun bool) (*reconciler.BackfillSummary, error)
 	Status() (active *pb.ActiveIssueStatus, dryRun bool, nextSubmitAllowedUnix int64)
 }
 
@@ -241,10 +243,78 @@ func (s *Server) UnstickPuzzle(ctx context.Context, req *pb.UnstickPuzzleRequest
 	return resp, nil
 }
 
-// BackfillAttempts is a placeholder until the real handler lands in a
-// follow-up sub-issue; it only exists so the RPC is explicitly implemented.
-func (s *Server) BackfillAttempts(_ context.Context, _ *pb.BackfillAttemptsRequest) (*pb.BackfillAttemptsResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "not implemented")
+// BackfillAttempts records per-puzzle submission-attempt counts on stored
+// solutions via the configured Reconciler. It is a thin wrapper: the request is
+// converted to reconciler entries and the per-entry results and counts are
+// mapped back onto the response. Per-entry validation problems are reported as
+// BACKFILL_STATUS_INVALID results rather than RPC errors.
+func (s *Server) BackfillAttempts(ctx context.Context, req *pb.BackfillAttemptsRequest) (*pb.BackfillAttemptsResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request must not be nil")
+	}
+	entries := make([]reconciler.BackfillEntry, 0, len(req.GetEntries()))
+	for i, e := range req.GetEntries() {
+		if e.GetPuzzle() == nil {
+			return nil, status.Errorf(codes.InvalidArgument, "entries[%d]: puzzle must not be nil", i)
+		}
+		p := e.GetPuzzle()
+		entries = append(entries, reconciler.BackfillEntry{
+			Year:     p.GetYear(),
+			Day:      p.GetDay(),
+			Part:     p.GetPart(),
+			Attempts: e.GetAttempts(),
+		})
+	}
+	if s.reconciler == nil {
+		return nil, status.Error(codes.FailedPrecondition, "reconciler is not configured")
+	}
+
+	summary, err := s.reconciler.BackfillAttempts(ctx, entries, req.GetOverwrite(), req.GetDryRun())
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrInvalidPuzzleKey):
+			return nil, status.Errorf(codes.InvalidArgument, "invalid puzzle: %v", err)
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			return nil, status.FromContextError(err).Err()
+		default:
+			return nil, status.Errorf(codes.Internal, "backfill attempts: %v", err)
+		}
+	}
+
+	resp := &pb.BackfillAttemptsResponse{}
+	if summary == nil {
+		return resp, nil
+	}
+	resp.Results = make([]*pb.BackfillResult, 0, len(summary.Results))
+	for _, r := range summary.Results {
+		resp.Results = append(resp.Results, &pb.BackfillResult{
+			Puzzle:           &pb.PuzzleKey{Year: r.Year, Day: r.Day, Part: r.Part},
+			Status:           backfillStatusToProto(r.Status),
+			PreviousAttempts: r.PreviousAttempts,
+			NewAttempts:      r.NewAttempts,
+			Reason:           r.Reason,
+		})
+	}
+	resp.Updated = summary.Updated
+	resp.Skipped = summary.Skipped
+	resp.Unchanged = summary.Unchanged
+	resp.Invalid = summary.Invalid
+	return resp, nil
+}
+
+func backfillStatusToProto(st reconciler.BackfillStatus) pb.BackfillStatus {
+	switch st {
+	case reconciler.BackfillStatusUpdated:
+		return pb.BackfillStatus_BACKFILL_STATUS_UPDATED
+	case reconciler.BackfillStatusUnchanged:
+		return pb.BackfillStatus_BACKFILL_STATUS_UNCHANGED
+	case reconciler.BackfillStatusSkippedExisting:
+		return pb.BackfillStatus_BACKFILL_STATUS_SKIPPED_EXISTING
+	case reconciler.BackfillStatusInvalid:
+		return pb.BackfillStatus_BACKFILL_STATUS_INVALID
+	default:
+		return pb.BackfillStatus_BACKFILL_STATUS_UNSPECIFIED
+	}
 }
 
 // GetPuzzleSpec returns clean Markdown-style puzzle prose for the requested

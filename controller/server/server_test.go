@@ -1031,6 +1031,23 @@ type fakeReconciler struct {
 	activeIssue           *pb.ActiveIssueStatus
 	dryRunSubmit          bool
 	nextSubmitAllowedUnix int64
+
+	backfillSummary *reconciler.BackfillSummary
+	backfillErr     error
+	backfillCalls   int
+	lastBackfill    struct {
+		entries   []reconciler.BackfillEntry
+		overwrite bool
+		dryRun    bool
+	}
+}
+
+func (f *fakeReconciler) BackfillAttempts(_ context.Context, entries []reconciler.BackfillEntry, overwrite, dryRun bool) (*reconciler.BackfillSummary, error) {
+	f.backfillCalls++
+	f.lastBackfill.entries = entries
+	f.lastBackfill.overwrite = overwrite
+	f.lastBackfill.dryRun = dryRun
+	return f.backfillSummary, f.backfillErr
 }
 
 func (f *fakeReconciler) PostNextProblem(_ context.Context) (*pb.PostNextProblemResponse, error) {
@@ -1611,15 +1628,184 @@ func TestHTTPHandler_ReconcilerAndRecorderMetrics(t *testing.T) {
 	}
 }
 
-func TestBackfillAttemptsStubReturnsUnimplemented(t *testing.T) {
-	srv := New(nil, solverclient.NewFakeClient(), DefaultSolveTimeout)
-	resp, err := srv.BackfillAttempts(context.Background(), &pb.BackfillAttemptsRequest{
-		Entries: []*pb.AttemptsEntry{{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}, Attempts: 1}},
+func backfillReq(overwrite, dryRun bool, entries ...*pb.AttemptsEntry) *pb.BackfillAttemptsRequest {
+	return &pb.BackfillAttemptsRequest{Entries: entries, Overwrite: overwrite, DryRun: dryRun}
+}
+
+func attemptsEntry(year, day, part, attempts int32) *pb.AttemptsEntry {
+	return &pb.AttemptsEntry{Puzzle: &pb.PuzzleKey{Year: year, Day: day, Part: part}, Attempts: attempts}
+}
+
+func TestBackfillAttempts(t *testing.T) {
+	t.Run("unconfigured reconciler returns FailedPrecondition", func(t *testing.T) {
+		srv := New(nil, nil, DefaultSolveTimeout)
+		_, err := srv.BackfillAttempts(context.Background(), backfillReq(false, false, attemptsEntry(2015, 1, 1, 2)))
+		assertStatusCode(t, err, codes.FailedPrecondition, "reconciler")
 	})
-	if status.Code(err) != codes.Unimplemented {
-		t.Fatalf("BackfillAttempts code = %v, want Unimplemented (err=%v)", status.Code(err), err)
-	}
-	if resp != nil {
-		t.Fatalf("BackfillAttempts resp = %+v, want nil", resp)
-	}
+
+	t.Run("nil request or nil puzzle key returns InvalidArgument without calling reconciler", func(t *testing.T) {
+		fake := &fakeReconciler{backfillSummary: &reconciler.BackfillSummary{}}
+		srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(fake))
+
+		_, err := srv.BackfillAttempts(context.Background(), nil)
+		assertStatusCode(t, err, codes.InvalidArgument, "")
+
+		_, err = srv.BackfillAttempts(context.Background(), backfillReq(false, false,
+			attemptsEntry(2015, 1, 1, 2),
+			&pb.AttemptsEntry{Puzzle: nil, Attempts: 3},
+		))
+		assertStatusCode(t, err, codes.InvalidArgument, "puzzle")
+
+		_, err = srv.BackfillAttempts(context.Background(), backfillReq(false, false, nil))
+		assertStatusCode(t, err, codes.InvalidArgument, "")
+
+		if fake.backfillCalls != 0 {
+			t.Fatalf("reconciler called %d times, want 0", fake.backfillCalls)
+		}
+	})
+
+	t.Run("converts entries and passes flags through", func(t *testing.T) {
+		for _, tc := range []struct{ overwrite, dryRun bool }{
+			{false, false}, {true, false}, {false, true}, {true, true},
+		} {
+			fake := &fakeReconciler{backfillSummary: &reconciler.BackfillSummary{}}
+			srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(fake))
+			_, err := srv.BackfillAttempts(context.Background(), backfillReq(tc.overwrite, tc.dryRun,
+				attemptsEntry(2015, 1, 1, 2),
+				attemptsEntry(2024, 25, 2, 5),
+			))
+			if err != nil {
+				t.Fatalf("BackfillAttempts() error = %v", err)
+			}
+			want := []reconciler.BackfillEntry{
+				{Year: 2015, Day: 1, Part: 1, Attempts: 2},
+				{Year: 2024, Day: 25, Part: 2, Attempts: 5},
+			}
+			if len(fake.lastBackfill.entries) != len(want) {
+				t.Fatalf("entries = %+v, want %+v", fake.lastBackfill.entries, want)
+			}
+			for i := range want {
+				if fake.lastBackfill.entries[i] != want[i] {
+					t.Fatalf("entries[%d] = %+v, want %+v", i, fake.lastBackfill.entries[i], want[i])
+				}
+			}
+			if fake.lastBackfill.overwrite != tc.overwrite || fake.lastBackfill.dryRun != tc.dryRun {
+				t.Fatalf("flags = overwrite:%v dryRun:%v, want overwrite:%v dryRun:%v",
+					fake.lastBackfill.overwrite, fake.lastBackfill.dryRun, tc.overwrite, tc.dryRun)
+			}
+		}
+	})
+
+	t.Run("maps every status and per-entry fields and counts", func(t *testing.T) {
+		summary := &reconciler.BackfillSummary{
+			Results: []reconciler.BackfillResult{
+				{Year: 2015, Day: 1, Part: 1, Status: reconciler.BackfillStatusUpdated, PreviousAttempts: 0, NewAttempts: 3},
+				{Year: 2015, Day: 1, Part: 2, Status: reconciler.BackfillStatusUnchanged, PreviousAttempts: 2, NewAttempts: 2},
+				{Year: 2015, Day: 2, Part: 1, Status: reconciler.BackfillStatusSkippedExisting, PreviousAttempts: 4, NewAttempts: 2},
+				{Year: 2015, Day: 2, Part: 2, Status: reconciler.BackfillStatusInvalid, NewAttempts: 0, Reason: "attempts must be >= 1, got 0"},
+				{Year: 2015, Day: 3, Part: 1, Status: reconciler.BackfillStatusUnspecified},
+			},
+			Updated: 1, Unchanged: 1, Skipped: 1, Invalid: 1,
+		}
+		fake := &fakeReconciler{backfillSummary: summary}
+		srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(fake))
+
+		got, err := srv.BackfillAttempts(context.Background(), backfillReq(false, false, attemptsEntry(2015, 1, 1, 3)))
+		if err != nil {
+			t.Fatalf("BackfillAttempts() error = %v", err)
+		}
+
+		if got.GetUpdated() != 1 || got.GetSkipped() != 1 || got.GetUnchanged() != 1 || got.GetInvalid() != 1 {
+			t.Fatalf("counts = updated:%d skipped:%d unchanged:%d invalid:%d, want 1/1/1/1",
+				got.GetUpdated(), got.GetSkipped(), got.GetUnchanged(), got.GetInvalid())
+		}
+		wantStatuses := []pb.BackfillStatus{
+			pb.BackfillStatus_BACKFILL_STATUS_UPDATED,
+			pb.BackfillStatus_BACKFILL_STATUS_UNCHANGED,
+			pb.BackfillStatus_BACKFILL_STATUS_SKIPPED_EXISTING,
+			pb.BackfillStatus_BACKFILL_STATUS_INVALID,
+			pb.BackfillStatus_BACKFILL_STATUS_UNSPECIFIED,
+		}
+		if len(got.GetResults()) != len(wantStatuses) {
+			t.Fatalf("len(results) = %d, want %d", len(got.GetResults()), len(wantStatuses))
+		}
+		for i, r := range got.GetResults() {
+			src := summary.Results[i]
+			if r.GetStatus() != wantStatuses[i] {
+				t.Errorf("results[%d].status = %v, want %v", i, r.GetStatus(), wantStatuses[i])
+			}
+			p := r.GetPuzzle()
+			if p.GetYear() != src.Year || p.GetDay() != src.Day || p.GetPart() != src.Part {
+				t.Errorf("results[%d].puzzle = %v, want %d/%d/%d", i, p, src.Year, src.Day, src.Part)
+			}
+			if r.GetPreviousAttempts() != src.PreviousAttempts || r.GetNewAttempts() != src.NewAttempts {
+				t.Errorf("results[%d] attempts = %d->%d, want %d->%d", i,
+					r.GetPreviousAttempts(), r.GetNewAttempts(), src.PreviousAttempts, src.NewAttempts)
+			}
+			if r.GetReason() != src.Reason {
+				t.Errorf("results[%d].reason = %q, want %q", i, r.GetReason(), src.Reason)
+			}
+		}
+	})
+
+	t.Run("nil summary yields empty response", func(t *testing.T) {
+		srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(&fakeReconciler{}))
+		got, err := srv.BackfillAttempts(context.Background(), backfillReq(false, false, attemptsEntry(2015, 1, 1, 2)))
+		if err != nil {
+			t.Fatalf("BackfillAttempts() error = %v", err)
+		}
+		if got == nil || len(got.GetResults()) != 0 {
+			t.Fatalf("response = %+v, want empty non-nil", got)
+		}
+	})
+
+	t.Run("maps errors to gRPC status codes", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			err      error
+			wantCode codes.Code
+		}{
+			{"storage unavailable", fmt.Errorf("%w: write solutions: boom", vault.ErrStorageUnavailable), codes.Internal},
+			{"unexpected", errors.New("boom"), codes.Internal},
+			{"invalid puzzle key", vault.ErrInvalidPuzzleKey, codes.InvalidArgument},
+			{"canceled", context.Canceled, codes.Canceled},
+			{"deadline exceeded", context.DeadlineExceeded, codes.DeadlineExceeded},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(&fakeReconciler{backfillErr: tc.err}))
+				got, err := srv.BackfillAttempts(context.Background(), backfillReq(false, false, attemptsEntry(2015, 1, 1, 2)))
+				assertStatusCode(t, err, tc.wantCode, "")
+				if got != nil {
+					t.Fatalf("response = %+v, want nil on error", got)
+				}
+			})
+		}
+	})
+
+	t.Run("works against the real reconciler end to end", func(t *testing.T) {
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+		st := store.NewMemoryStore()
+		fakeGH := github.NewFakeClient()
+		mgr := vault.NewManager(st, aoc.NewFakeClient(), fakeGH, func() time.Time { return now })
+		rec := reconciler.New(reconciler.Deps{
+			Store:    st,
+			Vault:    mgr,
+			Throttle: aoc.NewThrottle(st, time.Millisecond, func() time.Time { return now }),
+			GitHub:   fakeGH,
+			Tracker:  state.NewTracker(state.DefaultStalenessThreshold, nil),
+			Solver:   solverclient.NewFakeClient(),
+		}, reconciler.Config{DryRunSubmit: true, Now: func() time.Time { return now }})
+		srv := New(nil, nil, DefaultSolveTimeout, WithReconciler(rec))
+
+		// No stored solution exists, so the entry must come back INVALID (not an RPC error).
+		got, err := srv.BackfillAttempts(context.Background(), backfillReq(false, true, attemptsEntry(2015, 1, 1, 2)))
+		if err != nil {
+			t.Fatalf("BackfillAttempts() error = %v", err)
+		}
+		if got.GetInvalid() != 1 || len(got.GetResults()) != 1 ||
+			got.GetResults()[0].GetStatus() != pb.BackfillStatus_BACKFILL_STATUS_INVALID {
+			t.Fatalf("response = %+v, want one INVALID result", got)
+		}
+	})
 }
