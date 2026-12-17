@@ -277,10 +277,31 @@ func TestSolveDay07Part2LiteralNames(t *testing.T) {
 		}
 	})
 
-	t.Run("anti-false-positive generic 1-letter names A..Z plus geometric X", func(t *testing.T) {
+	t.Run("literal X among many 1-letter names is the answer", func(t *testing.T) {
+		var sb strings.Builder
+		for ch := 'A'; ch <= 'Z'; ch++ {
+			if ch == 'X' {
+				continue
+			}
+			fmt.Fprintf(&sb, "%c is at %d,%d\n", ch, int(ch-'A')*100, int(ch-'A')*37)
+		}
+		sb.WriteString("X is -3,+4 from Q\n")
+		got, err := solveDay07Part2(context.Background(), sb.String())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "1597,596" {
+			t.Fatalf("got %q, want %q", got, "1597,596")
+		}
+	})
+
+	t.Run("anti-false-positive generic 1-letter names A..Z (no X) plus geometric X", func(t *testing.T) {
 		var sb strings.Builder
 		// Emit A..Z as generic 1-letter noise points (so X is not unique 1-letter name).
 		for ch := 'A'; ch <= 'Z'; ch++ {
+			if ch == 'X' {
+				continue
+			}
 			fmt.Fprintf(&sb, "%c is at %d,%d\n", ch, int(ch-'A')*100, int(ch-'A')*37)
 		}
 		idx := 100

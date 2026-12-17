@@ -1437,12 +1437,6 @@ func day07DotC(pt day07ShiftedPt, a, b int64, small bool) *big.Int {
 // --- Layer 0: Unambiguous Symbolic Name Check ---
 
 func checkDay07SymbolicName(data day07ResolvedData) (day07IntPoint, bool) {
-	oneLetterCount := 0
-	for v := range data.allVars {
-		if len(v) == 1 {
-			oneLetterCount++
-		}
-	}
 	check := func(name string) (day07IntPoint, bool) {
 		pt, ok := data.known[name]
 		if !ok || !pt.x.IsInt() || !pt.y.IsInt() {
@@ -1470,10 +1464,10 @@ func checkDay07SymbolicName(data day07ResolvedData) (day07IntPoint, bool) {
 			return pt, true
 		}
 	}
-	if oneLetterCount == 1 {
-		if pt, ok := check("X"); ok {
-			return pt, true
-		}
+	// The puzzle asks for the coordinates of "the X" in the same style as "the SHOVEL",
+	// so a resolved location literally named X is the answer regardless of other 1-letter names.
+	if pt, ok := check("X"); ok {
+		return pt, true
 	}
 	return day07IntPoint{}, false
 }
