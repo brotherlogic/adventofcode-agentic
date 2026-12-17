@@ -51,14 +51,35 @@ func formatCleanSlateIssueBody(p cleanSlateIssueParams) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Solve Advent of Code **%d Day %d Part %d** — **Clean-Slate Retry Cycle %d**.\n\n", p.Year, p.Day, p.Part, cycle)
 	fmt.Fprintf(&b, "- **Fresh Retry Budgets:** wrong answers `0/%d`, runtime/timeout `0/%d`.\n", maxWrong, maxRuntime)
-	fmt.Fprintf(&b, "- **Puzzle Spec:** `aocctl spec --year %d --day %d --part %d` — re-read the full puzzle specification from scratch and question any prior interpretations.\n", p.Year, p.Day, p.Part)
 	if p.Part == 2 {
+		fmt.Fprintf(&b, "- **Puzzle Spec:** `aocctl spec --year %d --day %d --part 1` and `aocctl spec --year %d --day %d --part %d` — re-read the full puzzle specification (both Part 1 and Part 2) from scratch and question any prior interpretations.\n", p.Year, p.Day, p.Year, p.Day, p.Part)
 		fmt.Fprintf(&b, "- **Clean-Slate Requirement:** Rewrite Part %d from scratch rather than incrementally patching the existing implementation on `main` — **keep Part 1 intact and passing**.\n", p.Part)
 	} else {
+		fmt.Fprintf(&b, "- **Puzzle Spec:** `aocctl spec --year %d --day %d --part %d` — re-read the full puzzle specification from scratch and question any prior interpretations.\n", p.Year, p.Day, p.Part)
 		fmt.Fprintf(&b, "- **Clean-Slate Requirement:** Rewrite Part %d from scratch rather than incrementally patching the existing implementation on `main`.\n", p.Part)
 	}
 	fmt.Fprintf(&b, "- **Workflow:** Implement the clean-slate solver for (%d, %d, %d), open a PR referencing this issue with `Refs #<N>` (do **not** use `Closes #<N>`), merge the PR, and remove the `%s` label once ready so the Controller can verify and close this issue upon AoC acceptance.\n", p.Year, p.Day, p.Part, label)
 	b.WriteString("- **Privacy Notice:** This issue is strictly metadata-only; never paste puzzle prose, real puzzle input, or session cookies into issues or comments.")
+
+	solverFile := fmt.Sprintf("solver/puzzles/y%04d/day%02d.go", p.Year, p.Day)
+	solverGlob := fmt.Sprintf("solver/puzzles/y%04d/day%02d*.go", p.Year, p.Day)
+	b.WriteString("\n\n### Clean-Slate Protocol (Follow In Order)")
+	if p.Part == 2 {
+		fmt.Fprintf(&b, "\n1. **Read the spec cold first:** Run `aocctl spec --year %d --day %d --part 1` and `aocctl spec --year %d --day %d --part %d` and derive the exact problem model, invariants, and edge cases from first principles **before** inspecting `%s`.", p.Year, p.Day, p.Year, p.Day, p.Part, solverFile)
+	} else {
+		fmt.Fprintf(&b, "\n1. **Read the spec cold first:** Run `aocctl spec --year %d --day %d --part %d` and derive the exact problem model, invariants, and edge cases from first principles **before** inspecting `%s`.", p.Year, p.Day, p.Part, solverFile)
+	}
+	fmt.Fprintf(&b, "\n2. **Do not anchor on or reuse the failed Part %d code:** Treat the existing Part %d implementation and its tests on `main` as dead code; do **not** read it for inspiration, copy its helpers/heuristics, wrap it, or layer a new pass/fallback on top of it.", p.Part, p.Part)
+	fmt.Fprintf(&b, "\n3. **Identify what not to repeat without reading code:** Check only the prior cycle's PR/commit titles (`git log -n 10 --oneline -- %s`) to see what family of approach already failed, then deliberately choose a fundamentally different interpretation or algorithm.", solverGlob)
+	if p.Part == 2 {
+		part2File := fmt.Sprintf("day%02d_part2.go", p.Day)
+		part2TestFile := fmt.Sprintf("day%02d_part2_test.go", p.Day)
+		baseFile := fmt.Sprintf("day%02d.go", p.Day)
+		fmt.Fprintf(&b, "\n4. **Delete the old Part 2 implementation before coding:** Remove the existing Part 2 code and Part 2 tests completely (leaving Part 1 intact and passing, or place the fresh Part 2 solver in a separate `%s` / `%s` file after removing the old Part 2 registration and code from `%s`).", part2File, part2TestFile, baseFile)
+	} else {
+		fmt.Fprintf(&b, "\n4. **Delete the old Part %d implementation before coding:** Remove the existing Part %d code and tests completely before implementing a fresh solver from a blank slate.", p.Part, p.Part)
+	}
+	fmt.Fprintf(&b, "\n5. **Challenge assumptions & document the shift:** Before finalizing, explicitly test edge cases (boundary conditions, tie-breaking, parsing, scaling/exactness vs. heuristics) and state in the PR description (metadata-only, no puzzle prose) what fundamentally changed from the prior approach and confirm the old Part %d code was removed.", p.Part)
 
 	boundsSummary := formatBoundsSummary(p.Bounds)
 	rejectedLines := formatRejectedAnswerLines(p.RejectedAnswers, p.PuzzleInput)
