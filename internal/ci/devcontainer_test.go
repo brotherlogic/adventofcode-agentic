@@ -512,3 +512,83 @@ func TestAptRetryBasenameResolution(t *testing.T) {
 		})
 	}
 }
+
+func TestDevcontainerBakesAptWrapperIntoImage(t *testing.T) {
+	devDir := filepath.Join(repoRoot(t), ".devcontainer")
+	raw, err := os.ReadFile(filepath.Join(devDir, "devcontainer.json"))
+	if err != nil {
+		t.Fatalf("read devcontainer.json: %v", err)
+	}
+
+	var cfg struct {
+		Image string `json:"image"`
+		Build struct {
+			Dockerfile string `json:"dockerfile"`
+			Context    string `json:"context"`
+		} `json:"build"`
+		Features map[string]json.RawMessage `json:"features"`
+		Mounts   []json.RawMessage          `json:"mounts"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal devcontainer.json: %v", err)
+	}
+
+	if cfg.Image != "" {
+		t.Errorf("image = %q, want unset (replaced by build)", cfg.Image)
+	}
+	if cfg.Build.Dockerfile != "Dockerfile" || cfg.Build.Context != "." {
+		t.Errorf("build = %+v, want dockerfile=Dockerfile context=.", cfg.Build)
+	}
+
+	for name := range cfg.Features {
+		if strings.Contains(name, "gemini-cli") {
+			t.Errorf("devcontainer.json still lists gemini-cli feature %q", name)
+		}
+	}
+	if strings.Contains(string(raw), "gemini-cli") {
+		t.Error("devcontainer.json still mentions gemini-cli")
+	}
+	wantFeatures := []string{
+		"ghcr.io/devcontainers/features/go:1",
+		"ghcr.io/nils-geistmann/devcontainers-features/zsh:0",
+		"ghcr.io/devcontainers/features/github-cli:1",
+		"ghcr.io/devcontainers/features/common-utils",
+		"ghcr.io/devcontainers-extra/features/protoc:1",
+	}
+	if len(cfg.Features) != len(wantFeatures) {
+		t.Errorf("got %d features, want %d", len(cfg.Features), len(wantFeatures))
+	}
+	for _, f := range wantFeatures {
+		if _, ok := cfg.Features[f]; !ok {
+			t.Errorf("devcontainer.json missing feature %q", f)
+		}
+	}
+	if !strings.Contains(string(raw), "target=/home/vscode/.gemini") {
+		t.Error("devcontainer.json missing ~/.gemini bind mount")
+	}
+
+	dockerfile, err := os.ReadFile(filepath.Join(devDir, "Dockerfile"))
+	if err != nil {
+		t.Fatalf("read Dockerfile: %v", err)
+	}
+	df := string(dockerfile)
+	if !strings.Contains(df, "FROM mcr.microsoft.com/devcontainers/base:noble") {
+		t.Error("Dockerfile must be FROM mcr.microsoft.com/devcontainers/base:noble")
+	}
+	for _, dest := range []string{"/usr/local/bin/apt-get", "/usr/local/bin/apt"} {
+		found := false
+		for _, line := range strings.Split(df, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 3 && strings.EqualFold(fields[0], "COPY") &&
+				strings.HasSuffix(line, dest) && strings.Contains(line, "apt-retry.sh") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("Dockerfile does not COPY apt-retry.sh to %s", dest)
+		}
+	}
+	if !strings.Contains(df, "0755") {
+		t.Error("Dockerfile must set mode 0755 on the wrapper")
+	}
+}
