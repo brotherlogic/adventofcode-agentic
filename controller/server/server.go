@@ -241,6 +241,12 @@ func (s *Server) UnstickPuzzle(ctx context.Context, req *pb.UnstickPuzzleRequest
 	return resp, nil
 }
 
+// BackfillAttempts is a placeholder until the real handler lands in a
+// follow-up sub-issue; it only exists so the RPC is explicitly implemented.
+func (s *Server) BackfillAttempts(_ context.Context, _ *pb.BackfillAttemptsRequest) (*pb.BackfillAttemptsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "not implemented")
+}
+
 // GetPuzzleSpec returns clean Markdown-style puzzle prose for the requested
 // AoC puzzle part (never puzzle input).
 func (s *Server) GetPuzzleSpec(ctx context.Context, req *pb.GetPuzzleSpecRequest) (*pb.GetPuzzleSpecResponse, error) {
