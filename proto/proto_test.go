@@ -382,3 +382,49 @@ func TestDurationUsLegacyBackwardsCompatibility(t *testing.T) {
 		t.Fatalf("unexpected legacy VerifiedSolution decode: %+v", &gotVerified)
 	}
 }
+
+func TestBackfillAttemptsMessagesAndServiceMethod(t *testing.T) {
+	wantReq := &pb.BackfillAttemptsRequest{
+		Entries: []*pb.AttemptsEntry{
+			{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}, Attempts: 1},
+			{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2}, Attempts: 4},
+		},
+		Overwrite: true,
+		DryRun:    true,
+	}
+	var gotReq pb.BackfillAttemptsRequest
+	assertRoundTrip(t, wantReq, &gotReq)
+	if len(gotReq.GetEntries()) != 2 || gotReq.GetEntries()[1].GetAttempts() != 4 || !gotReq.GetOverwrite() || !gotReq.GetDryRun() {
+		t.Fatalf("unexpected BackfillAttemptsRequest fields: %+v", &gotReq)
+	}
+
+	wantResp := &pb.BackfillAttemptsResponse{
+		Results: []*pb.BackfillResult{
+			{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}, Status: pb.BackfillStatus_BACKFILL_STATUS_UPDATED, PreviousAttempts: 0, NewAttempts: 1},
+			{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2}, Status: pb.BackfillStatus_BACKFILL_STATUS_UNCHANGED, PreviousAttempts: 4, NewAttempts: 4},
+			{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 2, Part: 1}, Status: pb.BackfillStatus_BACKFILL_STATUS_SKIPPED_EXISTING, PreviousAttempts: 2, NewAttempts: 2},
+			{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 3, Part: 1}, Status: pb.BackfillStatus_BACKFILL_STATUS_INVALID, Reason: "attempts must be >= 1"},
+		},
+		Updated:   1,
+		Skipped:   1,
+		Unchanged: 1,
+		Invalid:   1,
+	}
+	var gotResp pb.BackfillAttemptsResponse
+	assertRoundTrip(t, wantResp, &gotResp)
+	if gotResp.GetUpdated() != 1 || gotResp.GetSkipped() != 1 || gotResp.GetUnchanged() != 1 || gotResp.GetInvalid() != 1 {
+		t.Fatalf("unexpected BackfillAttemptsResponse counters: %+v", &gotResp)
+	}
+	if gotResp.GetResults()[3].GetStatus() != pb.BackfillStatus_BACKFILL_STATUS_INVALID || gotResp.GetResults()[3].GetReason() == "" {
+		t.Fatalf("unexpected BackfillResult: %+v", gotResp.GetResults()[3])
+	}
+	if pb.BackfillStatus_BACKFILL_STATUS_UNSPECIFIED != 0 {
+		t.Fatalf("BACKFILL_STATUS_UNSPECIFIED must be zero")
+	}
+
+	var srv pb.ControllerServiceServer = pb.UnimplementedControllerServiceServer{}
+	_, err := srv.BackfillAttempts(context.Background(), wantReq)
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("expected Unimplemented from UnimplementedControllerServiceServer.BackfillAttempts, got %v", status.Code(err))
+	}
+}

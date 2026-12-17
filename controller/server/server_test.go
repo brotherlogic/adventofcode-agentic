@@ -1610,3 +1610,16 @@ func TestHTTPHandler_ReconcilerAndRecorderMetrics(t *testing.T) {
 		t.Fatalf("real reconciler /metrics unexpected response (status=%d):\n%s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestBackfillAttemptsStubReturnsUnimplemented(t *testing.T) {
+	srv := New(nil, solverclient.NewFakeClient(), DefaultSolveTimeout)
+	resp, err := srv.BackfillAttempts(context.Background(), &pb.BackfillAttemptsRequest{
+		Entries: []*pb.AttemptsEntry{{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}, Attempts: 1}},
+	})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("BackfillAttempts code = %v, want Unimplemented (err=%v)", status.Code(err), err)
+	}
+	if resp != nil {
+		t.Fatalf("BackfillAttempts resp = %+v, want nil", resp)
+	}
+}

@@ -173,6 +173,46 @@ message UnstickPuzzleResponse {
   int32 remaining_stuck_count = 4;
 }
 
+// Per-puzzle submission-attempt count used by BackfillAttempts.
+// attempts = <wrong-answer AoC submissions across ALL cycles> + 1; 0 means
+// unset / not applicable.
+message AttemptsEntry {
+  PuzzleKey puzzle = 1;
+  int32 attempts = 2;
+}
+
+message BackfillAttemptsRequest {
+  repeated AttemptsEntry entries = 1;
+  // Replace attempts already recorded for a puzzle.
+  bool overwrite = 2;
+  // Report what would change without persisting anything.
+  bool dry_run = 3;
+}
+
+enum BackfillStatus {
+  BACKFILL_STATUS_UNSPECIFIED = 0;
+  BACKFILL_STATUS_UPDATED = 1;
+  BACKFILL_STATUS_UNCHANGED = 2;
+  BACKFILL_STATUS_SKIPPED_EXISTING = 3;
+  BACKFILL_STATUS_INVALID = 4;
+}
+
+message BackfillResult {
+  PuzzleKey puzzle = 1;
+  BackfillStatus status = 2;
+  int32 previous_attempts = 3;
+  int32 new_attempts = 4;
+  string reason = 5;
+}
+
+message BackfillAttemptsResponse {
+  repeated BackfillResult results = 1;
+  int32 updated = 2;
+  int32 skipped = 3;
+  int32 unchanged = 4;
+  int32 invalid = 5;
+}
+
 service ControllerService {
   rpc RegisterSolver(RegisterSolverRequest) returns (RegisterSolverResponse);
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
@@ -181,6 +221,7 @@ service ControllerService {
   rpc SetCookie(SetCookieRequest) returns (SetCookieResponse);
   rpc PostNextProblem(PostNextProblemRequest) returns (PostNextProblemResponse);
   rpc UnstickPuzzle(UnstickPuzzleRequest) returns (UnstickPuzzleResponse);
+  rpc BackfillAttempts(BackfillAttemptsRequest) returns (BackfillAttemptsResponse);
 }
 
 // --- SolverService ---
