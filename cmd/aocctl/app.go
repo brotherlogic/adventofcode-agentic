@@ -41,6 +41,8 @@ const (
 	DefaultNextTimeout = 30 * time.Second
 	// DefaultUnstickTimeout is the default RPC timeout for `aocctl unstick`.
 	DefaultUnstickTimeout = 30 * time.Second
+	// DefaultBackfillTimeout is the default RPC timeout for `aocctl backfill-attempts`.
+	DefaultBackfillTimeout = 60 * time.Second
 	// DefaultMaxMsgSize is the 16 MiB gRPC send/receive message limit.
 	DefaultMaxMsgSize = 16 << 20
 )
@@ -56,6 +58,8 @@ type App struct {
 	Getenv func(string) string
 	Dial   DialFunc
 	Now    func() time.Time
+	// GH runs the operator's gh CLI (used by backfill-attempts); defaults to the gh binary on PATH.
+	GH GHRunner
 }
 
 // NewApp returns an App configured with standard OS streams, env lookup, and gRPC dialer.
@@ -67,6 +71,7 @@ func NewApp() *App {
 		Getenv: os.Getenv,
 		Dial:   defaultDial,
 		Now:    time.Now,
+		GH:     defaultGH,
 	}
 }
 
@@ -105,6 +110,9 @@ func (a *App) withDefaults() App {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.GH == nil {
+		cfg.GH = defaultGH
+	}
 	return cfg
 }
 
@@ -138,7 +146,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	timeoutSet := visitedFlags(rootFS)["timeout"]
 	rest := rootFS.Args()
 	if len(rest) == 0 {
-		_, _ = fmt.Fprintln(app.Stderr, "error: missing subcommand (expected 'status', 'solve', 'spec', 'cookie', 'next', or 'unstick')")
+		_, _ = fmt.Fprintln(app.Stderr, "error: missing subcommand (expected 'status', 'solve', 'spec', 'cookie', 'next', 'unstick', or 'backfill-attempts')")
 		printRootUsage(app.Stderr)
 		return 2
 	}
@@ -177,6 +185,11 @@ func (a *App) Run(ctx context.Context, args []string) int {
 			timeout = DefaultUnstickTimeout
 		}
 		return app.runUnstick(ctx, addr, timeout, subArgs)
+	case "backfill-attempts":
+		if !timeoutSet {
+			timeout = DefaultBackfillTimeout
+		}
+		return app.runBackfillAttempts(ctx, addr, timeout, subArgs)
 	case "help", "-h", "--help":
 		printRootUsage(app.Stdout)
 		return 0
@@ -201,7 +214,7 @@ func visitedFlags(fs *flag.FlagSet) map[string]bool {
 }
 
 func printRootUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: aocctl [--addr <host:port>] [--timeout <duration>] <status|solve|spec|cookie|next|unstick> [flags]")
+	_, _ = fmt.Fprintln(w, "Usage: aocctl [--addr <host:port>] [--timeout <duration>] <status|solve|spec|cookie|next|unstick|backfill-attempts> [flags]")
 	_, _ = fmt.Fprintln(w, "Subcommands:")
 	_, _ = fmt.Fprintln(w, "  status   Inspect Controller, Super Solver, and AoC session/star status")
 	_, _ = fmt.Fprintln(w, "  solve    Execute an on-demand puzzle solve via Controller")
@@ -209,6 +222,7 @@ func printRootUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  cookie   Configure and validate the AoC session cookie")
 	_, _ = fmt.Fprintln(w, "  next     Open or adopt the next eligible puzzle issue (or auto-claim final-day Part 2)")
 	_, _ = fmt.Fprintln(w, "  unstick  Unpark a stuck puzzle and reset its cycle retry budget")
+	_, _ = fmt.Fprintln(w, "  backfill-attempts  Backfill per-puzzle AoC attempt counts from closed GitHub issue history (uses gh)")
 }
 
 func (a App) runStatus(ctx context.Context, addr string, timeout time.Duration, rootTimeoutSet bool, args []string) int {
