@@ -870,7 +870,7 @@ func (r *Reconciler) autoClaimFinalDayPart2Locked(ctx context.Context, year, day
 			} else if r.deps.Vault.IsPuzzleSolved(year, day, 2) {
 				r.cfg.Recorder.RecordSubmission(string(aoc.OutcomeCorrect))
 				claimedKey := &pb.PuzzleKey{Year: year, Day: day, Part: 2}
-				if saveErr := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0, 0); saveErr != nil {
+				if saveErr := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0, 0, 0); saveErr != nil {
 					return nil, saveErr
 				}
 				return &pb.PostNextProblemResponse{
@@ -895,7 +895,7 @@ func (r *Reconciler) autoClaimFinalDayPart2Locked(ctx context.Context, year, day
 		if err := r.deps.Vault.RecordSolvedStar(ctx, year, day, 2); err != nil {
 			return nil, err
 		}
-		if err := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0, 0); err != nil {
+		if err := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0, 0, 0); err != nil {
 			return nil, err
 		}
 		return &pb.PostNextProblemResponse{
@@ -908,7 +908,7 @@ func (r *Reconciler) autoClaimFinalDayPart2Locked(ctx context.Context, year, day
 		if err := r.deps.Vault.ResyncYear(ctx, year); err != nil {
 			return nil, err
 		}
-		if err := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0, 0); err != nil {
+		if err := r.saveSolutionLocked(ctx, claimedKey, "0", AutoClaimBuildVersion, 0, 0, 0); err != nil {
 			return nil, err
 		}
 		return &pb.PostNextProblemResponse{
@@ -1204,7 +1204,7 @@ func (r *Reconciler) submitLiveAnswerLocked(ctx context.Context, active *pb.Stor
 
 	switch res.Outcome {
 	case aoc.OutcomeCorrect:
-		if err := r.saveSolutionLocked(ctx, p, trimmedAnswer, buildVersion, durationMs, durationUs); err != nil {
+		if err := r.saveSolutionLocked(ctx, p, trimmedAnswer, buildVersion, durationMs, durationUs, countWrongAnswerSubmissions(attempts)+1); err != nil {
 			return err
 		}
 		if err := r.deps.Vault.RecordSolvedStar(ctx, y, d, part); err != nil {
@@ -1687,7 +1687,7 @@ func samePuzzleKey(a, b *pb.PuzzleKey) bool {
 	return a.GetYear() == b.GetYear() && a.GetDay() == b.GetDay() && a.GetPart() == b.GetPart()
 }
 
-func (r *Reconciler) saveSolutionLocked(ctx context.Context, p *pb.PuzzleKey, answer, buildVersion string, durationMs, durationUs int64) error {
+func (r *Reconciler) saveSolutionLocked(ctx context.Context, p *pb.PuzzleKey, answer, buildVersion string, durationMs, durationUs int64, attempts int32) error {
 	if r.deps.Store == nil {
 		return vault.ErrStorageUnavailable
 	}
@@ -1706,6 +1706,7 @@ func (r *Reconciler) saveSolutionLocked(ctx context.Context, p *pb.PuzzleKey, an
 		BuildVersion: buildVersion,
 		DurationMs:   durationMs,
 		DurationUs:   durationUs,
+		Attempts:     attempts,
 	}
 	nextMap.Entries[key] = sol
 	raw, err := proto.Marshal(nextMap)

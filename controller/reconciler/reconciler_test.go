@@ -3092,6 +3092,7 @@ func TestDurationUsPersistence(t *testing.T) {
 			BuildVersion: "v1.2.3",
 			DurationMs:   0,
 			DurationUs:   142,
+			Attempts:     1,
 		}
 		if got != want {
 			t.Fatalf("DashboardSnapshot().Solutions[%s] = %+v, want %+v", key, got, want)
@@ -5405,4 +5406,421 @@ func TestAutoRetryQueueDrainedFallback(t *testing.T) {
 			t.Fatalf("expected only 2015-2-2 left in stuck map, got %+v", stuck)
 		}
 	})
+}
+
+func TestRecordAttemptsOnLiveCorrectSubmission(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("first_try_correct", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		id := resp.GetActiveIssue().GetIssueId()
+		_ = env.gh.RemoveLabel(ctx, id, DefaultSolverLabel)
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "74", DurationMs: 2, BuildVersion: "v1"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce() error = %v", err)
+		}
+
+		key := puzzle.KeyString(2015, 1, 1)
+		sol := readSolutionsFromStore(t, env.st).GetEntries()[key]
+		if sol == nil || sol.GetAttempts() != 1 {
+			t.Fatalf("VerifiedSolution = %+v, want Attempts=1", sol)
+		}
+		snap := env.rec.DashboardSnapshot()
+		if got := snap.Solutions[key].Attempts; got != 1 {
+			t.Fatalf("DashboardSnapshot().Solutions[%q].Attempts = %d, want 1", key, got)
+		}
+	})
+
+	t.Run("wrong_answers_and_excluded_failures_then_correct", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		env.rec = env.newReconciler(false, func(c *Config) {
+			c.SolveTimeout = 25 * time.Millisecond
+			c.MaxWrongAnswerRetries = 10
+			c.MaxRuntimeRetries = 10
+		})
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		id := resp.GetActiveIssue().GetIssueId()
+
+		step := func(ver string, setup func()) {
+			t.Helper()
+			_ = env.gh.RemoveLabel(ctx, id, DefaultSolverLabel)
+			env.clock.Advance(2 * time.Minute)
+			env.tracker.Register(ver, []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+			setup()
+			if err := env.rec.ReconcileOnce(ctx); err != nil {
+				t.Fatalf("ReconcileOnce(%s) error = %v", ver, err)
+			}
+		}
+
+		// 1. TOO_LOW -> counted #1
+		step("v1", func() {
+			env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "10", DurationMs: 2, BuildVersion: "v1"})
+			env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeTooLow, WaitDuration: time.Minute})
+		})
+		// 2. Duplicate answer -> excluded
+		step("v2", func() {
+			env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "10", DurationMs: 2, BuildVersion: "v2"})
+		})
+		// 3. Runtime error -> excluded
+		step("v3", func() {
+			env.solver.SetSolveError(errors.New("panic: boom"))
+		})
+		// 4. Timeout -> excluded
+		step("v4", func() {
+			env.solver.SetSolveError(nil)
+			env.solver.SetBlockUntilCancel(true)
+		})
+		// 5. TOO_HIGH -> counted #2
+		step("v5", func() {
+			env.solver.SetBlockUntilCancel(false)
+			env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "100", DurationMs: 3, BuildVersion: "v5"})
+			env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeTooHigh, WaitDuration: time.Minute})
+		})
+		// 6. WRONG -> counted #3
+		step("v6", func() {
+			env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "abc", DurationMs: 3, BuildVersion: "v6"})
+			env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeWrong, WaitDuration: time.Minute})
+		})
+		// 7. CORRECT -> winning attempt (#4)
+		step("v7", func() {
+			env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "74", DurationMs: 4, BuildVersion: "v7"})
+			env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+		})
+
+		att, ok := readAttemptsFromStore(t, env.st, 2015, 1, 1)
+		if !ok {
+			t.Fatalf("expected StoredPuzzleAttempts persisted")
+		}
+		seen := make(map[string]int)
+		for _, rec := range att.GetAttempts() {
+			seen[rec.GetFailureClass()]++
+		}
+		for _, class := range []string{
+			FailureClassDuplicateAnswer,
+			FailureClassRuntimeError,
+			FailureClassTimeout,
+			FailureClassWrongTooLow,
+			FailureClassWrongTooHigh,
+			FailureClassWrong,
+		} {
+			if seen[class] != 1 {
+				t.Fatalf("failure class %q count = %d, want 1 (seen=%v)", class, seen[class], seen)
+			}
+		}
+
+		key := puzzle.KeyString(2015, 1, 1)
+		sol := readSolutionsFromStore(t, env.st).GetEntries()[key]
+		if sol == nil || sol.GetAttempts() != 4 {
+			t.Fatalf("VerifiedSolution = %+v, want Attempts=4", sol)
+		}
+		snap := env.rec.DashboardSnapshot()
+		if got := snap.Solutions[key].Attempts; got != 4 {
+			t.Fatalf("DashboardSnapshot().Solutions[%q].Attempts = %d, want 4", key, got)
+		}
+	})
+
+	t.Run("multi_cycle_unstick_counts_across_all_cycles", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		env.seedValidCookie(t)
+		env.rec = env.newReconciler(false, func(c *Config) {
+			c.MaxWrongAnswerRetries = 2
+		})
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		p1ID := resp.GetActiveIssue().GetIssueId()
+
+		// Cycle 1: 2 wrong answers park 2015-1-1 and advance active issue to 2015-2-1.
+		_ = env.gh.RemoveLabel(ctx, p1ID, DefaultSolverLabel)
+		env.tracker.Register("v1", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "10", DurationMs: 2, BuildVersion: "v1"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeTooLow, WaitDuration: time.Minute})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(cycle1 wrong1) error = %v", err)
+		}
+
+		_ = env.gh.RemoveLabel(ctx, p1ID, DefaultSolverLabel)
+		env.clock.Advance(2 * time.Minute)
+		env.tracker.Register("v2", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "100", DurationMs: 2, BuildVersion: "v2"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeTooHigh, WaitDuration: time.Minute})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(cycle1 wrong2 park) error = %v", err)
+		}
+
+		// Unstick 2015-1-1 -> cycle advances to 2 and WrongAnswerRetries resets to 0.
+		if _, err := env.rec.UnstickPuzzle(ctx, &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1}); err != nil {
+			t.Fatalf("UnstickPuzzle(2015-1-1) error = %v", err)
+		}
+		attAfterUnstick, ok := readAttemptsFromStore(t, env.st, 2015, 1, 1)
+		if !ok || attAfterUnstick.GetCycle() != 2 || attAfterUnstick.GetWrongAnswerRetries() != 0 {
+			t.Fatalf("unexpected unstuck StoredPuzzleAttempts = %+v", attAfterUnstick)
+		}
+
+		// Solve active 2015-2-1 so 2015-1-1 re-opens in Cycle 2.
+		st, _, _ := env.rec.Status()
+		day2ID := st.GetIssueId()
+		env.aoc.SetInput(2015, 2, []byte("1x1x1\n"))
+		_ = env.gh.RemoveLabel(ctx, day2ID, DefaultSolverLabel)
+		env.clock.Advance(2 * time.Minute)
+		env.tracker.Register("v3", []*pb.PuzzleKey{{Year: 2015, Day: 2, Part: 1}})
+		env.solver.SetSolveResponse(2015, 2, 1, &pb.SolveResponse{Answer: "555", DurationMs: 2, BuildVersion: "v3"})
+		env.aoc.SetSubmitResult(2015, 2, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(solve 2015-2-1) error = %v", err)
+		}
+
+		st, _, _ = env.rec.Status()
+		p2ID := st.GetIssueId()
+		if !st.GetHasActive() || st.GetPuzzle().GetDay() != 1 || st.GetAttemptCycle() != 2 {
+			t.Fatalf("expected 2015-1-1 active in cycle 2, got %+v", st)
+		}
+
+		// Cycle 2: 1 wrong answer, 1 duplicate (excluded), then CORRECT.
+		_ = env.gh.RemoveLabel(ctx, p2ID, DefaultSolverLabel)
+		env.clock.Advance(2 * time.Minute)
+		env.tracker.Register("v4", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "abc", DurationMs: 2, BuildVersion: "v4"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeWrong, WaitDuration: time.Minute})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(cycle2 wrong) error = %v", err)
+		}
+
+		_ = env.gh.RemoveLabel(ctx, p2ID, DefaultSolverLabel)
+		env.clock.Advance(2 * time.Minute)
+		env.tracker.Register("v5", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "10", DurationMs: 2, BuildVersion: "v5"})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(cycle2 duplicate) error = %v", err)
+		}
+
+		_ = env.gh.RemoveLabel(ctx, p2ID, DefaultSolverLabel)
+		env.clock.Advance(2 * time.Minute)
+		env.tracker.Register("v6", []*pb.PuzzleKey{{Year: 2015, Day: 1, Part: 1}})
+		env.solver.SetSolveResponse(2015, 1, 1, &pb.SolveResponse{Answer: "74", DurationMs: 2, BuildVersion: "v6"})
+		env.aoc.SetSubmitResult(2015, 1, 1, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+		if err := env.rec.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("ReconcileOnce(cycle2 correct) error = %v", err)
+		}
+
+		// In live reconciler execution across multi-cycle unsticks,
+		// len(RejectedAnswers) equals countWrongAnswerSubmissions(att) 1:1
+		// because duplicate answers are intercepted prior to SubmitAnswer and
+		// recorded as duplicate_answer, every AoC wrong-answer outcome inserts
+		// a distinct key into RejectedAnswers, and prepareNextCycleAttemptsLocked
+		// preserves both Attempts and RejectedAnswers across cycles. Counting
+		// Attempts[] records remains canonical because it explicitly filters the
+		// append-only submission log by failure class.
+		att, ok := readAttemptsFromStore(t, env.st, 2015, 1, 1)
+		if !ok {
+			t.Fatalf("expected StoredPuzzleAttempts persisted")
+		}
+		counted := countWrongAnswerSubmissions(att)
+		if counted != 3 {
+			t.Fatalf("countWrongAnswerSubmissions() = %d, want 3 (wrong retries=%d)", counted, att.GetWrongAnswerRetries())
+		}
+		if len(att.GetRejectedAnswers()) != int(counted) {
+			t.Fatalf("len(RejectedAnswers) = %d, want %d to match countWrongAnswerSubmissions", len(att.GetRejectedAnswers()), counted)
+		}
+
+		key := puzzle.KeyString(2015, 1, 1)
+		sol := readSolutionsFromStore(t, env.st).GetEntries()[key]
+		if sol == nil || sol.GetAttempts() != 4 {
+			t.Fatalf("VerifiedSolution = %+v, want Attempts=4 (2 cycle1 + 1 cycle2 + 1 winning)", sol)
+		}
+		snap := env.rec.DashboardSnapshot()
+		if got := snap.Solutions[key].Attempts; got != 4 {
+			t.Fatalf("DashboardSnapshot().Solutions[%q].Attempts = %d, want 4", key, got)
+		}
+	})
+}
+
+func TestAutoClaimSolutionsKeepZeroAttempts(t *testing.T) {
+	ctx := context.Background()
+
+	seedCompleteYear := func(aocFake *aoc.FakeClient, year int32, skipFinalPart2 bool) {
+		days := puzzle.DaysInYear(year)
+		dayMap := make(map[int32]int32, days)
+		for d := int32(1); d <= days; d++ {
+			stars := int32(2)
+			if skipFinalPart2 && d == days {
+				stars = 1
+			}
+			dayMap[d] = stars
+		}
+		aocFake.SetStars(year, &aoc.StarCalendar{Year: year, Stars: dayMap})
+	}
+
+	t.Run("outcome_correct_auto_claim", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		seedCompleteYear(env.aoc, 2015, true)
+		env.aoc.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 49}})
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		env.aoc.SetSubmitResult(2015, 25, 2, &aoc.SubmitResult{Outcome: aoc.OutcomeCorrect})
+
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_AUTO_CLAIMED {
+			t.Fatalf("Action = %v, want AUTO_CLAIMED", resp.GetAction())
+		}
+
+		key := puzzle.KeyString(2015, 25, 2)
+		sol := readSolutionsFromStore(t, env.st).GetEntries()[key]
+		if sol == nil || sol.GetBuildVersion() != AutoClaimBuildVersion || sol.GetAttempts() != 0 {
+			t.Fatalf("VerifiedSolution = %+v, want BuildVersion=%q Attempts=0", sol, AutoClaimBuildVersion)
+		}
+		if got := env.rec.DashboardSnapshot().Solutions[key].Attempts; got != 0 {
+			t.Fatalf("DashboardSnapshot().Solutions[%q].Attempts = %d, want 0", key, got)
+		}
+	})
+
+	t.Run("outcome_already_solved_auto_claim", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		events := &aoc.EventSummary{YearStars: make(map[int32]int32)}
+		for y := int32(2015); y <= 2024; y++ {
+			seedCompleteYear(env.aoc, y, false)
+			events.YearStars[y] = puzzle.MaxStarsInYear(y)
+		}
+		seedCompleteYear(env.aoc, 2025, true)
+		events.YearStars[2025] = 23
+		env.aoc.SetEvents(events)
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		env.aoc.SetSubmitResult(2025, 12, 2, &aoc.SubmitResult{Outcome: aoc.OutcomeAlreadySolved})
+		seedCompleteYear(env.aoc, 2025, false)
+
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_AUTO_CLAIMED {
+			t.Fatalf("Action = %v, want AUTO_CLAIMED", resp.GetAction())
+		}
+
+		key := puzzle.KeyString(2025, 12, 2)
+		sol := readSolutionsFromStore(t, env.st).GetEntries()[key]
+		if sol == nil || sol.GetBuildVersion() != AutoClaimBuildVersion || sol.GetAttempts() != 0 {
+			t.Fatalf("VerifiedSolution = %+v, want BuildVersion=%q Attempts=0", sol, AutoClaimBuildVersion)
+		}
+		if got := env.rec.DashboardSnapshot().Solutions[key].Attempts; got != 0 {
+			t.Fatalf("DashboardSnapshot().Solutions[%q].Attempts = %d, want 0", key, got)
+		}
+	})
+
+	t.Run("parse_failed_resync_auto_claim", func(t *testing.T) {
+		env := newTestEnv(t, false)
+		seedCompleteYear(env.aoc, 2015, true)
+		env.aoc.SetEvents(&aoc.EventSummary{YearStars: map[int32]int32{2015: 49}})
+		env.seedValidCookie(t)
+		if err := env.rec.Hydrate(ctx); err != nil {
+			t.Fatalf("Hydrate() error = %v", err)
+		}
+		env.aoc.SetSubmitFunc(func(ctx context.Context, year, day, part int32, answer string) (*aoc.SubmitResult, error) {
+			seedCompleteYear(env.aoc, 2015, false)
+			return nil, fmt.Errorf("%w: unrecognized submit response", aoc.ErrParseFailed)
+		})
+
+		resp, err := env.rec.PostNextProblem(ctx)
+		if err != nil {
+			t.Fatalf("PostNextProblem() error = %v", err)
+		}
+		if resp.GetAction() != pb.PostNextProblemAction_POST_NEXT_PROBLEM_ACTION_AUTO_CLAIMED {
+			t.Fatalf("Action = %v, want AUTO_CLAIMED", resp.GetAction())
+		}
+
+		key := puzzle.KeyString(2015, 25, 2)
+		sol := readSolutionsFromStore(t, env.st).GetEntries()[key]
+		if sol == nil || sol.GetBuildVersion() != AutoClaimBuildVersion || sol.GetAttempts() != 0 {
+			t.Fatalf("VerifiedSolution = %+v, want BuildVersion=%q Attempts=0", sol, AutoClaimBuildVersion)
+		}
+		if got := env.rec.DashboardSnapshot().Solutions[key].Attempts; got != 0 {
+			t.Fatalf("DashboardSnapshot().Solutions[%q].Attempts = %d, want 0", key, got)
+		}
+	})
+}
+
+func TestDashboardSnapshotExposesSolutionAttemptsAfterHydrate(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+
+	regKey := puzzle.KeyString(2015, 1, 1)
+	autoKey := puzzle.KeyString(2015, 25, 2)
+	seeded := &pb.StoredSolutionsMap{
+		Entries: map[string]*pb.VerifiedSolution{
+			regKey: {
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 1},
+				Answer:       "74",
+				SolvedAtUnix: 1700000001,
+				BuildVersion: "v1.0.0",
+				DurationMs:   5,
+				DurationUs:   5123,
+				Attempts:     3,
+			},
+			autoKey: {
+				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 25, Part: 2},
+				Answer:       "0",
+				SolvedAtUnix: 1700000002,
+				BuildVersion: AutoClaimBuildVersion,
+				Attempts:     0,
+			},
+		},
+	}
+	raw, err := proto.Marshal(seeded)
+	if err != nil {
+		t.Fatalf("Marshal(StoredSolutionsMap) error = %v", err)
+	}
+	if err := env.st.Write(ctx, vault.KeySolutions, raw); err != nil {
+		t.Fatalf("Write(KeySolutions) error = %v", err)
+	}
+
+	if err := env.rec.Hydrate(ctx); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+
+	var readCount int
+	env.st.readFn = func(ctx context.Context, key string) ([]byte, error) {
+		readCount++
+		return env.st.MemoryStore.Read(ctx, key)
+	}
+
+	snap := env.rec.DashboardSnapshot()
+	if readCount != 0 {
+		t.Fatalf("DashboardSnapshot() performed %d store reads, want 0", readCount)
+	}
+	if got := snap.Solutions[regKey].Attempts; got != 3 {
+		t.Fatalf("DashboardSnapshot().Solutions[%q].Attempts = %d, want 3", regKey, got)
+	}
+	if got := snap.Solutions[autoKey].Attempts; got != 0 {
+		t.Fatalf("DashboardSnapshot().Solutions[%q].Attempts = %d, want 0", autoKey, got)
+	}
 }
