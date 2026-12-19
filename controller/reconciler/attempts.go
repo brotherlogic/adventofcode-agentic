@@ -61,6 +61,26 @@ func failureClassForOutcome(outcome aoc.SubmitOutcome) string {
 	}
 }
 
+// countWrongAnswerSubmissions counts AoC wrong-answer submission records across
+// all attempt cycles (wrong_answer, wrong_answer_too_high, wrong_answer_too_low).
+// Duplicate skips, runtime errors, and timeouts are excluded. Nil-safe.
+func countWrongAnswerSubmissions(attempts *pb.StoredPuzzleAttempts) int32 {
+	if attempts == nil {
+		return 0
+	}
+	var count int32
+	for _, rec := range attempts.GetAttempts() {
+		if rec == nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(rec.GetFailureClass())) {
+		case FailureClassWrong, FailureClassWrongTooHigh, FailureClassWrongTooLow:
+			count++
+		}
+	}
+	return count
+}
+
 // updateBounds tightens inferred lower/upper integer bounds from TOO_LOW and
 // TOO_HIGH outcomes without mutating the caller's NumericBounds value.
 func updateBounds(bounds *pb.NumericBounds, outcome aoc.SubmitOutcome, answer string) *pb.NumericBounds {

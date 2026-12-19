@@ -200,3 +200,61 @@ func TestFormatBoundsSummary(t *testing.T) {
 		})
 	}
 }
+
+func TestCountWrongAnswerSubmissions(t *testing.T) {
+	tests := []struct {
+		name     string
+		attempts *pb.StoredPuzzleAttempts
+		want     int32
+	}{
+		{name: "nil", attempts: nil, want: 0},
+		{name: "empty", attempts: &pb.StoredPuzzleAttempts{}, want: 0},
+		{
+			name: "nil_record_skipped",
+			attempts: &pb.StoredPuzzleAttempts{
+				Attempts: []*pb.PuzzleAttemptRecord{
+					nil,
+					{AttemptNumber: 1, Cycle: 1, FailureClass: FailureClassWrong},
+					nil,
+				},
+			},
+			want: 1,
+		},
+		{
+			name: "counts_wrong_classes_across_cycles_and_case_whitespace",
+			attempts: &pb.StoredPuzzleAttempts{
+				Attempts: []*pb.PuzzleAttemptRecord{
+					{AttemptNumber: 1, Cycle: 1, FailureClass: FailureClassWrong},
+					{AttemptNumber: 2, Cycle: 1, FailureClass: "  WRONG_ANSWER_TOO_HIGH "},
+					{AttemptNumber: 3, Cycle: 2, FailureClass: FailureClassWrongTooLow},
+					{AttemptNumber: 4, Cycle: 3, FailureClass: FailureClassWrongTooHigh},
+					{AttemptNumber: 5, Cycle: 3, FailureClass: "\twrong_answer\n"},
+				},
+			},
+			want: 5,
+		},
+		{
+			name: "excludes_duplicate_runtime_timeout_empty_unknown",
+			attempts: &pb.StoredPuzzleAttempts{
+				Attempts: []*pb.PuzzleAttemptRecord{
+					{AttemptNumber: 1, Cycle: 1, FailureClass: FailureClassDuplicateAnswer},
+					{AttemptNumber: 2, Cycle: 1, FailureClass: FailureClassRuntimeError},
+					{AttemptNumber: 3, Cycle: 1, FailureClass: FailureClassTimeout},
+					{AttemptNumber: 4, Cycle: 1, FailureClass: ""},
+					{AttemptNumber: 5, Cycle: 1, FailureClass: "unknown_class"},
+					{AttemptNumber: 6, Cycle: 2, FailureClass: FailureClassWrongTooLow},
+					{AttemptNumber: 7, Cycle: 2, FailureClass: FailureClassDuplicateAnswer},
+				},
+			},
+			want: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := countWrongAnswerSubmissions(tc.attempts); got != tc.want {
+				t.Fatalf("countWrongAnswerSubmissions() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
