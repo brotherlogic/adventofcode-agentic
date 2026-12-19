@@ -162,6 +162,15 @@ Reuses the existing `seraphine` + `devcontainer-manager` infrastructure by addin
   7. Monitors GitHub-hosted CI checks in-session, fixing any lint/test/build failures until CI is green and hands-free automerge merges the PR to `main`.
   8. **Final Step (Seraphine Termination Rule):** Removes the `seraphine-adventofcode-agentic-solve` label from the issue and terminates immediately, handing control back to the Controller.
 
+#### Devcontainer APT Resilience
+
+The devcontainer image (`.devcontainer/Dockerfile`) bakes in `.devcontainer/apt-retry.sh` as `/usr/local/bin/apt-get` and `/usr/local/bin/apt`, so every `apt`/`apt-get` call (including those made by devcontainer features) goes through it instead of failing the whole container build on transient Ubuntu mirror syncs.
+
+- **Retried:** only `File has unexpected size` / `Mirror sync in progress` output, or a `404 Not Found` from `security.ubuntu.com`. All other failures fail fast with the original exit code.
+- **Policy:** up to 3 retries with 5s / 15s / 45s backoff. For non-`update` commands, each retry first clears `/var/lib/apt/lists/*`, runs `dpkg --configure -a`, and runs `apt-get update`.
+- **Bounded time:** worst case is 65s of backoff plus command time, per invocation.
+- **`gemini-cli` removed:** the `gemini-cli` devcontainer feature is no longer installed. The `~/.gemini` mount remains because Antigravity uses it.
+
 ---
 
 ### 3.4 Operator & Agent CLI (`cmd/aocctl`)

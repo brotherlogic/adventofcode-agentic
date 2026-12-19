@@ -129,6 +129,8 @@ type SolutionSummary struct {
 	BuildVersion string
 	DurationMs   int64
 	DurationUs   int64
+	// Attempts is the total AoC submission attempts including the winning one; 0 means unset.
+	Attempts int32
 }
 
 // DashboardSnapshot is a lock-safe, read-only point-in-time snapshot of
@@ -1736,6 +1738,7 @@ func solutionSummaryFromProto(sol *pb.VerifiedSolution) SolutionSummary {
 		BuildVersion: sol.GetBuildVersion(),
 		DurationMs:   sol.GetDurationMs(),
 		DurationUs:   sol.GetDurationUs(),
+		Attempts:     sol.GetAttempts(),
 	}
 }
 
