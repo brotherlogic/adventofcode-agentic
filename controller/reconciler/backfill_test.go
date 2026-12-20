@@ -323,3 +323,252 @@ func TestBackfillAttempts_ConcurrentRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func writeRawSolutions(t *testing.T, env *testEnv, seeds ...seedSolution) {
+	t.Helper()
+	m := &pb.StoredSolutionsMap{Entries: map[string]*pb.VerifiedSolution{}}
+	for _, s := range seeds {
+		bv := s.buildVersion
+		if bv == "" {
+			bv = "v1"
+		}
+		m.Entries[puzzle.KeyString(s.year, s.day, s.part)] = &pb.VerifiedSolution{
+			Puzzle:       &pb.PuzzleKey{Year: s.year, Day: s.day, Part: s.part},
+			Answer:       "42",
+			SolvedAtUnix: 1000,
+			BuildVersion: bv,
+			Attempts:     s.attempts,
+		}
+	}
+	raw, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal solutions: %v", err)
+	}
+	if err := env.st.MemoryStore.Write(context.Background(), vault.KeySolutions, raw); err != nil {
+		t.Fatalf("write solutions: %v", err)
+	}
+}
+
+func writeRawAttempts(t *testing.T, env *testEnv, year, day, part int32, records ...*pb.PuzzleAttemptRecord) {
+	t.Helper()
+	msg := &pb.StoredPuzzleAttempts{
+		Puzzle:   &pb.PuzzleKey{Year: year, Day: day, Part: part},
+		Cycle:    1,
+		Attempts: records,
+	}
+	raw, err := proto.Marshal(msg)
+	if err != nil {
+		t.Fatalf("marshal attempts: %v", err)
+	}
+	if err := env.st.MemoryStore.Write(context.Background(), vault.KeyAttempts(year, day, part), raw); err != nil {
+		t.Fatalf("write attempts: %v", err)
+	}
+}
+
+func TestHydrateBackfillAttempts_PopulatesFromAttemptRecords(t *testing.T) {
+	env := newTestEnv(t, true)
+	writeRawSolutions(t, env,
+		seedSolution{year: 2015, day: 1, part: 1, attempts: 0},
+		seedSolution{year: 2015, day: 1, part: 2, attempts: 0},
+		seedSolution{year: 2015, day: 2, part: 1, attempts: 0},
+		seedSolution{year: 2015, day: 25, part: 2, attempts: 0, buildVersion: AutoClaimBuildVersion},
+		seedSolution{year: 2015, day: 3, part: 1, attempts: 5},
+	)
+	// 2 wrong answers across 2 cycles + excluded records => 2 + 1 = 3.
+	writeRawAttempts(t, env, 2015, 1, 1,
+		&pb.PuzzleAttemptRecord{AttemptNumber: 1, Cycle: 1, FailureClass: FailureClassWrong},
+		&pb.PuzzleAttemptRecord{AttemptNumber: 2, Cycle: 1, FailureClass: FailureClassDuplicateAnswer},
+		&pb.PuzzleAttemptRecord{AttemptNumber: 3, Cycle: 1, FailureClass: FailureClassRuntimeError},
+		&pb.PuzzleAttemptRecord{AttemptNumber: 4, Cycle: 1, FailureClass: FailureClassTimeout},
+		&pb.PuzzleAttemptRecord{AttemptNumber: 5, Cycle: 2, FailureClass: FailureClassWrongTooHigh},
+	)
+	// Record exists with 0 wrong-answer submissions => 0 + 1 = 1.
+	writeRawAttempts(t, env, 2015, 1, 2,
+		&pb.PuzzleAttemptRecord{AttemptNumber: 1, Cycle: 1, FailureClass: FailureClassRuntimeError},
+	)
+	// 2015-2-1 has no attempt record (store.ErrNotFound) => stays 0.
+	// Auto-claim entry has an attempt record => must stay 0.
+	writeRawAttempts(t, env, 2015, 25, 2,
+		&pb.PuzzleAttemptRecord{AttemptNumber: 1, Cycle: 1, FailureClass: FailureClassWrong},
+	)
+	// 2015-3-1 already has Attempts=5 => must stay 5.
+	writeRawAttempts(t, env, 2015, 3, 1,
+		&pb.PuzzleAttemptRecord{AttemptNumber: 1, Cycle: 1, FailureClass: FailureClassWrong},
+	)
+
+	writes := countSolutionWrites(env)
+	if err := env.rec.Hydrate(context.Background()); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+	if *writes != 1 {
+		t.Fatalf("solution writes = %d, want 1", *writes)
+	}
+
+	want := map[string]int32{
+		puzzle.KeyString(2015, 1, 1):  3,
+		puzzle.KeyString(2015, 1, 2):  1,
+		puzzle.KeyString(2015, 2, 1):  0,
+		puzzle.KeyString(2015, 25, 2): 0,
+		puzzle.KeyString(2015, 3, 1):  5,
+	}
+	stored := readSolutionsFromStore(t, env.st).GetEntries()
+	snap := env.rec.DashboardSnapshot().Solutions
+	for key, w := range want {
+		if got := stored[key].GetAttempts(); got != w {
+			t.Errorf("stored[%s].Attempts = %d, want %d", key, got, w)
+		}
+		if got := snap[key].Attempts; got != w {
+			t.Errorf("snapshot[%s].Attempts = %d, want %d", key, got, w)
+		}
+	}
+}
+
+func TestHydrateBackfillAttempts_IdempotentAcrossRestarts(t *testing.T) {
+	env := newTestEnv(t, true)
+	writeRawSolutions(t, env,
+		seedSolution{year: 2015, day: 1, part: 1, attempts: 0},
+		seedSolution{year: 2015, day: 2, part: 1, attempts: 0},
+		seedSolution{year: 2015, day: 25, part: 2, attempts: 0, buildVersion: AutoClaimBuildVersion},
+	)
+	writeRawAttempts(t, env, 2015, 1, 1,
+		&pb.PuzzleAttemptRecord{AttemptNumber: 1, Cycle: 1, FailureClass: FailureClassWrong},
+	)
+
+	writes := countSolutionWrites(env)
+	if err := env.rec.Hydrate(context.Background()); err != nil {
+		t.Fatalf("first Hydrate() error = %v", err)
+	}
+	if *writes != 1 {
+		t.Fatalf("first Hydrate() writes = %d, want 1", *writes)
+	}
+
+	*writes = 0
+	if err := env.rec.Hydrate(context.Background()); err != nil {
+		t.Fatalf("second Hydrate() error = %v", err)
+	}
+	if *writes != 0 {
+		t.Fatalf("second Hydrate() writes = %d, want 0", *writes)
+	}
+
+	restarted := env.newReconciler(true)
+	if err := restarted.Hydrate(context.Background()); err != nil {
+		t.Fatalf("restarted.Hydrate() error = %v", err)
+	}
+	if *writes != 0 {
+		t.Fatalf("restarted.Hydrate() writes = %d, want 0", *writes)
+	}
+	for key, w := range map[string]int32{
+		puzzle.KeyString(2015, 1, 1):  2,
+		puzzle.KeyString(2015, 2, 1):  0,
+		puzzle.KeyString(2015, 25, 2): 0,
+	} {
+		if got := readSolutionsFromStore(t, env.st).GetEntries()[key].GetAttempts(); got != w {
+			t.Errorf("stored[%s].Attempts = %d, want %d", key, got, w)
+		}
+		if got := restarted.DashboardSnapshot().Solutions[key].Attempts; got != w {
+			t.Errorf("restarted snapshot[%s].Attempts = %d, want %d", key, got, w)
+		}
+	}
+}
+
+func TestHydrateBackfillAttempts_NoWriteWhenNothingChanges(t *testing.T) {
+	env := newTestEnv(t, true)
+	writeRawSolutions(t, env,
+		seedSolution{year: 2015, day: 2, part: 1, attempts: 0},
+		seedSolution{year: 2015, day: 25, part: 2, attempts: 0, buildVersion: AutoClaimBuildVersion},
+	)
+	writes := countSolutionWrites(env)
+	if err := env.rec.Hydrate(context.Background()); err != nil {
+		t.Fatalf("Hydrate() error = %v", err)
+	}
+	if *writes != 0 {
+		t.Fatalf("solution writes = %d, want 0", *writes)
+	}
+	snap := env.rec.DashboardSnapshot().Solutions
+	if got := snap[puzzle.KeyString(2015, 2, 1)].Attempts; got != 0 {
+		t.Errorf("2015-2-1 Attempts = %d, want 0", got)
+	}
+	if got := snap[puzzle.KeyString(2015, 25, 2)].Attempts; got != 0 {
+		t.Errorf("2015-25-2 Attempts = %d, want 0", got)
+	}
+}
+
+func TestHydrateBackfillAttempts_ReadErrorAbortsCleanlyAndRetries(t *testing.T) {
+	env := newTestEnv(t, true)
+	writeRawSolutions(t, env,
+		seedSolution{year: 2015, day: 1, part: 1, attempts: 0},
+		seedSolution{year: 2015, day: 1, part: 2, attempts: 0},
+	)
+	writeRawAttempts(t, env, 2015, 1, 1,
+		&pb.PuzzleAttemptRecord{AttemptNumber: 1, Cycle: 1, FailureClass: FailureClassWrong},
+	)
+
+	env.st.readFn = func(ctx context.Context, key string) ([]byte, error) {
+		if key == vault.KeyAttempts(2015, 1, 2) {
+			return nil, errors.New("transient store read failure")
+		}
+		return env.st.MemoryStore.Read(ctx, key)
+	}
+	writes := countSolutionWrites(env)
+	if err := env.rec.Hydrate(context.Background()); err != nil {
+		t.Fatalf("Hydrate() with read error = %v, want nil", err)
+	}
+	if *writes != 0 {
+		t.Fatalf("writes on read error = %d, want 0", *writes)
+	}
+	for _, p := range []int32{1, 2} {
+		k := puzzle.KeyString(2015, 1, p)
+		if got := storedAttempts(t, env, 2015, 1, p); got != 0 {
+			t.Errorf("stored[%s].Attempts = %d, want 0 after aborted backfill", k, got)
+		}
+		if got := env.rec.DashboardSnapshot().Solutions[k].Attempts; got != 0 {
+			t.Errorf("snapshot[%s].Attempts = %d, want 0 after aborted backfill", k, got)
+		}
+	}
+
+	// Retry once the transient read error clears.
+	env.st.readFn = nil
+	writeRawAttempts(t, env, 2015, 1, 2)
+	if err := env.rec.Hydrate(context.Background()); err != nil {
+		t.Fatalf("retry Hydrate() error = %v", err)
+	}
+	if *writes != 1 {
+		t.Fatalf("retry writes = %d, want 1", *writes)
+	}
+	stored := readSolutionsFromStore(t, env.st).GetEntries()
+	snap := env.rec.DashboardSnapshot().Solutions
+	for key, w := range map[string]int32{
+		puzzle.KeyString(2015, 1, 1): 2,
+		puzzle.KeyString(2015, 1, 2): 1,
+	} {
+		if got := stored[key].GetAttempts(); got != w {
+			t.Errorf("retry stored[%s].Attempts = %d, want %d", key, got, w)
+		}
+		if got := snap[key].Attempts; got != w {
+			t.Errorf("retry snapshot[%s].Attempts = %d, want %d", key, got, w)
+		}
+	}
+}
+
+func TestHydrateBackfillAttempts_WriteErrorDoesNotFailHydration(t *testing.T) {
+	env := newTestEnv(t, true)
+	writeRawSolutions(t, env, seedSolution{year: 2015, day: 1, part: 1, attempts: 0})
+	writeRawAttempts(t, env, 2015, 1, 1)
+
+	env.st.writeFn = func(ctx context.Context, key string, val []byte) error {
+		if key == vault.KeySolutions {
+			return errors.New("write failed")
+		}
+		return env.st.MemoryStore.Write(ctx, key, val)
+	}
+	if err := env.rec.Hydrate(context.Background()); err != nil {
+		t.Fatalf("Hydrate() with write error = %v, want nil", err)
+	}
+	key := puzzle.KeyString(2015, 1, 1)
+	if got := storedAttempts(t, env, 2015, 1, 1); got != 0 {
+		t.Errorf("stored[%s].Attempts = %d, want 0 after failed write", key, got)
+	}
+	if got := env.rec.DashboardSnapshot().Solutions[key].Attempts; got != 0 {
+		t.Errorf("snapshot[%s].Attempts = %d, want 0 after failed write", key, got)
+	}
+}

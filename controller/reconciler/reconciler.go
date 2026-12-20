@@ -329,6 +329,7 @@ func (r *Reconciler) hydrateLocked(ctx context.Context) error {
 		activeRetry = retrySnapshotFromAttempts(attempts)
 	}
 
+	r.backfillAttemptsFromStoreLocked(ctx, solutions)
 	solutionsSnap := buildSolutionsSnapshot(solutions)
 
 	r.solutions = solutions
