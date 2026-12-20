@@ -239,6 +239,13 @@ time {
   color: var(--tier-medium);
 }
 
+.badge-attempts {
+  border-color: var(--border);
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
+
 .years-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
@@ -382,6 +389,7 @@ time {
 
 .part-runtime {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
 }
