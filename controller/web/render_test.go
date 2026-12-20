@@ -7,8 +7,9 @@ import (
 	"testing"
 )
 
-func testInt32Ptr(v int32) *int32 { return &v }
-func testInt64Ptr(v int64) *int64 { return &v }
+func testInt32Ptr(v int32) *int32     { return &v }
+func testInt64Ptr(v int64) *int64     { return &v }
+func testFloat64Ptr(v float64) *float64 { return &v }
 
 func assertSafeRenderedHTML(t *testing.T, html string) {
 	t.Helper()
@@ -58,6 +59,7 @@ func TestNewRendererAndEmbeddedCSS(t *testing.T) {
 		"@media (max-width: 768px)",
 		"overflow-wrap: anywhere",
 		".badge-cycle",
+		".badge-attempts",
 	}
 	for _, token := range requiredTokens {
 		if !strings.Contains(css, token) {
@@ -855,4 +857,310 @@ func TestRenderOverview_AttemptCycleBadge(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRenderOverview_Attempts(t *testing.T) {
+	r := DefaultRenderer()
+
+	t.Run("populated", func(t *testing.T) {
+		summary := SummaryView{
+			Overall: OverallSummaryView{
+				StarsEarned:             380,
+				MaxStars:                524,
+				CompletionPct:           72.5,
+				TotalRuntimeUs:          testInt64Ptr(12400),
+				TotalRuntimeDisplay:     "12.4ms",
+				CountedSolutions:        380,
+				TotalAttempts:           testInt64Ptr(412),
+				TotalAttemptsDisplay:    "412 attempts",
+				AttemptCountedSolutions: 380,
+				FirstTryCount:           358,
+				FirstTryPct:             testFloat64Ptr(94.2),
+				FirstTryDisplay:         "94.2%",
+			},
+			Years: []YearSummaryView{
+				{
+					Year:                    2015,
+					DaysInYear:              25,
+					StarsEarned:             50,
+					MaxStars:                50,
+					CompletionPct:           100.0,
+					SolvedCount:             50,
+					TotalRuntimeUs:          testInt64Ptr(8400),
+					TotalRuntimeDisplay:     "8.4ms",
+					CountedSolutions:        49,
+					TotalAttempts:           testInt64Ptr(54),
+					TotalAttemptsDisplay:    "54 attempts",
+					AttemptCountedSolutions: 49,
+					URL:                     "/years/2015",
+				},
+				{
+					Year:                    2025,
+					DaysInYear:              12,
+					StarsEarned:             1,
+					MaxStars:                24,
+					CompletionPct:           4.2,
+					SolvedCount:             1,
+					TotalRuntimeUs:          testInt64Ptr(1000),
+					TotalRuntimeDisplay:     "1.0ms",
+					CountedSolutions:        1,
+					TotalAttempts:           testInt64Ptr(1),
+					TotalAttemptsDisplay:    "1 attempt",
+					AttemptCountedSolutions: 1,
+					URL:                     "/years/2025",
+				},
+				{
+					Year:                    2026,
+					DaysInYear:              12,
+					StarsEarned:             0,
+					MaxStars:                24,
+					CompletionPct:           0.0,
+					TotalRuntimeDisplay:     "—",
+					TotalAttempts:           nil,
+					TotalAttemptsDisplay:    "—",
+					AttemptCountedSolutions: 0,
+					URL:                     "/years/2026",
+				},
+			},
+		}
+
+		raw, err := r.RenderOverview(summary)
+		if err != nil {
+			t.Fatalf("RenderOverview() error: %v", err)
+		}
+		html := string(raw)
+		assertSafeRenderedHTML(t, html)
+
+		for _, want := range []string{
+			"Total Attempts",
+			"412 attempts",
+			"First-Try Rate",
+			"94.2%",
+			"Attempts",
+			"54 attempts",
+			"1 attempt",
+		} {
+			if !strings.Contains(html, want) {
+				t.Errorf("overview HTML missing %q", want)
+			}
+		}
+
+		idx2026 := strings.Index(html, `href="/years/2026"`)
+		if idx2026 < 0 {
+			t.Fatal("overview HTML missing 2026 year card")
+		}
+		cardEnd := strings.Index(html[idx2026:], "</a>")
+		if cardEnd < 0 {
+			t.Fatal("overview HTML missing closing </a> for 2026 year card")
+		}
+		card2026 := html[idx2026 : idx2026+cardEnd]
+		if !strings.Contains(card2026, "Attempts") || !strings.Contains(card2026, "—") {
+			t.Errorf("2026 year card missing Attempts em-dash fallback: %s", card2026)
+		}
+	})
+
+	t.Run("zero_counted", func(t *testing.T) {
+		summary := SummaryView{
+			Overall: OverallSummaryView{
+				TotalRuntimeDisplay:     "—",
+				TotalAttemptsDisplay:    "—",
+				FirstTryDisplay:         "—",
+				AttemptCountedSolutions: 0,
+			},
+		}
+
+		raw, err := r.RenderOverview(summary)
+		if err != nil {
+			t.Fatalf("RenderOverview() zero_counted error: %v", err)
+		}
+		html := string(raw)
+		assertSafeRenderedHTML(t, html)
+
+		bodyHTML := html
+		if idx := strings.Index(html, "</style>"); idx >= 0 {
+			bodyHTML = html[idx:]
+		}
+		for _, label := range []string{"Total Attempts", "First-Try Rate"} {
+			idx := strings.Index(bodyHTML, label)
+			if idx < 0 {
+				t.Fatalf("zero-counted overview HTML missing label %q", label)
+			}
+			blockEnd := strings.Index(bodyHTML[idx:], "</div>")
+			if blockEnd < 0 {
+				t.Fatalf("missing closing div after %q", label)
+			}
+			block := bodyHTML[idx : idx+blockEnd]
+			if !strings.Contains(block, `<span class="stat-value mono">—</span>`) {
+				t.Errorf("%s stat block did not render fallback em-dash: %s", label, block)
+			}
+		}
+		if strings.Contains(bodyHTML, "attempts") || strings.Contains(bodyHTML, "NaN") {
+			t.Errorf("zero-counted overview HTML should not contain 'attempts' or 'NaN'")
+		}
+	})
+}
+
+func TestRenderYear_Attempts(t *testing.T) {
+	r := DefaultRenderer()
+	nav := NavMeta{ControllerVersion: "v2.0.0", SolverVersion: "v1.0.0"}
+
+	t.Run("populated_and_edge_cases", func(t *testing.T) {
+		yv := YearView{
+			Year:          2015,
+			DaysInYear:    3,
+			StarsEarned:   4,
+			MaxStars:      50,
+			CompletionPct: 8.0,
+			RuntimeStats: RuntimeStatsView{
+				TotalDisplay:   "1.5ms",
+				SlowestDisplay: "1.0ms",
+				AverageDisplay: "500µs",
+				MedianDisplay:  "500µs",
+			},
+			AttemptStats: AttemptStatsView{
+				TotalAttempts:    testInt64Ptr(4),
+				TotalDisplay:     "4 attempts",
+				AverageAttempts:  testFloat64Ptr(2.0),
+				AverageDisplay:   "2.00",
+				FirstTryCount:    1,
+				FirstTryPct:      testFloat64Ptr(50.0),
+				FirstTryDisplay:  "50.0%",
+				CountedSolutions: 2,
+			},
+			Days: []DayView{
+				{
+					Day: 1,
+					Part1: PartView{
+						Part:            1,
+						Status:          PartStatusSolved,
+						DurationUs:      testInt64Ptr(500),
+						DurationDisplay: "500µs",
+						Attempts:        testInt32Ptr(1),
+						AttemptsDisplay: "1 attempt",
+						Tier:            RuntimeTierFast,
+					},
+					Part2: PartView{
+						Part:            2,
+						Status:          PartStatusSolved,
+						DurationUs:      testInt64Ptr(1000),
+						DurationDisplay: "1.0ms",
+						Attempts:        testInt32Ptr(3),
+						AttemptsDisplay: "3 attempts",
+						Tier:            RuntimeTierMedium,
+					},
+				},
+				{
+					Day: 2,
+					Part1: PartView{
+						Part:            1,
+						Status:          PartStatusSolved,
+						DurationDisplay: "—",
+						Attempts:        nil,
+						AttemptsDisplay: "—",
+					},
+					Part2: PartView{
+						Part:            2,
+						Status:          PartStatusUnsolved,
+						DurationDisplay: "—",
+						Attempts:        nil,
+						AttemptsDisplay: "—",
+					},
+				},
+				{
+					Day: 25,
+					Part1: PartView{
+						Part:            1,
+						Status:          PartStatusUnsolved,
+						DurationDisplay: "—",
+						Attempts:        nil,
+						AttemptsDisplay: "—",
+					},
+					Part2: PartView{
+						Part:            2,
+						Status:          PartStatusAutoClaimed,
+						DurationDisplay: "—",
+						Attempts:        nil,
+						AttemptsDisplay: "—",
+					},
+				},
+			},
+		}
+
+		raw, err := r.RenderYear(yv, nav)
+		if err != nil {
+			t.Fatalf("RenderYear() error: %v", err)
+		}
+		html := string(raw)
+		assertSafeRenderedHTML(t, html)
+
+		for _, want := range []string{
+			"Total Attempts",
+			"4 attempts",
+			"Average Attempts",
+			"2.00",
+			`<span class="badge badge-attempts mono">1 attempt</span>`,
+			`<span class="badge badge-attempts mono">3 attempts</span>`,
+			`<span class="badge badge-attempts mono">—</span>`,
+		} {
+			if !strings.Contains(html, want) {
+				t.Errorf("year HTML missing %q", want)
+			}
+		}
+	})
+
+	t.Run("zero_counted", func(t *testing.T) {
+		yv := YearView{
+			Year:       2026,
+			DaysInYear: 1,
+			MaxStars:   24,
+			RuntimeStats: RuntimeStatsView{
+				TotalDisplay:   "—",
+				SlowestDisplay: "—",
+				AverageDisplay: "—",
+				MedianDisplay:  "—",
+			},
+			AttemptStats: AttemptStatsView{
+				TotalDisplay:     "—",
+				AverageDisplay:   "—",
+				FirstTryDisplay:  "—",
+				CountedSolutions: 0,
+			},
+			Days: []DayView{
+				{
+					Day:   1,
+					Part1: PartView{Part: 1, Status: PartStatusUnsolved, DurationDisplay: "—", AttemptsDisplay: "—"},
+					Part2: PartView{Part: 2, Status: PartStatusUnsolved, DurationDisplay: "—", AttemptsDisplay: "—"},
+				},
+			},
+		}
+
+		raw, err := r.RenderYear(yv, nav)
+		if err != nil {
+			t.Fatalf("RenderYear() zero_counted error: %v", err)
+		}
+		html := string(raw)
+		assertSafeRenderedHTML(t, html)
+
+		bodyHTML := html
+		if idx := strings.Index(html, "</style>"); idx >= 0 {
+			bodyHTML = html[idx:]
+		}
+		for _, label := range []string{"Total Attempts", "Average Attempts"} {
+			idx := strings.Index(bodyHTML, label)
+			if idx < 0 {
+				t.Fatalf("zero-counted year HTML missing label %q", label)
+			}
+			blockEnd := strings.Index(bodyHTML[idx:], "</div>")
+			if blockEnd < 0 {
+				t.Fatalf("missing closing div after %q", label)
+			}
+			block := bodyHTML[idx : idx+blockEnd]
+			if !strings.Contains(block, `<span class="runtime-value">—</span>`) {
+				t.Errorf("%s stat pill did not render fallback em-dash: %s", label, block)
+			}
+		}
+		if strings.Contains(bodyHTML, " attempts") || strings.Contains(bodyHTML, "1 attempt") || strings.Contains(bodyHTML, "0 attempt") {
+			t.Errorf("zero-counted year HTML body should not contain numeric attempt text")
+		}
+	})
 }

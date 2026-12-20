@@ -232,10 +232,34 @@ func TestEndToEndPrivacyCanaries(t *testing.T) {
 					t.Fatalf("GET %s missing expected non-sensitive build_version v1.2.3", reqSpec.path)
 				}
 			}
-			if reqSpec.method == http.MethodGet && reqSpec.path == "/" {
-				for _, want := range []string{"Predicted Completion", "Avg Pace (Last 20)", `<time datetime="`, `<span class="badge badge-cycle">Cycle 2</span>`} {
+			if reqSpec.method == http.MethodGet && reqSpec.path == "/years/2015" {
+				for _, want := range []string{
+					"Total Attempts",
+					"4 attempts",
+					"Average Attempts",
+					"2.00",
+					"1 attempt",
+					"3 attempts",
+					`<span class="badge badge-attempts mono">—</span>`,
+				} {
 					if !strings.Contains(body, want) {
-						t.Fatalf("GET / missing populated pace/prediction/cycle marker %q", want)
+						t.Fatalf("GET /years/2015 missing expected attempt marker %q", want)
+					}
+				}
+			}
+			if reqSpec.method == http.MethodGet && reqSpec.path == "/" {
+				for _, want := range []string{
+					"Predicted Completion",
+					"Avg Pace (Last 20)",
+					`<time datetime="`,
+					`<span class="badge badge-cycle">Cycle 2</span>`,
+					"Total Attempts",
+					"4 attempts",
+					"First-Try Rate",
+					"50.0%",
+				} {
+					if !strings.Contains(body, want) {
+						t.Fatalf("GET / missing populated pace/prediction/cycle/attempt marker %q", want)
 					}
 				}
 			}

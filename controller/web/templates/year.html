@@ -25,6 +25,7 @@
       <div class="bar-fill tier-{{safeClass .Tier}}" style="width: {{pctCSS .BarPct}};"></div>
     </div>
     {{end}}
+    <span class="badge badge-attempts mono">{{or .AttemptsDisplay "—"}}</span>
   </div>
 
   {{if or .BuildVersion (gt .SolvedAtUnix 0) .SourceURL}}
@@ -98,6 +99,14 @@
     <div class="stat-pill">
       <span class="stat-pill-label">Median</span>
       <span class="runtime-value">{{.Year.RuntimeStats.MedianDisplay}}</span>
+    </div>
+    <div class="stat-pill">
+      <span class="stat-pill-label">Total Attempts</span>
+      <span class="runtime-value">{{or .Year.AttemptStats.TotalDisplay "—"}}</span>
+    </div>
+    <div class="stat-pill">
+      <span class="stat-pill-label">Average Attempts</span>
+      <span class="runtime-value">{{or .Year.AttemptStats.AverageDisplay "—"}}</span>
     </div>
   </div>
 </section>

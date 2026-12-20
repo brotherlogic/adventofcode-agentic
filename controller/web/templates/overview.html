@@ -32,6 +32,14 @@
       <span class="stat-label">Timed Solutions</span>
       <span class="stat-value mono">{{.Summary.Overall.CountedSolutions}}</span>
     </div>
+    <div class="stat-block">
+      <span class="stat-label">Total Attempts</span>
+      <span class="stat-value mono">{{or .Summary.Overall.TotalAttemptsDisplay "—"}}</span>
+    </div>
+    <div class="stat-block">
+      <span class="stat-label">First-Try Rate</span>
+      <span class="stat-value mono">{{or .Summary.Overall.FirstTryDisplay "—"}}</span>
+    </div>
   </div>
   <div class="progress-track" aria-label="Overall star completion">
     <div class="progress-fill" style="width: {{pctCSS .Summary.Overall.CompletionPct}};"></div>
@@ -130,6 +138,10 @@
       <div class="year-card-head muted">
         <span class="mono">{{formatPct .CompletionPct}}</span>
         <span class="runtime-value">{{.TotalRuntimeDisplay}}</span>
+      </div>
+      <div class="year-card-head muted">
+        <span>Attempts</span>
+        <span class="mono">{{or .TotalAttemptsDisplay "—"}}</span>
       </div>
       <div class="year-counts">
         <span>{{.SolvedCount}} solved</span>
