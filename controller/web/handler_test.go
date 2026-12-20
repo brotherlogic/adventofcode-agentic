@@ -693,3 +693,205 @@ func TestHandlerOverviewAndSummaryPaceAndPrediction(t *testing.T) {
 		}
 	})
 }
+
+func TestHandlerAttemptsJSON(t *testing.T) {
+	solvedAt := time.Date(2025, time.December, 10, 12, 0, 0, 0, time.UTC).Unix()
+
+	t.Run("populated", func(t *testing.T) {
+		cfg := newTestHandlerConfig()
+		cfg.Vault = stubVaultProvider{
+			snap: vault.DashboardSnapshot{
+				Session: &pb.SessionStatus{
+					State:         pb.SessionState_SESSION_STATE_VALID,
+					UpdatedAtUnix: solvedAt,
+				},
+				Calendars: map[int32]vault.YearCalendarSnapshot{
+					2015: {Year: 2015, DayStars: map[int32]int32{1: 2, 2: 2, 25: 2}, TotalStars: 6, LastSyncedUnix: solvedAt},
+				},
+				StuckEntries: []*pb.StuckEntry{
+					{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 3, Part: 2}, IssueId: 77, Reason: "stuck"},
+				},
+				LastSyncedUnix: solvedAt,
+			},
+		}
+		cfg.Reconciler = stubReconcilerProvider{
+			snap: reconciler.DashboardSnapshot{
+				ActiveIssue: &pb.ActiveIssueStatus{
+					HasActive: true,
+					IssueId:   88,
+					Puzzle:    &pb.PuzzleKey{Year: 2015, Day: 3, Part: 1},
+					Phase:     pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+				},
+				Solutions: map[string]reconciler.SolutionSummary{
+					"2015-1-1":  {Year: 2015, Day: 1, Part: 1, SolvedAtUnix: solvedAt, BuildVersion: "v1.0.0", DurationUs: 100, Attempts: 1},
+					"2015-1-2":  {Year: 2015, Day: 1, Part: 2, SolvedAtUnix: solvedAt, BuildVersion: "v1.0.0", DurationUs: 200, Attempts: 3},
+					"2015-2-1":  {Year: 2015, Day: 2, Part: 1, SolvedAtUnix: solvedAt, BuildVersion: "v1.0.0", DurationUs: 300, Attempts: 0},
+					"2015-25-2": {Year: 2015, Day: 25, Part: 2, SolvedAtUnix: solvedAt, BuildVersion: "auto-claim", Attempts: 0},
+				},
+			},
+		}
+		h := NewHandler(cfg)
+
+		// /api/summary
+		sumReq := httptest.NewRequest(http.MethodGet, "/api/summary", nil)
+		sumRec := httptest.NewRecorder()
+		h.ServeHTTP(sumRec, sumReq)
+		if sumRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/summary status = %d, want 200", sumRec.Code)
+		}
+		var sumRaw map[string]any
+		if err := json.Unmarshal(sumRec.Body.Bytes(), &sumRaw); err != nil {
+			t.Fatalf("decode raw /api/summary: %v", err)
+		}
+		overall := sumRaw["overall"].(map[string]any)
+		for _, k := range []string{
+			"total_attempts", "total_attempts_display", "attempt_counted_solutions",
+			"first_try_count", "first_try_pct", "first_try_display",
+		} {
+			if _, ok := overall[k]; !ok {
+				t.Fatalf("/api/summary overall missing key %q", k)
+			}
+		}
+		if overall["total_attempts"] != float64(4) || overall["total_attempts_display"] != "4 attempts" {
+			t.Fatalf("overall total_attempts = (%v, %v), want (4, %q)", overall["total_attempts"], overall["total_attempts_display"], "4 attempts")
+		}
+		if overall["attempt_counted_solutions"] != float64(2) || overall["first_try_count"] != float64(1) {
+			t.Fatalf("overall counts = (%v, %v), want (2, 1)", overall["attempt_counted_solutions"], overall["first_try_count"])
+		}
+		if overall["first_try_pct"] != float64(50) || overall["first_try_display"] != "50.0%" {
+			t.Fatalf("overall first_try = (%v, %v), want (50, %q)", overall["first_try_pct"], overall["first_try_display"], "50.0%")
+		}
+
+		years := sumRaw["years"].([]any)
+		y2015Summary := years[0].(map[string]any)
+		for _, k := range []string{"total_attempts", "total_attempts_display", "attempt_counted_solutions"} {
+			if _, ok := y2015Summary[k]; !ok {
+				t.Fatalf("/api/summary years[0] missing key %q", k)
+			}
+		}
+		if y2015Summary["total_attempts"] != float64(4) || y2015Summary["total_attempts_display"] != "4 attempts" || y2015Summary["attempt_counted_solutions"] != float64(2) {
+			t.Fatalf("years[0] attempts = %+v", y2015Summary)
+		}
+		y2016Summary := years[1].(map[string]any)
+		if v, ok := y2016Summary["total_attempts"]; !ok || v != nil {
+			t.Fatalf("years[1].total_attempts = (%v, exists=%v), want (nil, true)", v, ok)
+		}
+		if y2016Summary["total_attempts_display"] != "—" || y2016Summary["attempt_counted_solutions"] != float64(0) {
+			t.Fatalf("years[1] attempts = (%v, %v), want (—, 0)", y2016Summary["total_attempts_display"], y2016Summary["attempt_counted_solutions"])
+		}
+
+		// /api/years/2015
+		yrReq := httptest.NewRequest(http.MethodGet, "/api/years/2015", nil)
+		yrRec := httptest.NewRecorder()
+		h.ServeHTTP(yrRec, yrReq)
+		if yrRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/years/2015 status = %d, want 200", yrRec.Code)
+		}
+		var yrRaw map[string]any
+		if err := json.Unmarshal(yrRec.Body.Bytes(), &yrRaw); err != nil {
+			t.Fatalf("decode raw /api/years/2015: %v", err)
+		}
+		stats, ok := yrRaw["attempt_stats"].(map[string]any)
+		if !ok {
+			t.Fatalf("/api/years/2015 missing attempt_stats object")
+		}
+		for _, k := range []string{
+			"total_attempts", "total_display", "average_attempts", "average_display",
+			"first_try_count", "first_try_pct", "first_try_display", "counted_solutions",
+		} {
+			if _, exists := stats[k]; !exists {
+				t.Fatalf("attempt_stats missing key %q", k)
+			}
+		}
+		if stats["total_attempts"] != float64(4) || stats["total_display"] != "4 attempts" ||
+			stats["average_attempts"] != float64(2) || stats["average_display"] != "2.00" ||
+			stats["first_try_count"] != float64(1) || stats["first_try_pct"] != float64(50) ||
+			stats["first_try_display"] != "50.0%" || stats["counted_solutions"] != float64(2) {
+			t.Fatalf("unexpected attempt_stats: %+v", stats)
+		}
+
+		days := yrRaw["days"].([]any)
+		d1p1 := days[0].(map[string]any)["part1"].(map[string]any)
+		d1p2 := days[0].(map[string]any)["part2"].(map[string]any)
+		d2p1 := days[1].(map[string]any)["part1"].(map[string]any)
+		d2p2 := days[1].(map[string]any)["part2"].(map[string]any)
+		d3p1 := days[2].(map[string]any)["part1"].(map[string]any)
+		d3p2 := days[2].(map[string]any)["part2"].(map[string]any)
+		d4p1 := days[3].(map[string]any)["part1"].(map[string]any)
+		d25p2 := days[24].(map[string]any)["part2"].(map[string]any)
+
+		if d1p1["attempts"] != float64(1) || d1p1["attempts_display"] != "1 attempt" {
+			t.Fatalf("d1p1 attempts = (%v, %v), want (1, %q)", d1p1["attempts"], d1p1["attempts_display"], "1 attempt")
+		}
+		if d1p2["attempts"] != float64(3) || d1p2["attempts_display"] != "3 attempts" {
+			t.Fatalf("d1p2 attempts = (%v, %v), want (3, %q)", d1p2["attempts"], d1p2["attempts_display"], "3 attempts")
+		}
+		for name, part := range map[string]map[string]any{
+			"d2p1_zero":      d2p1,
+			"d2p2_untracked": d2p2,
+			"d3p1_active":    d3p1,
+			"d3p2_stuck":     d3p2,
+			"d4p1_unsolved":  d4p1,
+			"d25p2_auto":     d25p2,
+		} {
+			v, exists := part["attempts"]
+			if !exists || v != nil {
+				t.Fatalf("%s attempts = (%v, exists=%v), want (null, true)", name, v, exists)
+			}
+			if part["attempts_display"] != "—" {
+				t.Fatalf("%s attempts_display = %v, want —", name, part["attempts_display"])
+			}
+		}
+	})
+
+	t.Run("zero_counted_nulls", func(t *testing.T) {
+		h := NewHandler(newTestHandlerConfig())
+
+		sumReq := httptest.NewRequest(http.MethodGet, "/api/summary", nil)
+		sumRec := httptest.NewRecorder()
+		h.ServeHTTP(sumRec, sumReq)
+		if sumRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/summary status = %d, want 200", sumRec.Code)
+		}
+		var sumRaw map[string]any
+		if err := json.Unmarshal(sumRec.Body.Bytes(), &sumRaw); err != nil {
+			t.Fatalf("decode raw /api/summary: %v", err)
+		}
+		overall := sumRaw["overall"].(map[string]any)
+		for _, nullKey := range []string{"total_attempts", "first_try_pct"} {
+			if v, exists := overall[nullKey]; !exists || v != nil {
+				t.Fatalf("overall.%s = (%v, exists=%v), want (null, true)", nullKey, v, exists)
+			}
+		}
+		if overall["total_attempts_display"] != "—" || overall["first_try_display"] != "—" {
+			t.Fatalf("overall displays = (%v, %v), want (—, —)", overall["total_attempts_display"], overall["first_try_display"])
+		}
+		if overall["attempt_counted_solutions"] != float64(0) || overall["first_try_count"] != float64(0) {
+			t.Fatalf("overall counts = (%v, %v), want (0, 0)", overall["attempt_counted_solutions"], overall["first_try_count"])
+		}
+
+		yrReq := httptest.NewRequest(http.MethodGet, "/api/years/2015", nil)
+		yrRec := httptest.NewRecorder()
+		h.ServeHTTP(yrRec, yrReq)
+		if yrRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/years/2015 status = %d, want 200", yrRec.Code)
+		}
+		var yrRaw map[string]any
+		if err := json.Unmarshal(yrRec.Body.Bytes(), &yrRaw); err != nil {
+			t.Fatalf("decode raw /api/years/2015: %v", err)
+		}
+		stats := yrRaw["attempt_stats"].(map[string]any)
+		for _, nullKey := range []string{"total_attempts", "average_attempts", "first_try_pct"} {
+			if v, exists := stats[nullKey]; !exists || v != nil {
+				t.Fatalf("attempt_stats.%s = (%v, exists=%v), want (null, true)", nullKey, v, exists)
+			}
+		}
+		if stats["total_display"] != "—" || stats["average_display"] != "—" || stats["first_try_display"] != "—" {
+			t.Fatalf("attempt_stats displays = (%v, %v, %v), want all —",
+				stats["total_display"], stats["average_display"], stats["first_try_display"])
+		}
+		if stats["counted_solutions"] != float64(0) || stats["first_try_count"] != float64(0) {
+			t.Fatalf("attempt_stats counts = (%v, %v), want (0, 0)", stats["counted_solutions"], stats["first_try_count"])
+		}
+	})
+}

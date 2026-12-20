@@ -84,6 +84,7 @@ func TestEndToEndPrivacyCanaries(t *testing.T) {
 				BuildVersion: "v1.2.3",
 				DurationMs:   5,
 				DurationUs:   5123,
+				Attempts:     1,
 			},
 			"2015-1-2": {
 				Puzzle:       &pb.PuzzleKey{Year: 2015, Day: 1, Part: 2},
@@ -92,6 +93,7 @@ func TestEndToEndPrivacyCanaries(t *testing.T) {
 				BuildVersion: "v1.2.3",
 				DurationMs:   3,
 				DurationUs:   3100,
+				Attempts:     3,
 			},
 		},
 	})); err != nil {
@@ -148,6 +150,9 @@ func TestEndToEndPrivacyCanaries(t *testing.T) {
 	solSnap := rec.DashboardSnapshot().Solutions["2015-1-1"]
 	if solSnap.BuildVersion != "v1.2.3" {
 		t.Fatalf("reconciler snapshot solution BuildVersion = %q, want v1.2.3", solSnap.BuildVersion)
+	}
+	if solSnap.Attempts != 1 {
+		t.Fatalf("reconciler snapshot solution Attempts = %d, want 1", solSnap.Attempts)
 	}
 
 	h := NewHandler(Config{
@@ -245,6 +250,45 @@ func TestEndToEndPrivacyCanaries(t *testing.T) {
 				}
 				if summary.Pipeline.ActiveIssue.AttemptCycle != 2 {
 					t.Fatalf("/api/summary active_issue.attempt_cycle = %d, want 2", summary.Pipeline.ActiveIssue.AttemptCycle)
+				}
+				if summary.Overall.TotalAttempts == nil || *summary.Overall.TotalAttempts != 4 {
+					t.Fatalf("/api/summary overall.total_attempts = %v, want 4", summary.Overall.TotalAttempts)
+				}
+				if summary.Overall.TotalAttemptsDisplay != "4 attempts" {
+					t.Fatalf("/api/summary overall.total_attempts_display = %q, want %q", summary.Overall.TotalAttemptsDisplay, "4 attempts")
+				}
+				if summary.Overall.AttemptCountedSolutions != 2 || summary.Overall.FirstTryCount != 1 {
+					t.Fatalf("/api/summary overall attempt counts = (%d, %d), want (2, 1)", summary.Overall.AttemptCountedSolutions, summary.Overall.FirstTryCount)
+				}
+				if summary.Overall.FirstTryPct == nil || *summary.Overall.FirstTryPct != 50.0 || summary.Overall.FirstTryDisplay != "50.0%" {
+					t.Fatalf("/api/summary overall first_try = (%v, %q), want (50.0, %q)", summary.Overall.FirstTryPct, summary.Overall.FirstTryDisplay, "50.0%")
+				}
+			}
+			if reqSpec.method == http.MethodGet && reqSpec.path == "/api/years/2015" {
+				var yearView YearView
+				if err := json.Unmarshal(rec.Body.Bytes(), &yearView); err != nil {
+					t.Fatalf("decode /api/years/2015: %v", err)
+				}
+				if yearView.AttemptStats.TotalAttempts == nil || *yearView.AttemptStats.TotalAttempts != 4 {
+					t.Fatalf("/api/years/2015 attempt_stats.total_attempts = %v, want 4", yearView.AttemptStats.TotalAttempts)
+				}
+				if yearView.AttemptStats.CountedSolutions != 2 {
+					t.Fatalf("/api/years/2015 attempt_stats.counted_solutions = %d, want 2", yearView.AttemptStats.CountedSolutions)
+				}
+				if yearView.AttemptStats.AverageAttempts == nil || *yearView.AttemptStats.AverageAttempts != 2.0 {
+					t.Fatalf("/api/years/2015 attempt_stats.average_attempts = %v, want 2.0", yearView.AttemptStats.AverageAttempts)
+				}
+				if yearView.Days[0].Part1.Attempts == nil || *yearView.Days[0].Part1.Attempts != 1 || yearView.Days[0].Part1.AttemptsDisplay != "1 attempt" {
+					t.Fatalf("/api/years/2015 day1 part1 attempts = (%v, %q), want (1, %q)",
+						yearView.Days[0].Part1.Attempts, yearView.Days[0].Part1.AttemptsDisplay, "1 attempt")
+				}
+				if yearView.Days[0].Part2.Attempts == nil || *yearView.Days[0].Part2.Attempts != 3 || yearView.Days[0].Part2.AttemptsDisplay != "3 attempts" {
+					t.Fatalf("/api/years/2015 day1 part2 attempts = (%v, %q), want (3, %q)",
+						yearView.Days[0].Part2.Attempts, yearView.Days[0].Part2.AttemptsDisplay, "3 attempts")
+				}
+				if yearView.Days[1].Part1.Attempts != nil || yearView.Days[1].Part2.Attempts != nil || yearView.Days[2].Part1.Attempts != nil {
+					t.Fatalf("/api/years/2015 expected nil attempts for calendar-only/active/stuck parts, got (%v, %v, %v)",
+						yearView.Days[1].Part1.Attempts, yearView.Days[1].Part2.Attempts, yearView.Days[2].Part1.Attempts)
 				}
 			}
 		})

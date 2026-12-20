@@ -134,6 +134,19 @@ func TestBuilder_ColdStartNilProviders(t *testing.T) {
 	if summary.Overall.PredictedCompletionUnix != nil || summary.Overall.PredictedCompletionDisplay != "—" {
 		t.Fatalf("Overall predicted completion = (%v, %q), want (nil, %q)", summary.Overall.PredictedCompletionUnix, summary.Overall.PredictedCompletionDisplay, "—")
 	}
+	if summary.Overall.TotalAttempts != nil || summary.Overall.TotalAttemptsDisplay != "—" {
+		t.Fatalf("Overall attempts = (%v, %q), want (nil, %q)", summary.Overall.TotalAttempts, summary.Overall.TotalAttemptsDisplay, "—")
+	}
+	if summary.Overall.AttemptCountedSolutions != 0 || summary.Overall.FirstTryCount != 0 {
+		t.Fatalf("Overall attempt counts = (%d, %d), want (0, 0)", summary.Overall.AttemptCountedSolutions, summary.Overall.FirstTryCount)
+	}
+	if summary.Overall.FirstTryPct != nil || summary.Overall.FirstTryDisplay != "—" {
+		t.Fatalf("Overall first-try = (%v, %q), want (nil, %q)", summary.Overall.FirstTryPct, summary.Overall.FirstTryDisplay, "—")
+	}
+	if summary.Years[0].TotalAttempts != nil || summary.Years[0].TotalAttemptsDisplay != "—" || summary.Years[0].AttemptCountedSolutions != 0 {
+		t.Fatalf("Years[0] attempts = (%v, %q, %d), want (nil, %q, 0)",
+			summary.Years[0].TotalAttempts, summary.Years[0].TotalAttemptsDisplay, summary.Years[0].AttemptCountedSolutions, "—")
+	}
 
 	if summary.Pipeline.ActiveIssue.HasActive {
 		t.Fatalf("expected idle active issue on cold start")
@@ -164,8 +177,17 @@ func TestBuilder_ColdStartNilProviders(t *testing.T) {
 		yv.RuntimeStats.MedianDisplay != "—" || yv.RuntimeStats.MedianUs != nil {
 		t.Fatalf("unexpected cold-start RuntimeStats: %+v", yv.RuntimeStats)
 	}
+	if yv.AttemptStats.TotalAttempts != nil || yv.AttemptStats.TotalDisplay != "—" ||
+		yv.AttemptStats.AverageAttempts != nil || yv.AttemptStats.AverageDisplay != "—" ||
+		yv.AttemptStats.FirstTryPct != nil || yv.AttemptStats.FirstTryDisplay != "—" ||
+		yv.AttemptStats.CountedSolutions != 0 || yv.AttemptStats.FirstTryCount != 0 {
+		t.Fatalf("unexpected cold-start AttemptStats: %+v", yv.AttemptStats)
+	}
 	if yv.Days[0].Part1.Status != PartStatusUnsolved || yv.Days[0].Part1.DurationDisplay != "—" || yv.Days[0].Part1.DurationUs != nil {
 		t.Fatalf("unexpected cold-start Part1: %+v", yv.Days[0].Part1)
+	}
+	if yv.Days[0].Part1.Attempts != nil || yv.Days[0].Part1.AttemptsDisplay != "—" {
+		t.Fatalf("unexpected cold-start Part1 attempts: (%v, %q)", yv.Days[0].Part1.Attempts, yv.Days[0].Part1.AttemptsDisplay)
 	}
 }
 
@@ -1192,6 +1214,319 @@ func TestBuilder_BuildSummary_PaceAndPrediction(t *testing.T) {
 		assertInt64PtrEqual(t, "PredictedCompletionUnix(after rollover)", sAfter.Overall.PredictedCompletionUnix, ptrInt64(wantAfterUnix))
 		if sAfter.Overall.PredictedCompletionDisplay != FormatUnixPacificDate(wantAfterUnix) {
 			t.Fatalf("PredictedCompletionDisplay(after rollover) = %q, want %q", sAfter.Overall.PredictedCompletionDisplay, FormatUnixPacificDate(wantAfterUnix))
+		}
+	})
+}
+
+func assertInt32PtrEqual(t *testing.T, label string, got, want *int32) {
+	t.Helper()
+	if got == nil && want == nil {
+		return
+	}
+	if got == nil || want == nil || *got != *want {
+		var gv, wv any = nil, nil
+		if got != nil {
+			gv = *got
+		}
+		if want != nil {
+			wv = *want
+		}
+		t.Fatalf("%s = %v, want %v", label, gv, wv)
+	}
+}
+
+func assertFloat64PtrEqual(t *testing.T, label string, got, want *float64) {
+	t.Helper()
+	if got == nil && want == nil {
+		return
+	}
+	if got == nil || want == nil || math.Abs(*got-*want) > 1e-9 {
+		var gv, wv any = nil, nil
+		if got != nil {
+			gv = *got
+		}
+		if want != nil {
+			wv = *want
+		}
+		t.Fatalf("%s = %v, want %v", label, gv, wv)
+	}
+}
+
+func ptrInt32(v int32) *int32     { return &v }
+func ptrFloat64(v float64) *float64 { return &v }
+
+func TestBuilder_AttemptsStatsAndExclusions(t *testing.T) {
+	fixedNow := nyTime(2026, time.January, 15, 12, 0)
+
+	t.Run("zero_counted_with_auto_claim_untracked_active_stuck_unreleased", func(t *testing.T) {
+		b := NewBuilder(Config{
+			Vault: stubVaultProvider{
+				snap: vault.DashboardSnapshot{
+					Calendars: map[int32]vault.YearCalendarSnapshot{
+						2015: {Year: 2015, DayStars: map[int32]int32{1: 2, 2: 1, 25: 2}},
+						2016: {Year: 2016, DayStars: map[int32]int32{25: 2}},
+					},
+					StuckEntries: []*pb.StuckEntry{
+						{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 3, Part: 2}, IssueId: 12, Reason: "stuck"},
+					},
+				},
+			},
+			Reconciler: stubReconcilerProvider{
+				snap: reconciler.DashboardSnapshot{
+					ActiveIssue: &pb.ActiveIssueStatus{
+						HasActive: true,
+						IssueId:   11,
+						Puzzle:    &pb.PuzzleKey{Year: 2015, Day: 3, Part: 1},
+						Phase:     pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+					},
+					Solutions: map[string]reconciler.SolutionSummary{
+						// Explicitly 0 attempts (unknown/untracked)
+						"2015-1-1": {Year: 2015, Day: 1, Part: 1, BuildVersion: "v1.0.0", Attempts: 0},
+						// Auto-claim with defensive non-zero Attempts must still be excluded
+						"2015-25-2": {Year: 2015, Day: 25, Part: 2, BuildVersion: "auto-claim", Attempts: 5},
+						// Alternate auto-claimed identifier must also be excluded
+						"2016-25-2": {Year: 2016, Day: 25, Part: 2, BuildVersion: "auto-claimed", Attempts: 3},
+					},
+				},
+			},
+			Now: func() time.Time { return fixedNow },
+		})
+
+		summary := b.BuildSummary()
+		assertInt64PtrEqual(t, "Overall.TotalAttempts", summary.Overall.TotalAttempts, nil)
+		if summary.Overall.TotalAttemptsDisplay != "—" {
+			t.Fatalf("Overall.TotalAttemptsDisplay = %q, want —", summary.Overall.TotalAttemptsDisplay)
+		}
+		if summary.Overall.AttemptCountedSolutions != 0 || summary.Overall.FirstTryCount != 0 {
+			t.Fatalf("Overall attempt counts = (%d, %d), want (0, 0)", summary.Overall.AttemptCountedSolutions, summary.Overall.FirstTryCount)
+		}
+		assertFloat64PtrEqual(t, "Overall.FirstTryPct", summary.Overall.FirstTryPct, nil)
+		if summary.Overall.FirstTryDisplay != "—" {
+			t.Fatalf("Overall.FirstTryDisplay = %q, want —", summary.Overall.FirstTryDisplay)
+		}
+
+		for _, ys := range summary.Years {
+			assertInt64PtrEqual(t, "YearSummary.TotalAttempts", ys.TotalAttempts, nil)
+			if ys.TotalAttemptsDisplay != "—" || ys.AttemptCountedSolutions != 0 {
+				t.Fatalf("Year %d summary attempts = (%q, %d), want (—, 0)", ys.Year, ys.TotalAttemptsDisplay, ys.AttemptCountedSolutions)
+			}
+		}
+
+		y2015, ok := b.BuildYear(2015)
+		if !ok {
+			t.Fatalf("BuildYear(2015) returned false")
+		}
+		if y2015.AttemptStats.CountedSolutions != 0 || y2015.AttemptStats.FirstTryCount != 0 {
+			t.Fatalf("2015 AttemptStats counts = %+v, want zeros", y2015.AttemptStats)
+		}
+		assertInt64PtrEqual(t, "2015.TotalAttempts", y2015.AttemptStats.TotalAttempts, nil)
+		assertFloat64PtrEqual(t, "2015.AverageAttempts", y2015.AttemptStats.AverageAttempts, nil)
+		assertFloat64PtrEqual(t, "2015.FirstTryPct", y2015.AttemptStats.FirstTryPct, nil)
+		if y2015.AttemptStats.TotalDisplay != "—" || y2015.AttemptStats.AverageDisplay != "—" || y2015.AttemptStats.FirstTryDisplay != "—" {
+			t.Fatalf("2015 AttemptStats displays = %+v, want all —", y2015.AttemptStats)
+		}
+
+		parts := indexYearParts(y2015)
+		for _, k := range []string{"2015-1-1", "2015-1-2", "2015-2-1", "2015-3-1", "2015-3-2", "2015-4-1", "2015-25-2"} {
+			p := parts[k]
+			assertInt32PtrEqual(t, k+".Attempts", p.Attempts, nil)
+			if p.AttemptsDisplay != "—" {
+				t.Fatalf("%s.AttemptsDisplay = %q, want —", k, p.AttemptsDisplay)
+			}
+		}
+
+		// Also verify unreleased part has nil attempts and "—".
+		unreleasedNow := nyTime(2025, time.December, 2, 12, 0)
+		bUnrel := NewBuilder(Config{Now: func() time.Time { return unreleasedNow }})
+		y2025, ok := bUnrel.BuildYear(2025)
+		if !ok {
+			t.Fatalf("BuildYear(2025) returned false")
+		}
+		pUnrel := indexYearParts(y2025)["2025-10-1"]
+		if pUnrel.Status != PartStatusUnreleased {
+			t.Fatalf("2025-10-1 Status = %q, want %q", pUnrel.Status, PartStatusUnreleased)
+		}
+		assertInt32PtrEqual(t, "2025-10-1.Attempts", pUnrel.Attempts, nil)
+		if pUnrel.AttemptsDisplay != "—" {
+			t.Fatalf("2025-10-1.AttemptsDisplay = %q, want —", pUnrel.AttemptsDisplay)
+		}
+	})
+
+	t.Run("multi_year_mix", func(t *testing.T) {
+		b := NewBuilder(Config{
+			Vault: stubVaultProvider{
+				snap: vault.DashboardSnapshot{
+					Calendars: map[int32]vault.YearCalendarSnapshot{
+						2015: {Year: 2015, DayStars: map[int32]int32{1: 2, 2: 2, 25: 2}},
+						2016: {Year: 2016, DayStars: map[int32]int32{1: 2, 25: 2}},
+					},
+					StuckEntries: []*pb.StuckEntry{
+						{Puzzle: &pb.PuzzleKey{Year: 2015, Day: 3, Part: 2}, IssueId: 12, Reason: "stuck"},
+					},
+				},
+			},
+			Reconciler: stubReconcilerProvider{
+				snap: reconciler.DashboardSnapshot{
+					ActiveIssue: &pb.ActiveIssueStatus{
+						HasActive: true,
+						IssueId:   11,
+						Puzzle:    &pb.PuzzleKey{Year: 2015, Day: 3, Part: 1},
+						Phase:     pb.ActiveIssuePhase_ACTIVE_ISSUE_PHASE_CODING,
+					},
+					Solutions: map[string]reconciler.SolutionSummary{
+						"2015-1-1":  {Year: 2015, Day: 1, Part: 1, BuildVersion: "v1.0.0", Attempts: 1},
+						"2015-1-2":  {Year: 2015, Day: 1, Part: 2, BuildVersion: "v1.0.0", Attempts: 3},
+						"2015-2-1":  {Year: 2015, Day: 2, Part: 1, BuildVersion: "v1.0.0", Attempts: 0},
+						"2015-25-2": {Year: 2015, Day: 25, Part: 2, BuildVersion: "auto-claim", Attempts: 5},
+						"2016-1-1":  {Year: 2016, Day: 1, Part: 1, BuildVersion: "v1.0.0", Attempts: 1},
+						"2016-1-2":  {Year: 2016, Day: 1, Part: 2, BuildVersion: "v1.0.0", Attempts: 2},
+						"2016-25-2": {Year: 2016, Day: 25, Part: 2, BuildVersion: "auto-claimed", Attempts: 4},
+					},
+				},
+			},
+			Now: func() time.Time { return fixedNow },
+		})
+
+		y2015, ok := b.BuildYear(2015)
+		if !ok {
+			t.Fatalf("BuildYear(2015) failed")
+		}
+		p2015 := indexYearParts(y2015)
+		assertInt32PtrEqual(t, "2015-1-1.Attempts", p2015["2015-1-1"].Attempts, ptrInt32(1))
+		if p2015["2015-1-1"].AttemptsDisplay != "1 attempt" {
+			t.Fatalf("2015-1-1.AttemptsDisplay = %q, want %q", p2015["2015-1-1"].AttemptsDisplay, "1 attempt")
+		}
+		assertInt32PtrEqual(t, "2015-1-2.Attempts", p2015["2015-1-2"].Attempts, ptrInt32(3))
+		if p2015["2015-1-2"].AttemptsDisplay != "3 attempts" {
+			t.Fatalf("2015-1-2.AttemptsDisplay = %q, want %q", p2015["2015-1-2"].AttemptsDisplay, "3 attempts")
+		}
+		for _, k := range []string{"2015-2-1", "2015-2-2", "2015-3-1", "2015-3-2", "2015-25-2"} {
+			assertInt32PtrEqual(t, k+".Attempts", p2015[k].Attempts, nil)
+			if p2015[k].AttemptsDisplay != "—" {
+				t.Fatalf("%s.AttemptsDisplay = %q, want —", k, p2015[k].AttemptsDisplay)
+			}
+		}
+
+		assertInt64PtrEqual(t, "2015.AttemptStats.TotalAttempts", y2015.AttemptStats.TotalAttempts, ptrInt64(4))
+		if y2015.AttemptStats.TotalDisplay != "4 attempts" {
+			t.Fatalf("2015.AttemptStats.TotalDisplay = %q, want %q", y2015.AttemptStats.TotalDisplay, "4 attempts")
+		}
+		assertFloat64PtrEqual(t, "2015.AttemptStats.AverageAttempts", y2015.AttemptStats.AverageAttempts, ptrFloat64(2.0))
+		if y2015.AttemptStats.AverageDisplay != "2.00" {
+			t.Fatalf("2015.AttemptStats.AverageDisplay = %q, want %q", y2015.AttemptStats.AverageDisplay, "2.00")
+		}
+		if y2015.AttemptStats.FirstTryCount != 1 || y2015.AttemptStats.CountedSolutions != 2 {
+			t.Fatalf("2015.AttemptStats counts = (%d, %d), want (1, 2)", y2015.AttemptStats.FirstTryCount, y2015.AttemptStats.CountedSolutions)
+		}
+		assertFloat64PtrEqual(t, "2015.AttemptStats.FirstTryPct", y2015.AttemptStats.FirstTryPct, ptrFloat64(50.0))
+		if y2015.AttemptStats.FirstTryDisplay != "50.0%" {
+			t.Fatalf("2015.AttemptStats.FirstTryDisplay = %q, want %q", y2015.AttemptStats.FirstTryDisplay, "50.0%")
+		}
+
+		y2016, ok := b.BuildYear(2016)
+		if !ok {
+			t.Fatalf("BuildYear(2016) failed")
+		}
+		assertInt64PtrEqual(t, "2016.AttemptStats.TotalAttempts", y2016.AttemptStats.TotalAttempts, ptrInt64(3))
+		if y2016.AttemptStats.TotalDisplay != "3 attempts" {
+			t.Fatalf("2016.AttemptStats.TotalDisplay = %q, want %q", y2016.AttemptStats.TotalDisplay, "3 attempts")
+		}
+		assertFloat64PtrEqual(t, "2016.AttemptStats.AverageAttempts", y2016.AttemptStats.AverageAttempts, ptrFloat64(1.5))
+		if y2016.AttemptStats.AverageDisplay != "1.50" {
+			t.Fatalf("2016.AttemptStats.AverageDisplay = %q, want %q", y2016.AttemptStats.AverageDisplay, "1.50")
+		}
+		if y2016.AttemptStats.FirstTryCount != 1 || y2016.AttemptStats.CountedSolutions != 2 {
+			t.Fatalf("2016.AttemptStats counts = (%d, %d), want (1, 2)", y2016.AttemptStats.FirstTryCount, y2016.AttemptStats.CountedSolutions)
+		}
+		assertFloat64PtrEqual(t, "2016.AttemptStats.FirstTryPct", y2016.AttemptStats.FirstTryPct, ptrFloat64(50.0))
+		if y2016.AttemptStats.FirstTryDisplay != "50.0%" {
+			t.Fatalf("2016.AttemptStats.FirstTryDisplay = %q, want %q", y2016.AttemptStats.FirstTryDisplay, "50.0%")
+		}
+
+		summary := b.BuildSummary()
+		assertInt64PtrEqual(t, "Overall.TotalAttempts", summary.Overall.TotalAttempts, ptrInt64(7))
+		if summary.Overall.TotalAttemptsDisplay != "7 attempts" {
+			t.Fatalf("Overall.TotalAttemptsDisplay = %q, want %q", summary.Overall.TotalAttemptsDisplay, "7 attempts")
+		}
+		if summary.Overall.AttemptCountedSolutions != 4 || summary.Overall.FirstTryCount != 2 {
+			t.Fatalf("Overall attempt counts = (%d, %d), want (4, 2)", summary.Overall.AttemptCountedSolutions, summary.Overall.FirstTryCount)
+		}
+		assertFloat64PtrEqual(t, "Overall.FirstTryPct", summary.Overall.FirstTryPct, ptrFloat64(50.0))
+		if summary.Overall.FirstTryDisplay != "50.0%" {
+			t.Fatalf("Overall.FirstTryDisplay = %q, want %q", summary.Overall.FirstTryDisplay, "50.0%")
+		}
+
+		byYear := make(map[int32]YearSummaryView, len(summary.Years))
+		for _, ys := range summary.Years {
+			byYear[ys.Year] = ys
+		}
+		assertInt64PtrEqual(t, "Years[2015].TotalAttempts", byYear[2015].TotalAttempts, ptrInt64(4))
+		if byYear[2015].TotalAttemptsDisplay != "4 attempts" || byYear[2015].AttemptCountedSolutions != 2 {
+			t.Fatalf("Years[2015] attempts = (%q, %d), want (%q, 2)", byYear[2015].TotalAttemptsDisplay, byYear[2015].AttemptCountedSolutions, "4 attempts")
+		}
+		assertInt64PtrEqual(t, "Years[2016].TotalAttempts", byYear[2016].TotalAttempts, ptrInt64(3))
+		if byYear[2016].TotalAttemptsDisplay != "3 attempts" || byYear[2016].AttemptCountedSolutions != 2 {
+			t.Fatalf("Years[2016] attempts = (%q, %d), want (%q, 2)", byYear[2016].TotalAttemptsDisplay, byYear[2016].AttemptCountedSolutions, "3 attempts")
+		}
+		assertInt64PtrEqual(t, "Years[2017].TotalAttempts", byYear[2017].TotalAttempts, nil)
+		if byYear[2017].TotalAttemptsDisplay != "—" || byYear[2017].AttemptCountedSolutions != 0 {
+			t.Fatalf("Years[2017] attempts = (%q, %d), want (—, 0)", byYear[2017].TotalAttemptsDisplay, byYear[2017].AttemptCountedSolutions)
+		}
+	})
+
+	t.Run("zero_first_try_rate_when_all_counted_gt_one", func(t *testing.T) {
+		b := NewBuilder(Config{
+			Reconciler: stubReconcilerProvider{
+				snap: reconciler.DashboardSnapshot{
+					Solutions: map[string]reconciler.SolutionSummary{
+						"2015-1-1": {Year: 2015, Day: 1, Part: 1, BuildVersion: "v1.0.0", Attempts: 2},
+						"2015-1-2": {Year: 2015, Day: 1, Part: 2, BuildVersion: "v1.0.0", Attempts: 4},
+					},
+				},
+			},
+			Now: func() time.Time { return fixedNow },
+		})
+
+		summary := b.BuildSummary()
+		if summary.Overall.AttemptCountedSolutions != 2 || summary.Overall.FirstTryCount != 0 {
+			t.Fatalf("counts = (%d, %d), want (2, 0)", summary.Overall.AttemptCountedSolutions, summary.Overall.FirstTryCount)
+		}
+		assertFloat64PtrEqual(t, "Overall.FirstTryPct", summary.Overall.FirstTryPct, ptrFloat64(0.0))
+		if summary.Overall.FirstTryDisplay != "0.0%" {
+			t.Fatalf("Overall.FirstTryDisplay = %q, want %q", summary.Overall.FirstTryDisplay, "0.0%")
+		}
+
+		y2015, _ := b.BuildYear(2015)
+		assertFloat64PtrEqual(t, "2015.FirstTryPct", y2015.AttemptStats.FirstTryPct, ptrFloat64(0.0))
+		if y2015.AttemptStats.FirstTryDisplay != "0.0%" {
+			t.Fatalf("2015.FirstTryDisplay = %q, want %q", y2015.AttemptStats.FirstTryDisplay, "0.0%")
+		}
+	})
+
+	t.Run("singular_total", func(t *testing.T) {
+		b := NewBuilder(Config{
+			Reconciler: stubReconcilerProvider{
+				snap: reconciler.DashboardSnapshot{
+					Solutions: map[string]reconciler.SolutionSummary{
+						"2015-1-1": {Year: 2015, Day: 1, Part: 1, BuildVersion: "v1.0.0", Attempts: 1},
+					},
+				},
+			},
+			Now: func() time.Time { return fixedNow },
+		})
+
+		summary := b.BuildSummary()
+		assertInt64PtrEqual(t, "Overall.TotalAttempts", summary.Overall.TotalAttempts, ptrInt64(1))
+		if summary.Overall.TotalAttemptsDisplay != "1 attempt" {
+			t.Fatalf("Overall.TotalAttemptsDisplay = %q, want %q", summary.Overall.TotalAttemptsDisplay, "1 attempt")
+		}
+		if summary.Overall.FirstTryDisplay != "100.0%" {
+			t.Fatalf("Overall.FirstTryDisplay = %q, want %q", summary.Overall.FirstTryDisplay, "100.0%")
+		}
+
+		y2015, _ := b.BuildYear(2015)
+		if y2015.AttemptStats.TotalDisplay != "1 attempt" {
+			t.Fatalf("2015.AttemptStats.TotalDisplay = %q, want %q", y2015.AttemptStats.TotalDisplay, "1 attempt")
 		}
 	})
 }

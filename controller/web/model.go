@@ -80,18 +80,24 @@ type SummaryView struct {
 	Years                  []YearSummaryView  `json:"years"`
 }
 
-// OverallSummaryView summarizes cumulative stars and recorded runtime across all years.
+// OverallSummaryView summarizes cumulative stars, runtime, and attempts across all years.
 type OverallSummaryView struct {
-	StarsEarned                int32   `json:"stars_earned"`
-	MaxStars                   int32   `json:"max_stars"`
-	CompletionPct              float64 `json:"completion_pct"`
-	TotalRuntimeUs             *int64  `json:"total_runtime_us"`
-	TotalRuntimeDisplay        string  `json:"total_runtime_display"`
-	CountedSolutions           int     `json:"counted_solutions"`
-	PaceSeconds                *int64  `json:"pace_seconds"`
-	PaceDisplay                string  `json:"pace_display"`
-	PredictedCompletionUnix    *int64  `json:"predicted_completion_unix"`
-	PredictedCompletionDisplay string  `json:"predicted_completion_display"`
+	StarsEarned                int32    `json:"stars_earned"`
+	MaxStars                   int32    `json:"max_stars"`
+	CompletionPct              float64  `json:"completion_pct"`
+	TotalRuntimeUs             *int64   `json:"total_runtime_us"`
+	TotalRuntimeDisplay        string   `json:"total_runtime_display"`
+	CountedSolutions           int      `json:"counted_solutions"`
+	TotalAttempts              *int64   `json:"total_attempts"`
+	TotalAttemptsDisplay       string   `json:"total_attempts_display"`
+	AttemptCountedSolutions    int      `json:"attempt_counted_solutions"`
+	FirstTryCount              int      `json:"first_try_count"`
+	FirstTryPct                *float64 `json:"first_try_pct"`
+	FirstTryDisplay            string   `json:"first_try_display"`
+	PaceSeconds                *int64   `json:"pace_seconds"`
+	PaceDisplay                string   `json:"pace_display"`
+	PredictedCompletionUnix    *int64   `json:"predicted_completion_unix"`
+	PredictedCompletionDisplay string   `json:"predicted_completion_display"`
 }
 
 const paceWindowIntervals = 20
@@ -148,18 +154,21 @@ type SessionView struct {
 
 // YearSummaryView summarizes a single AoC year for the overview grid.
 type YearSummaryView struct {
-	Year                int32   `json:"year"`
-	DaysInYear          int32   `json:"days_in_year"`
-	StarsEarned         int32   `json:"stars_earned"`
-	MaxStars            int32   `json:"max_stars"`
-	CompletionPct       float64 `json:"completion_pct"`
-	SolvedCount         int32   `json:"solved_count"`
-	ActiveCount         int32   `json:"active_count"`
-	StuckCount          int32   `json:"stuck_count"`
-	TotalRuntimeUs      *int64  `json:"total_runtime_us"`
-	TotalRuntimeDisplay string  `json:"total_runtime_display"`
-	CountedSolutions    int     `json:"counted_solutions"`
-	URL                 string  `json:"url"`
+	Year                    int32   `json:"year"`
+	DaysInYear              int32   `json:"days_in_year"`
+	StarsEarned             int32   `json:"stars_earned"`
+	MaxStars                int32   `json:"max_stars"`
+	CompletionPct           float64 `json:"completion_pct"`
+	SolvedCount             int32   `json:"solved_count"`
+	ActiveCount             int32   `json:"active_count"`
+	StuckCount              int32   `json:"stuck_count"`
+	TotalRuntimeUs          *int64  `json:"total_runtime_us"`
+	TotalRuntimeDisplay     string  `json:"total_runtime_display"`
+	CountedSolutions        int     `json:"counted_solutions"`
+	TotalAttempts           *int64  `json:"total_attempts"`
+	TotalAttemptsDisplay    string  `json:"total_attempts_display"`
+	AttemptCountedSolutions int     `json:"attempt_counted_solutions"`
+	URL                     string  `json:"url"`
 }
 
 // YearView is the privacy-safe DTO backing GET /years/{year} and GET /api/years/{year}.
@@ -173,7 +182,20 @@ type YearView struct {
 	PrevYear      *int32           `json:"prev_year,omitempty"`
 	NextYear      *int32           `json:"next_year,omitempty"`
 	RuntimeStats  RuntimeStatsView `json:"runtime_stats"`
+	AttemptStats  AttemptStatsView `json:"attempt_stats"`
 	Days          []DayView        `json:"days"`
+}
+
+// AttemptStatsView holds aggregate AoC submission attempt metrics for a year.
+type AttemptStatsView struct {
+	TotalAttempts    *int64   `json:"total_attempts"`
+	TotalDisplay     string   `json:"total_display"`
+	AverageAttempts  *float64 `json:"average_attempts"`
+	AverageDisplay   string   `json:"average_display"`
+	FirstTryCount    int      `json:"first_try_count"`
+	FirstTryPct      *float64 `json:"first_try_pct"`
+	FirstTryDisplay  string   `json:"first_try_display"`
+	CountedSolutions int      `json:"counted_solutions"`
 }
 
 // RuntimeStatsView holds aggregate microsecond timing metrics for a year.
@@ -196,12 +218,14 @@ type DayView struct {
 	Part2 PartView `json:"part2"`
 }
 
-// PartView describes one puzzle part's status, runtime, metadata, and links.
+// PartView describes one puzzle part's status, runtime, attempts, metadata, and links.
 type PartView struct {
 	Part            int32   `json:"part"`
 	Status          string  `json:"status"`
 	DurationUs      *int64  `json:"duration_us"`
 	DurationDisplay string  `json:"duration_display"`
+	Attempts        *int32  `json:"attempts"`
+	AttemptsDisplay string  `json:"attempts_display"`
 	BarPct          float64 `json:"bar_pct"`
 	Tier            string  `json:"tier"`
 	BuildVersion    string  `json:"build_version,omitempty"`
@@ -297,6 +321,8 @@ func (b *Builder) BuildSummary() SummaryView {
 	var totalStars, totalMaxStars int32
 	var totalRuntimeUs int64
 	var totalCounted int
+	var totalAttempts int64
+	var totalAttemptCounted, totalFirstTry int
 	var solvedTimestamps []int64
 
 	for year := puzzle.FirstAoCYear; year <= cs.latestYear; year++ {
@@ -322,20 +348,28 @@ func (b *Builder) BuildSummary() SummaryView {
 			totalRuntimeUs += *yv.RuntimeStats.TotalUs
 			totalCounted += yv.RuntimeStats.CountedSolutions
 		}
+		if yv.AttemptStats.CountedSolutions > 0 && yv.AttemptStats.TotalAttempts != nil {
+			totalAttempts += *yv.AttemptStats.TotalAttempts
+			totalAttemptCounted += yv.AttemptStats.CountedSolutions
+			totalFirstTry += yv.AttemptStats.FirstTryCount
+		}
 
 		years = append(years, YearSummaryView{
-			Year:                yv.Year,
-			DaysInYear:          yv.DaysInYear,
-			StarsEarned:         yv.StarsEarned,
-			MaxStars:            yv.MaxStars,
-			CompletionPct:       yv.CompletionPct,
-			SolvedCount:         solvedCount,
-			ActiveCount:         activeCount,
-			StuckCount:          yv.StuckCount,
-			TotalRuntimeUs:      yv.RuntimeStats.TotalUs,
-			TotalRuntimeDisplay: yv.RuntimeStats.TotalDisplay,
-			CountedSolutions:    yv.RuntimeStats.CountedSolutions,
-			URL:                 fmt.Sprintf("/years/%d", year),
+			Year:                    yv.Year,
+			DaysInYear:              yv.DaysInYear,
+			StarsEarned:             yv.StarsEarned,
+			MaxStars:                yv.MaxStars,
+			CompletionPct:           yv.CompletionPct,
+			SolvedCount:             solvedCount,
+			ActiveCount:             activeCount,
+			StuckCount:              yv.StuckCount,
+			TotalRuntimeUs:          yv.RuntimeStats.TotalUs,
+			TotalRuntimeDisplay:     yv.RuntimeStats.TotalDisplay,
+			CountedSolutions:        yv.RuntimeStats.CountedSolutions,
+			TotalAttempts:           yv.AttemptStats.TotalAttempts,
+			TotalAttemptsDisplay:    yv.AttemptStats.TotalDisplay,
+			AttemptCountedSolutions: yv.AttemptStats.CountedSolutions,
+			URL:                     fmt.Sprintf("/years/%d", year),
 		})
 	}
 
@@ -353,6 +387,10 @@ func (b *Builder) BuildSummary() SummaryView {
 		CompletionPct:              overallPct,
 		TotalRuntimeDisplay:        "—",
 		CountedSolutions:           totalCounted,
+		TotalAttemptsDisplay:       "—",
+		AttemptCountedSolutions:    totalAttemptCounted,
+		FirstTryCount:              totalFirstTry,
+		FirstTryDisplay:            "—",
 		PaceSeconds:                paceSec,
 		PaceDisplay:                paceDisplay,
 		PredictedCompletionUnix:    predUnix,
@@ -361,6 +399,13 @@ func (b *Builder) BuildSummary() SummaryView {
 	if totalCounted > 0 {
 		overall.TotalRuntimeUs = int64Ptr(totalRuntimeUs)
 		overall.TotalRuntimeDisplay = FormatDurationUs(totalRuntimeUs)
+	}
+	if totalAttemptCounted > 0 {
+		overall.TotalAttempts = int64Ptr(totalAttempts)
+		overall.TotalAttemptsDisplay = FormatAttempts(totalAttempts)
+		pct := (float64(totalFirstTry) / float64(totalAttemptCounted)) * 100.0
+		overall.FirstTryPct = float64Ptr(pct)
+		overall.FirstTryDisplay = FormatFirstTryPct(pct)
 	}
 
 	return SummaryView{
@@ -450,6 +495,7 @@ func (b *Builder) buildYearFromState(cs capturedState, year int32) YearView {
 
 	days := make([]DayView, 0, daysInYear)
 	samples := make([]int64, 0, daysInYear*2)
+	attemptSamples := make([]int32, 0, daysInYear*2)
 
 	var starsEarned, stuckCount int32
 	for day := int32(1); day <= daysInYear; day++ {
@@ -465,6 +511,9 @@ func (b *Builder) buildYearFromState(cs capturedState, year int32) YearView {
 			if p.DurationUs != nil {
 				samples = append(samples, *p.DurationUs)
 			}
+			if p.Attempts != nil {
+				attemptSamples = append(attemptSamples, *p.Attempts)
+			}
 		}
 
 		days = append(days, DayView{
@@ -475,6 +524,7 @@ func (b *Builder) buildYearFromState(cs capturedState, year int32) YearView {
 	}
 
 	stats := computeRuntimeStats(samples)
+	attemptStats := computeAttemptStats(attemptSamples)
 	var slowestUs int64
 	if stats.SlowestUs != nil {
 		slowestUs = *stats.SlowestUs
@@ -513,6 +563,7 @@ func (b *Builder) buildYearFromState(cs capturedState, year int32) YearView {
 		PrevYear:      prevYear,
 		NextYear:      nextYear,
 		RuntimeStats:  stats,
+		AttemptStats:  attemptStats,
 		Days:          days,
 	}
 }
@@ -526,6 +577,7 @@ func (b *Builder) buildPartView(cs capturedState, year, day, part, calDayStars i
 	pv := PartView{
 		Part:            part,
 		DurationDisplay: "—",
+		AttemptsDisplay: "—",
 		Tier:            RuntimeTierFast,
 	}
 	if cs.capSet[keyStr] || (hasSol && !autoClaimed) {
@@ -545,6 +597,10 @@ func (b *Builder) buildPartView(cs capturedState, year, day, part, calDayStars i
 		if hasSol {
 			pv.BuildVersion = sol.BuildVersion
 			pv.SolvedAtUnix = sol.SolvedAtUnix
+			if sol.Attempts > 0 {
+				pv.Attempts = int32Ptr(sol.Attempts)
+				pv.AttemptsDisplay = FormatAttempts(int64(sol.Attempts))
+			}
 			switch {
 			case sol.DurationUs > 0:
 				pv.DurationUs = int64Ptr(sol.DurationUs)
