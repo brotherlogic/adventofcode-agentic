@@ -168,3 +168,78 @@ func computeRuntimeStats(samples []int64) RuntimeStatsView {
 func int64Ptr(v int64) *int64 {
 	return &v
 }
+
+func int32Ptr(v int32) *int32 {
+	return &v
+}
+
+func float64Ptr(v float64) *float64 {
+	return &v
+}
+
+// FormatAttempts formats a positive AoC submission attempt count as "1 attempt"
+// or "N attempts". Non-positive counts return "—".
+func FormatAttempts(attempts int64) string {
+	if attempts <= 0 {
+		return "—"
+	}
+	if attempts == 1 {
+		return "1 attempt"
+	}
+	return fmt.Sprintf("%d attempts", attempts)
+}
+
+// FormatAverageAttempts formats a positive average attempts-per-puzzle value
+// to two decimal places. Non-positive or non-finite values return "—".
+func FormatAverageAttempts(avg float64) string {
+	if math.IsNaN(avg) || math.IsInf(avg, 0) || avg <= 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.2f", avg)
+}
+
+// FormatFirstTryPct formats a first-try percentage in [0, 100] to one decimal
+// place with a trailing "%". Out-of-range or non-finite values return "—".
+func FormatFirstTryPct(pct float64) string {
+	if math.IsNaN(pct) || math.IsInf(pct, 0) || pct < 0 || pct > 100 {
+		return "—"
+	}
+	return fmt.Sprintf("%.1f%%", pct)
+}
+
+func computeAttemptStats(samples []int32) AttemptStatsView {
+	var total int64
+	var count, firstTry int
+	for _, s := range samples {
+		if s <= 0 {
+			continue
+		}
+		total += int64(s)
+		count++
+		if s == 1 {
+			firstTry++
+		}
+	}
+
+	if count == 0 {
+		return AttemptStatsView{
+			TotalDisplay:     "—",
+			AverageDisplay:   "—",
+			FirstTryDisplay:  "—",
+			CountedSolutions: 0,
+		}
+	}
+
+	avg := float64(total) / float64(count)
+	firstTryPct := (float64(firstTry) / float64(count)) * 100.0
+	return AttemptStatsView{
+		TotalAttempts:    int64Ptr(total),
+		TotalDisplay:     FormatAttempts(total),
+		AverageAttempts:  float64Ptr(avg),
+		AverageDisplay:   FormatAverageAttempts(avg),
+		FirstTryCount:    firstTry,
+		FirstTryPct:      float64Ptr(firstTryPct),
+		FirstTryDisplay:  FormatFirstTryPct(firstTryPct),
+		CountedSolutions: count,
+	}
+}
